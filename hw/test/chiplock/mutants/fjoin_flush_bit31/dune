@@ -1,0 +1,19 @@
+; Chip mutant fjoin_flush_bit31 (the checker's list, m4): a text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "if (data lsr 30) land 3 <> old then" "if (data lsr 31) <> (old lsr 1) then")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_fjoin_flush_bit31)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))

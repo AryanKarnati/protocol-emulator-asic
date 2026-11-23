@@ -1,0 +1,19 @@
+; Chip mutant status_stale_start (the checker's list, m4): a text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "    miso_next := status t v.fst lsl 24;" "    miso_next := (status t v.fst land 0xFE) lsl 24;")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_status_stale_start)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))

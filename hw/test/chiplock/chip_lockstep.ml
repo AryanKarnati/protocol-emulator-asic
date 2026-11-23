@@ -165,3 +165,22 @@ let shrink ?model ?(limit = 400) (c : Chip_case.t) (f : failure) : Chip_case.t *
   done;
   !best, !best_f, !steps
 ;;
+
+(* The ports compared, against the RTL's output list (chip.md 4 and 11): every output of the chip
+   is compared by the model, and the model compares nothing that is not an output. A mismatch is
+   reported by name, before any case runs. *)
+let check_port_list () =
+  let rtl = Polyglot_hw.Chip.O.to_list (Polyglot_hw.Chip.O.map Polyglot_hw.Chip.O.port_names_and_widths ~f:(fun (name, _) -> name)) in
+  let m = Chip.create ~num_sms:4 () in
+  let model_obs = List.map fst (Chip.observe m) in
+  let model_bus = List.map fst (Chip.bus_ports (Chip.step m ~ui_in:0 ~uio_ext:0)) in
+  let model = List.sort_uniq compare (model_obs @ model_bus) in
+  let rtl = List.sort_uniq compare rtl in
+  let missing = List.filter (fun n -> not (List.mem n model)) rtl in
+  let extra = List.filter (fun n -> not (List.mem n rtl)) model in
+  if missing <> [] || extra <> []
+  then
+    failwith
+      (Printf.sprintf "chip port list mismatch: RTL outputs not compared: [%s]; compared but not an RTL output: [%s]"
+         (String.concat " " missing) (String.concat " " extra))
+;;

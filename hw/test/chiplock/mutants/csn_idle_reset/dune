@@ -1,0 +1,19 @@
+; Chip mutant csn_idle_reset (the checker's list, m4): a text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "  Array.fill t.csn 0 3 1;\n  t.in_frame" "  Array.fill t.csn 0 3 0;\n  t.in_frame")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_csn_idle_reset)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))

@@ -1,0 +1,19 @@
+; Chip mutant shiftctrl_mask (the checker's list, m4): a text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "let shiftctrl_mask = 0xFFFF_0000" "let shiftctrl_mask = 0xFFFF_8000")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_shiftctrl_mask)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))

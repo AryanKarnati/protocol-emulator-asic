@@ -6,4 +6,4 @@
 (executable
  (name chip_cli)
  (modules chip_cli)
- (libraries polyglot_chiplock polyglot_lockstep))
+ (libraries polyglot_chiplock polyglot_chip_mutants polyglot_lockstep))

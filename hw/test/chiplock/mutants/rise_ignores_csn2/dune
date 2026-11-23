@@ -1,0 +1,21 @@
+; Chip mutant rise_ignores_csn2: the RISE condition of chip.md 6.2 drops CS_N low for the cycle, so a rise in the
+; END cycle is counted. (The checker's rise_no_csn2 edits END, which RISE excludes: it is equivalent.)
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "let rise = sck2 = 1 && sck3 = 0 && csn2 = 0 && csn3 = 0 in"
+   "let rise = sck2 = 1 && sck3 = 0 && csn3 = 0 in")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_rise_ignores_csn2)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))

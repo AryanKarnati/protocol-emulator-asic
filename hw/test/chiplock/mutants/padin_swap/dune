@@ -1,0 +1,19 @@
+; Chip mutant padin_swap (the checker's list, m4): a text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "  then plain ((ui_in land 0xFF) lsl 16 lor (v.uo_out lsl 8) lor uio_in v ~uio_ext)" "  then plain (v.uo_out lsl 16 lor ((ui_in land 0xFF) lsl 8) lor uio_in v ~uio_ext)")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_padin_swap)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))

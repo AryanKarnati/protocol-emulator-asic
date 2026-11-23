@@ -1,0 +1,19 @@
+; Chip mutant irq_clear_mask (the checker's list, m4): a text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "    let m = data land 0xFF in\n    if m <> 0 then pulse (Pgsim.Host_op.Irq_clear m))" "    let m = data land 0x7F in\n    if m <> 0 then pulse (Pgsim.Host_op.Irq_clear m))")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_irq_clear_mask)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))

@@ -1,0 +1,19 @@
+; Chip mutant rx_commit_pop_on_cut (the checker's list, m4): a text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "    later (fun () -> t.in_frame <- false);\n    miso_next := 0;\n    rx_next := None)" "    later (fun () -> t.in_frame <- false);\n    miso_next := 0;\n    (match t.rx_pend with Some { rsm; rempty = false } -> pulses := Pgsim.Host_op.Rx_pop { sm = rsm } :: !pulses | _ -> ());\n    rx_next := None)")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_rx_commit_pop_on_cut)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))
