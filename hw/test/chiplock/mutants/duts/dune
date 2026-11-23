@@ -24,6 +24,7 @@
   pgsim_mut_chip_pin14_no_hostirq
   pgsim_mut_chip_reset_clears_imem
   pgsim_mut_chip_rise_no_csn2
+  pgsim_mut_chip_rise_ignores_csn2
   pgsim_mut_chip_rise_no_csn3
   pgsim_mut_chip_rx_commit_pop_on_cut
   pgsim_mut_chip_rxunder_at_read

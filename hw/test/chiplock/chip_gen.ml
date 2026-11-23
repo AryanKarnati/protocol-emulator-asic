@@ -94,7 +94,7 @@ let generate ?(target = 4000) ?(programs = [||]) ~seed ~num_sms () : Chip_case.t
     done
   in
   let breach_g () =
-    if chance 0.12
+    if chance 0.25
     then
       match rint 6 with
       | 0 -> Mosi_at_rise
@@ -115,19 +115,18 @@ let generate ?(target = 4000) ?(programs = [||]) ~seed ~num_sms () : Chip_case.t
     frame ~breach
       (Array.concat (cmd_bits ~read:false ~fixed :: addr_bits addr :: List.map word_bits words))
   in
-  let write_op addr data =
-    (* SM register data stays inside the contract (engine.md 3, chip.md 8.2). *)
+  (* SM register data stays inside the contract (engine.md 3, chip.md 8.2). *)
+  let legal addr data =
     let sm_reg = addr >= 0x200 && addr < 0x300 in
-    let data =
-      match addr land 0x3F with
-      | 0x14 when sm_reg -> (data land 0x1FFF_FFFF) lor (min 5 ((data lsr 29) land 7) lsl 29)
-      | 0x04 when sm_reg -> data land lnot (1 lsl 30)
-      | 0x00 when sm_reg ->
-        if (data lsr 16) land 0xFFFF = 0 then data land 0xFFFF_0000 else data
-      | 0x08 when sm_reg -> if (data lsr 30) land 3 = 3 then data land lnot (1 lsl 30) else data
-      | _ -> data
-    in
-    write_words ~breach:(breach_g ()) ~fixed:(chance 0.3) addr [ data ]
+    match addr land 0x3F with
+    | 0x14 when sm_reg -> (data land 0x1FFF_FFFF) lor (min 5 ((data lsr 29) land 7) lsl 29)
+    | 0x04 when sm_reg -> data land lnot (1 lsl 30)
+    | 0x00 when sm_reg -> if (data lsr 16) land 0xFFFF = 0 then data land 0xFFFF_0000 else data
+    | 0x08 when sm_reg -> if (data lsr 30) land 3 = 3 then data land lnot (1 lsl 30) else data
+    | _ -> data
+  in
+  let write_op addr data =
+    write_words ~breach:(breach_g ()) ~fixed:(chance 0.3) addr [ legal addr data ]
   in
   (* A read of [n] words from [addr], with [cut] bits removed from the end (a frame that ends
      before a commit, chip.md 6.4). *)
@@ -138,6 +137,18 @@ let generate ?(target = 4000) ?(programs = [||]) ~seed ~num_sms () : Chip_case.t
     in
     let keep = max 1 (Array.length bits - cut) in
     frame ~breach:(breach_g ()) (Array.sub bits 0 keep)
+  in
+  (* Walk sweep (chip.md 8.1, the masks): one burst writes random data into consecutive RW
+     registers of the top block or of one SM's block, and one burst reads them back. Each word
+     is checked against its register's mask. *)
+  let walk_sweep () =
+    let base, n =
+      if chance 0.5 then 0x000, 1 + rint 15 else 0x200 + (0x40 * rint num_sms), 1 + rint 7
+    in
+    let base = if base >= 0x200 then base else base land lnot 0x3 in
+    let data = List.init n (fun k -> legal (base + (4 * k)) (r32 ())) in
+    write_words ~breach:(breach_g ()) ~fixed:false base data;
+    read_op ~fixed:false base n
   in
   let rx_addr () = 0x050 + (4 * rint 4) in
   let txf_addr () = 0x040 + (4 * rint 4) in
@@ -202,7 +213,7 @@ let generate ?(target = 4000) ?(programs = [||]) ~seed ~num_sms () : Chip_case.t
     write_op 0x210 (0xE000 lor (0 lsl 5) lor rint 2);
     write_op 0x210 (0xE000 lor (4 lsl 5) lor rint 2);
     write_op 0x024 (rint 256);
-    write_op 0x020 (rint 0x1000);
+    write_op 0x020 (if chance 0.5 then 1 lsl rint 12 else rint 0x1000);
     ext_ui := rint 32;
     ext_uio := rint 256;
     read_op ~fixed:false 0x02C 1
@@ -231,7 +242,21 @@ let generate ?(target = 4000) ?(programs = [||]) ~seed ~num_sms () : Chip_case.t
     let addr = 0x050 + (4 * rint num_sms) in
     if chance 0.5
     then read_op ~fixed:true addr (2 + rint 3)
-    else read_op ~cut:(31 + rint 2) ~fixed:false addr 1
+    else read_op ~cut:(if chance 0.7 then 32 else 31) ~fixed:false addr 1
+  in
+  (* HOST_IRQ and pin 14 (chip.md 9.2, 9.3): HOST_IRQ is high (irq 0 forced, enabled), and SM0
+     waits on pin 14, which reads HOST_IRQ and not the pin's output (chip.md 9.1). *)
+  let pin14_op () =
+    write_op 0x01C 0x01;
+    write_op 0x020 0x001;
+    write_op 0x210 (0x20A0 lor 14);
+    read_op ~fixed:false 0x20C 1
+  in
+  (* IRQ bit 7 forced, then cleared by a write of 0x80 (chip.md 8.1 mask: [7:0]). *)
+  let irq_op () =
+    write_op 0x01C 0x80;
+    write_op 0x018 0x80;
+    read_op ~fixed:false 0x018 1
   in
   (* PAGE change (engine.md F8): SMn_EXT with a random bit. *)
   let page_op () =
@@ -255,6 +280,7 @@ let generate ?(target = 4000) ?(programs = [||]) ~seed ~num_sms () : Chip_case.t
     done;
     write_op 0x008 (if chance 0.7 then 1 + rint 15 else 0xF));
   if chance 0.8 then pad_test ();
+  if chance 0.4 then walk_sweep ();
   (* Random operations, until the target length after the prefix. *)
   let loop_start = len () in
   while len () - loop_start < target do
@@ -265,32 +291,36 @@ let generate ?(target = 4000) ?(programs = [||]) ~seed ~num_sms () : Chip_case.t
     then read_op ~fixed:(chance 0.5) (if chance 0.3 then rx_addr () else any_addr ()) (1 + rint 3)
     else if r < 31
     then tx_burst ()
-    else if r < 34
+    else if r < 37
     then rx_burst_or_cut ()
-    else if r < 36
-    then wrap_burst ()
-    else if r < 40
+    else if r < 39
+    then (if chance 0.5 then wrap_burst () else walk_sweep ())
+    else if r < 45
     then rw_check ()
-    else if r < 42
+    else if r < 47
     then pad_test ()
-    else if r < 44
+    else if r < 49
     then fjoin_op ()
-    else if r < 46
+    else if r < 51
     then stalled_read ()
-    else if r < 48
-    then page_op ()
-    else if r < 50 && chance 0.1
-    then load_program (rint 1_000_000)
     else if r < 53
+    then page_op ()
+    else if r < 55 && chance 0.1
+    then load_program (rint 1_000_000)
+    else if r < 58
     then frame ~breach:(breach_g ()) (Array.init (1 + rint 120) (fun _ -> rint 2))
-    else if r < 60
+    else if r < 65
     then for _ = 1 to 1 + rint 20 do emit ~csn:1 ~mosi:(rint 2) ~sck:0 ~rst:false done
-    else if r < 66
+    else if r < 71
     then (
       ext_ui := rint 32;
       ext_uio := rint 256)
-    else if r < 67 && chance 0.2
+    else if r < 72 && chance 0.2
     then rst_cycles (1 + rint 2)
+    else if r < 74
+    then pin14_op ()
+    else if r < 76
+    then irq_op ()
     else status_poll ()
   done;
   let cycles = Array.of_list (List.rev !buf) in

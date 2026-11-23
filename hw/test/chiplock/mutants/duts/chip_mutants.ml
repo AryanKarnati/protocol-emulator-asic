@@ -24,6 +24,7 @@ let models : (string * (module Chip_lockstep.MODEL)) list =
   ; "pin14_no_hostirq", (module Pgsim_mut_chip_pin14_no_hostirq.Chip)
   ; "reset_clears_imem", (module Pgsim_mut_chip_reset_clears_imem.Chip)
   ; "rise_no_csn2", (module Pgsim_mut_chip_rise_no_csn2.Chip)
+  ; "rise_ignores_csn2", (module Pgsim_mut_chip_rise_ignores_csn2.Chip)
   ; "rise_no_csn3", (module Pgsim_mut_chip_rise_no_csn3.Chip)
   ; "rx_commit_pop_on_cut", (module Pgsim_mut_chip_rx_commit_pop_on_cut.Chip)
   ; "rxunder_at_read", (module Pgsim_mut_chip_rxunder_at_read.Chip)
