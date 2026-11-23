@@ -1,0 +1,4 @@
+(executables
+ (names cov first)
+ (flags (:standard -w -a))
+ (libraries polyglot_chiplock polyglot_pgsim))

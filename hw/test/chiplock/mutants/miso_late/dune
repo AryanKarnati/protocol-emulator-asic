@@ -1,0 +1,19 @@
+; Chip mutant miso_late (the checker's list, m4): a text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "  let miso = (t.miso_sr lsr 31) land 1 in" "  let miso = !late in" "let m32 = 0xFFFF_FFFF" "let late = ref 0\nlet m32 = 0xFFFF_FFFF" "  t.miso_sr <- !miso_next;" "  late := (t.miso_sr lsr 31) land 1;\n  t.miso_sr <- !miso_next;")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_miso_late)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))

@@ -9,6 +9,7 @@ let cycles = 1500
 let cases_per_mutant = 6
 
 let () =
+  Chip_lockstep.check_port_list ();
   for i = 0 to clean_cases - 1 do
     let c = Chip_gen.generate ~target:cycles ~seed:(7000 + i) ~num_sms:(1 + i) () in
     match Chip_lockstep.run c with

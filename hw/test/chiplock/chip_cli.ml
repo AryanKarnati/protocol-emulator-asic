@@ -7,6 +7,16 @@
 
 open Polyglot_chiplock
 
+(* The corpus programs, loaded by the generator in place of the random legal programs when present. *)
+let programs_lazy =
+  lazy
+    (try
+       Array.of_list (List.map snd (Polyglot_lockstep.Corpus.cases ~cycles:100 ~dir:"sw/pgasm/test/corpus" ()))
+     with _ -> [||])
+;;
+
+let programs () = Lazy.force programs_lazy
+
 let flag args name default =
   let rec go = function
     | k :: v :: _ when k = name -> v
@@ -32,7 +42,7 @@ let cmd_triage args =
   let t0 = Sys.time () in
   let passed = ref 0 and failed = ref 0 and total = ref 0 in
   for i = 0 to count - 1 do
-    let c = Chip_gen.generate ~target:cycles ~seed:((seed * 1_000_003) + i) ~num_sms:sms () in
+    let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + i) ~num_sms:sms () in
     total := !total + Array.length c.Chip_case.cycles;
     match Chip_lockstep.run c with
     | Chip_lockstep.Pass _ -> incr passed
@@ -133,7 +143,7 @@ let cmd_coverage args =
   let hits = Hashtbl.create 16 in
   let total = ref 0 in
   for i = 0 to count - 1 do
-    let c = Chip_gen.generate ~target:cycles ~seed:((seed * 1_000_003) + i) ~num_sms:sms () in
+    let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + i) ~num_sms:sms () in
     total := !total + Array.length c.Chip_case.cycles;
     List.iter
       (fun (name, hit) -> if hit then Hashtbl.replace hits name (1 + Option.value ~default:0 (Hashtbl.find_opt hits name)))
@@ -144,6 +154,37 @@ let cmd_coverage args =
     (fun name -> Printf.printf "  %-55s %5d\n" name (Option.value ~default:0 (Hashtbl.find_opt hits name)))
     Chip_gen.chip_scenario_names;
   0
+;;
+
+(* mutants [--count N] [--cycles C] [--sms K] [--seed S]: for each chip mutant, the first of the N
+   generated cases that catches it, or none. *)
+let cmd_mutants args =
+  let count = int_flag args "--count" 40 in
+  let seed = int_flag args "--seed" 1 in
+  let sms = int_flag args "--sms" 4 in
+  let cycles = int_flag args "--cycles" 3000 in
+  let missed = ref 0 in
+  List.iter
+    (fun (name, model) ->
+      let caught = ref None and total = ref 0 and i = ref 0 in
+      while Option.is_none !caught && !i < count do
+        let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + !i) ~num_sms:sms () in
+        total := !total + Array.length c.Chip_case.cycles;
+        (match Chip_lockstep.run ~model c with
+         | Chip_lockstep.Fail f -> caught := Some (!i, f)
+         | Chip_lockstep.Pass _ -> ());
+        incr i
+      done;
+      match !caught with
+      | Some (k, f) ->
+        Printf.printf "%-22s CAUGHT in case %d (%d cycles in): %s\n" name k !total (Chip_lockstep.describe f)
+      | None ->
+        incr missed;
+        Printf.printf "%-22s MISSED in %d cases (%d cycles)\n" name count !total)
+    Polyglot_chip_mutants.Chip_mutants.models;
+  Printf.printf "chip mutants: %d of %d caught\n" (List.length Polyglot_chip_mutants.Chip_mutants.models - !missed)
+    (List.length Polyglot_chip_mutants.Chip_mutants.models);
+  if !missed = 0 then 0 else 1
 ;;
 
 let cmd_gen args =
@@ -164,6 +205,7 @@ let () =
     | _ :: "shrink" :: file :: args -> cmd_shrink args file
     | _ :: "corpus" :: args -> cmd_corpus args
     | _ :: "gen" :: args -> cmd_gen args
+    | _ :: "mutants" :: args -> cmd_mutants args
     | _ :: "coverage" :: args -> cmd_coverage args
     | _ :: "trace" :: file :: args -> cmd_trace args file
     | _ ->

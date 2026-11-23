@@ -1,0 +1,19 @@
+; Chip mutant rxunder_at_read (the checker's list, m4): a text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "      rx_next := pend;\n" "      rx_next := pend;\n      (match pend with Some { rsm; rempty = true } -> pulses := Pgsim.Host_op.Fdebug_set (1 lsl (8 + rsm)) :: !pulses | _ -> ());\n" "        if rempty\n        then pulses := Pgsim.Host_op.Fdebug_set (1 lsl (8 + rsm)) :: !pulses" "        if rempty\n        then ()")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_rxunder_at_read)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))
