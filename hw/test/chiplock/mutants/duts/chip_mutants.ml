@@ -3,6 +3,21 @@
 
 open Polyglot_chiplock
 
+(* The mutants the harness must catch. Three of the checker's and mine are equivalent to the
+   model, and are listed in [equivalent] with the reason:
+   - fjoin_flush_bit31: Pgsim.set_config already discards the FIFO contents on any FJOIN change
+     (engine rule), so the chip-level flush pulse has no observable effect.
+   - rise_no_csn2: it edits END, and a RISE needs CS_N low (chip.md 6.2), so the edit changes
+     nothing.
+   - rise_ignores_csn2: a RISE in the END cycle is not processed, because the END branch comes
+     first in the step; chip.md 6.2 says a RISE never falls in an END cycle. *)
+let equivalent =
+  [ "fjoin_flush_bit31", "Pgsim.set_config discards FIFO contents on any FJOIN change"
+  ; "rise_no_csn2", "the edit is on END, and RISE needs CS_N low (chip.md 6.2)"
+  ; "rise_ignores_csn2", "a RISE in an END cycle is not processed (END first); chip.md 6.2"
+  ]
+;;
+
 let models : (string * (module Chip_lockstep.MODEL)) list =
   [ "miso_early", (module Pgsim_mut_chip_miso_early.Chip)
   ; "commit_at_read", (module Pgsim_mut_chip_commit_at_read.Chip)
@@ -15,7 +30,6 @@ let models : (string * (module Chip_lockstep.MODEL)) list =
   ; "csn_idle_reset", (module Pgsim_mut_chip_csn_idle_reset.Chip)
   ; "ctrl_en_same_cycle", (module Pgsim_mut_chip_ctrl_en_same_cycle.Chip)
   ; "execctrl_b31", (module Pgsim_mut_chip_execctrl_b31.Chip)
-  ; "fjoin_flush_bit31", (module Pgsim_mut_chip_fjoin_flush_bit31.Chip)
   ; "hostirq_en_mask", (module Pgsim_mut_chip_hostirq_en_mask.Chip)
   ; "hostirq_multi", (module Pgsim_mut_chip_hostirq_multi.Chip)
   ; "irq_clear_mask", (module Pgsim_mut_chip_irq_clear_mask.Chip)
@@ -23,8 +37,6 @@ let models : (string * (module Chip_lockstep.MODEL)) list =
   ; "padin_swap", (module Pgsim_mut_chip_padin_swap.Chip)
   ; "pin14_no_hostirq", (module Pgsim_mut_chip_pin14_no_hostirq.Chip)
   ; "reset_clears_imem", (module Pgsim_mut_chip_reset_clears_imem.Chip)
-  ; "rise_no_csn2", (module Pgsim_mut_chip_rise_no_csn2.Chip)
-  ; "rise_ignores_csn2", (module Pgsim_mut_chip_rise_ignores_csn2.Chip)
   ; "rise_no_csn3", (module Pgsim_mut_chip_rise_no_csn3.Chip)
   ; "rx_commit_pop_on_cut", (module Pgsim_mut_chip_rx_commit_pop_on_cut.Chip)
   ; "rxunder_at_read", (module Pgsim_mut_chip_rxunder_at_read.Chip)
