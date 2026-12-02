@@ -1,6 +1,6 @@
 # Block 3 contract: the whole chip
 
-This contract fixes what block 3 builds: the host link, the register block, the 64-word instruction memory, the pin block and the four-engine top. It also fixes what the top-level lockstep compares. It plays the same role for block 3 that [engine.md](engine.md) played for block 2.
+This contract fixes what block 3 builds: the host link, the register block, the instruction memory (64 words, or 32 in the shipped chip), the pin block and the top (up to four engines; the shipped chip has 3 SMs and 32 words, DESIGN §15). It also fixes what the top-level lockstep compares. It plays the same role for block 3 that [engine.md](engine.md) played for block 2.
 
 - The **RTL lane** builds `hw/hostlink.ml`, `hw/regs.ml`, `hw/pins.ml`, `hw/chip.ml` and the new `hw/top.ml` from it, and changes `hw/pio_block.ml` as [engine.md §3](engine.md#3-pio_block-ports) now says.
 - The **Model & tests lane** builds the whole-chip `pgsim`, the top-level lockstep and the cocotb tests of the top from it.
@@ -23,7 +23,7 @@ If this document seems to contradict the datasheet or DESIGN.md, stop and report
 - The register block: every register in §8.
 - The 64 × 16 instruction memory in two pages, and `EXT.PAGE`.
 - The pin block: the 32-bit input vector, open-drain on `uio`, `HOST_IRQ` and `MISO` (§9).
-- The top: four engines, and the Tiny Tapeout wrapper with the reset synchroniser (§10).
+- The top: the chip (1 to 4 engines; 3 in the shipped chip), and the Tiny Tapeout wrapper with the reset synchroniser (§10).
 
 **Not in block 3:**
 
@@ -366,7 +366,7 @@ The Model & tests lane provides `pgsim chip-serve`, so the host library can be t
 | `reset` | `ok` | Reset, as if `rst_n` had been low for one cycle. Every state element except IMEM returns to its §10 reset value, including the host-link synchronisers (idle) and the MISO shift register. IMEM keeps its contents. The cycle count keeps counting. |
 | `quit` | `ok` | Reply, then exit with status 0 |
 
-Options: `--num-sms N` (default 3), `--imem-depth D` (32 or 64, default 32; at 32, PAGE stays 0), `--sck-half H` (SCK high and low phases in cycles, default 3), `--cs-setup S` (default 4) and `--cs-gap G` (default 4). Each takes any integer ≥ 1. Values that break §6.6 are allowed, because the result is still defined. A bad option prints usage on stderr and exits with status 2. A malformed or unknown command, including a missing or extra argument or bad hex, gets the one-line reply `err <reason>`, and the server keeps running.
+Options: `--num-sms N` (default 3), `--imem-depth D` (32 or 64, default 32; at 32, PAGE stays 0), `--sck-half H` (SCK high and low phases in cycles, default 3), `--cs-setup S` (default 4) and `--cs-gap G` (default 4). `--num-sms` takes 1 to 4, `--imem-depth` 32 or 64, and the others any integer ≥ 1. Values that break §6.6 are allowed, because the result is still defined. A bad option prints usage on stderr and exits with status 2. A malformed or unknown command, including a missing or extra argument or bad hex, gets the one-line reply `err <reason>`, and the server keeps running.
 
 ## 13. Exit checks for block 3
 

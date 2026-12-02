@@ -516,7 +516,7 @@ One `RM_IHPSG13_1P_512x32` macro (Verilog module `RM_IHPSG13_1P_512x32_c2_bm_bis
 Each SM runs independently with its own clock divider, so up to three protocols run at once on the shipped chip (four on a 4-SM build). Four things limit the mix:
 
 - **Engines.** Most protocols need one. A full-duplex UART needs two (TX and RX), CAN needs two, and USB needs three.
-- **Instruction memory.** The shipped chip has 32 instructions (64 in two pages of 32 on a 64-word build, where each SM runs from one page). SMs can share one copy of a program, so four UART transmitters on four pins use 4 instructions in total.
+- **Instruction memory.** The shipped chip has 32 instructions (64 in two pages of 32 on a 64-word build, where each SM runs from one page). SMs can share one copy of a program, so three UART transmitters on three pins use 4 instructions in total.
 - **Pins.** There are 19 physical protocol pins (§5).
 - **Host link.** About 1.2–1.8 MB/s (§6), shared by every SM.
 
