@@ -1,0 +1,19 @@
+; Chip mutant ext_stored_depth32: PAGE (EXT) is stored with a 32-word IMEM and reads back, though chip.md 8.1 says EXT reads 0 there. A text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "(if t.imem_depth = 64 then data land 1 else 0)" "(data land 1)")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_ext_stored_depth32)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))

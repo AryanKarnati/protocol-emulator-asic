@@ -27,6 +27,10 @@
   pgsim_mut_chip_rise_ignores_csn2
   pgsim_mut_chip_rise_no_csn3
   pgsim_mut_chip_rx_commit_pop_on_cut
+  pgsim_mut_chip_imem_high_not_dropped
+  pgsim_mut_chip_ext_stored_depth32
+  pgsim_mut_chip_page_fetch_depth32
+  pgsim_mut_chip_absent_sm_reads_nonzero
   pgsim_mut_chip_rxunder_at_read
   pgsim_mut_chip_shiftctrl_mask
   pgsim_mut_chip_status_stale_start
