@@ -225,7 +225,7 @@ All addresses are byte addresses. Anything not listed reads 0 and ignores writes
 | 0x040 + 4n | `TXFn` | W | | Push to TX FIFO n. Reads 0. |
 | 0x050 + 4n | `RXFn` | R | | Pop RX FIFO n (§8.3) |
 | 0x060 | `DBG_CTRL` | | | Block 4. Reads 0, ignores writes. |
-| 0x100 + 4k | `IMEM[k]` | W | not reset | [15:0]. Write-only, as RP2040 `INSTR_MEM`. Reads 0. k < IMEM depth. |
+| 0x100 + 4k | `IMEM[k]` | W | not reset | [15:0]. Write-only, as RP2040 `INSTR_MEM`. Reads 0. A write with k ≥ IMEM depth has no effect. |
 | 0x200 + 0x40n | SMn block | | | Below |
 | 0x400 to 0xBFC | `SRAM` | RW | not reset | §8.4. Unmapped when SRAM is absent. |
 
@@ -366,11 +366,11 @@ The Model & tests lane provides `pgsim chip-serve`, so the host library can be t
 | `reset` | `ok` | Reset, as if `rst_n` had been low for one cycle. Every state element except IMEM returns to its §10 reset value, including the host-link synchronisers (idle) and the MISO shift register. IMEM keeps its contents. The cycle count keeps counting. |
 | `quit` | `ok` | Reply, then exit with status 0 |
 
-Options: `--num-sms N` (default 4), `--sck-half H` (SCK high and low phases in cycles, default 3), `--cs-setup S` (default 4) and `--cs-gap G` (default 4). Each takes any integer ≥ 1. Values that break §6.6 are allowed, because the result is still defined. A bad option prints usage on stderr and exits with status 2. A malformed or unknown command, including a missing or extra argument or bad hex, gets the one-line reply `err <reason>`, and the server keeps running.
+Options: `--num-sms N` (default 3), `--imem-depth D` (32 or 64, default 32; at 32, PAGE stays 0), `--sck-half H` (SCK high and low phases in cycles, default 3), `--cs-setup S` (default 4) and `--cs-gap G` (default 4). Each takes any integer ≥ 1. Values that break §6.6 are allowed, because the result is still defined. A bad option prints usage on stderr and exits with status 2. A malformed or unknown command, including a missing or extra argument or bad hex, gets the one-line reply `err <reason>`, and the server keeps running.
 
 ## 13. Exit checks for block 3
 
-1. **Top-level lockstep:** `chip` with 4 SMs, and with the shipped 3 SMs and 32 words, matches the whole-chip `pgsim` on the corpus and on at least 2,000 random host-link cases, with 0 mismatches. The block 2 `pio_block` lockstep still passes with the new ports.
+1. **Top-level lockstep:** `chip` with 4 SMs and 64 words, and with the shipped 3 SMs and 32 words, matches the whole-chip `pgsim` on the corpus and on at least 2,000 random host-link cases, with 0 mismatches. The block 2 `pio_block` lockstep still passes with the new ports.
 2. **Independent SPI check:** a cocotb test drives the Verilog top through a `cocotbext-spi` master, which no AI wrote. It reads `ID`, writes and reads back `SCRATCH`, loads and runs a program, and moves FIFO data. The same test runs at gate level in CI.
 3. **Host-link proofs:** the §6 properties are proven on `gen_verilog hostlink`.
 4. **Hardening:** the top passes GDS, precheck and gate-level simulation in CI. The report gives utilisation and slow-corner slack at 16.67 ns for the gate.
