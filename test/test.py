@@ -34,6 +34,8 @@ GL_SUBSET = {
     "test_rx_burst_clk4",
     "test_reset_mid_frame",
     "test_reset_mid_program",
+    "test_program_ignores_ext",
+    "test_sm3_absent",
 }
 
 # ---------------------------------------------------------------------------
@@ -90,9 +92,10 @@ def sm(n, off):
 
 # Reset values (chip.md 8.1, engine.md R0)
 ID_VALUE = 0x504C4754
-HWCFG_VALUE = 0x1040_0404  # FIFO depth 4, 4 SMs, IMEM depth 64, no LCU, no SRAM, version 1
-STATUS_RESET = 0xF0  # TXNFULL[3:0] = 1 (TX empty), RXNEMPTY[3:0] = 0
-FSTAT_RESET = 0x0F00_0F00  # TXEMPTY and RXEMPTY for 4 SMs
+HWCFG_VALUE = 0x1020_0304  # FIFO depth 4, 3 SMs, IMEM depth 32, no LCU, no SRAM, version 1
+# SM3 is absent (chip.md 8.1, 9.3): its bits in STATUS and FSTAT read 0.
+STATUS_RESET = 0x70  # TXNFULL[2:0] = 1 (TX empty), TXNFULL[3] = 0 (absent), RXNEMPTY = 0
+FSTAT_RESET = 0x0700_0700  # TXEMPTY and RXEMPTY for SMs 0 to 2
 CLKDIV_RESET = 0x0001_0000
 EXECCTRL_RESET = 0x0001_F000
 SHIFTCTRL_RESET = 0x000C_0000
@@ -389,7 +392,7 @@ async def check_reset_values(link, full):
     ]
     if full:
         checks += [(A_HWCFG, HWCFG_VALUE), (sm(0, O_SHIFTCTRL), SHIFTCTRL_RESET)]
-        for n in range(1, 4):
+        for n in range(1, 3):
             checks += [
                 (sm(n, O_CLKDIV), CLKDIV_RESET),
                 (sm(n, O_EXECCTRL), EXECCTRL_RESET),
@@ -529,7 +532,8 @@ async def test_rw_masks_and_unmapped(dut):
         (sm(0, O_EXECCTRL), 0xFFFF_FFFF, 0x7FFF_FF9F, EXECCTRL_RESET),
         (sm(0, O_SHIFTCTRL), 0x3FFF_0000, 0x3FFF_0000, SHIFTCTRL_RESET),
         (sm(0, O_PINCTRL), 0xA5A5_A5A5, 0xA5A5_A5A5, PINCTRL_RESET),
-        (sm(0, O_EXT), 0xFFFF_FFFF, 0x0000_0001, 0),
+        # EXT has no PAGE bit with IMEM depth 32 (chip.md 8.1): reads 0 whatever is written.
+        (sm(0, O_EXT), 0xFFFF_FFFF, 0, 0),
     ]
     for addr, wr, want, restore in rows:
         await link.write(addr, wr)
@@ -649,38 +653,63 @@ async def test_program_runs(dut):
 
 
 @chip_test
-async def test_program_in_page_1(dut):
-    """EXT.PAGE selects IMEM words 32..63 (engine.md 9). Page 0 holds a decoy."""
+async def test_imem_depth32_high_writes_ignored(dut):
+    """IMEM depth 32 (chip.md 8.1, engine.md 9): IMEM[k] is in the register map for k < depth
+    only, so a write to word 32 + j has no effect, and word j keeps its value. Forced JMPs set
+    PC (engine.md F1), and INSTR reads the word at the PC, so the words are checked directly.
+    EXT.PAGE does not change the fetch address."""
+    link = await start(dut)
+    await link.write(imem(0), *PINSDEMO)  # words 0..2
+    await link.write(imem(31), 0xE101)
+    await link.write(imem(32), 0xE11F)  # would be word 0
+    await link.write(imem(33), 0xE11F)  # would be word 1
+    await link.write(imem(63), 0xE11F)  # would be word 31
+    await link.write(sm(0, O_EXT), 1)  # PAGE is ignored at depth 32
+    for pc, want in [(0, PINSDEMO[0]), (1, PINSDEMO[1]), (2, PINSDEMO[2]), (31, 0xE101)]:
+        await link.write(sm(0, O_INSTR), pc)  # forced JMP pc (0x0000 | pc), SM disabled
+        await settle(dut)
+        check(link, f"ADDR after the forced JMP {pc}", await link.reg(sm(0, O_ADDR)), pc)
+        check(link, f"INSTR at PC {pc}: word {pc} unchanged by the writes to {pc + 32}",
+              await link.reg(sm(0, O_INSTR)), want)
+    # Words 32..63 are not in the map: reads give 0 and writes were ignored above.
+    check(link, "IMEM[32] reads 0", await link.reg(imem(32)), 0)
+
+
+@chip_test
+async def test_program_ignores_ext(dut):
+    """At IMEM depth 32 the program in words 0..2 runs whatever EXT.PAGE says (engine.md 9).
+    EXT reads 0, and writes to it, including while the program runs, change nothing."""
     link = await start(dut)
     pads = Pads(dut)
     link.edge_fn = lambda: pads.edge
-    # Page 0 decoy: set pins, 31 (E11F) in words 0..2, so any use of page 0 shows as 31.
-    await link.write(imem(0), 0xE11F, 0xE11F, 0xE11F)
-    await link.write(imem(32), *PINSDEMO)
-    await link.write(sm(0, O_CLKDIV), 0x0001_0000)
+    await link.write(imem(0), *PINSDEMO)
+    await link.write(sm(0, O_CLKDIV), 0x0001_0000)  # INT 1: one tick per cycle
     await link.write(sm(0, O_EXECCTRL), wrap(2))
     await link.write(sm(0, O_PINCTRL), PINCTRL_SET_BASE8)
     await link.write(sm(0, O_EXT), 1)
-    check(link, "EXT0 readback", await link.reg(sm(0, O_EXT)), 1)
-    check(link, "INSTR0 reads page 1 word 0", await link.reg(sm(0, O_INSTR)), PINSDEMO[0])
+    check(link, "EXT0 reads 0 with IMEM depth 32", await link.reg(sm(0, O_EXT)), 0)
+    check(link, "INSTR0 reads word 0 (PC 0, PAGE ignored)", await link.reg(sm(0, O_INSTR)), PINSDEMO[0])
     first = pads.edge
     await link.write(A_CTRL, 0x1)
-    await ClockCycles(dut.clk, 60)
+    for _ in range(3):
+        await ClockCycles(dut.clk, 10)
+        await link.write(sm(0, O_EXT), 1)
+        await ClockCycles(dut.clk, 10)
+        await link.write(sm(0, O_EXT), 0)
     t = steps(pads, first, 0, 0x1F)
     vals = [v for _, v in t]
     check(link, "pins before the first instruction", vals[0], 0)
-    check_cycle("page 1 program pins", vals[1:], [1, 30, 21])
-    if len(vals) < 9:
-        raise AssertionError(f"page 1 program ran only {len(vals) - 1} steps")
-    # INT 1 and delay 1: two cycles between steps.
-    check_gaps("page 1 program pins", [e for e, _ in t[1:]], 2)
+    check_cycle("program in words 0..2 with EXT toggled", vals[1:], [1, 30, 21])
+    if len(vals) < 20:
+        raise AssertionError(f"program ran only {len(vals) - 1} steps")
+    check_gaps("program in words 0..2 with EXT toggled", [e for e, _ in t[1:]], 2)
     pads.stop()
 
 
 @chip_test
 async def test_tx_pull_and_drive(dut):
     """TX words are pulled by a program and driven on uo_out[5:0]. Checks FIFO flags,
-    STATUS (TX full, 0xE0) and the pad levels after the drain."""
+    STATUS (TX full, 0x60) and the pad levels after the drain."""
     link = await start(dut)
     pads = Pads(dut)
     link.edge_fn = lambda: pads.edge
@@ -693,8 +722,8 @@ async def test_tx_pull_and_drive(dut):
     w = [0x5A5A_5A15, 0xFFFF_FF2A, 0x1234_567F, 0x0000_0041, 0x0000_000B]
     await link.write(txf(0), *w, fixed=True)
     st, (f,) = await link.read(A_FSTAT)
-    check(link, "FSTAT after 5 pushes (TX0 full, not empty)", f, 0x0E01_0F00)
-    check(link, "STATUS in the FSTAT frame: TX0 full (TXNFULL0 = 0)", st, 0xE0)
+    check(link, "FSTAT after 5 pushes (TX0 full, not empty)", f, 0x0601_0700)
+    check(link, "STATUS in the FSTAT frame: TX0 full (TXNFULL0 = 0)", st, 0x60)
     check(link, "FLEVEL: TX0 level 4", await link.reg(A_FLEVEL), 0x4)
     check(link, "FDEBUG: TXOVER0 after the fifth push", await link.reg(A_FDEBUG), 0x0001_0000)
     await link.write(A_FDEBUG, 0x0001_0000)
@@ -735,15 +764,15 @@ async def test_rx_loopback_burst(dut):
 
     # RX0 full with 4 words, TX0 empty, the program stalled on pull (TXSTALL0 set).
     st, (f,) = await link.read(A_FSTAT)
-    check(link, "FSTAT with RX0 full", f, 0x0F00_0E01)
-    check(link, "STATUS in the FSTAT frame: RXNEMPTY0 with TX not full", st, 0xF1)
+    check(link, "FSTAT with RX0 full", f, 0x0700_0601)
+    check(link, "STATUS in the FSTAT frame: RXNEMPTY0 with TX not full", st, 0x71)
     check(link, "FLEVEL: RX0 level 4", await link.reg(A_FLEVEL), 0x40)
     check(link, "FDEBUG: TXSTALL0 only", await link.reg(A_FDEBUG), 0x0100_0000)
     st = await link.status()
-    check(link, "STATUS with RX0 not empty (TX not full, RXNEMPTY0)", st, 0xF1)
+    check(link, "STATUS with RX0 not empty (TX not full, RXNEMPTY0)", st, 0x71)
 
     st, words = await link.read(rxf(0), n=4, fixed=True)
-    check(link, "STATUS at the start of the burst", st, 0xF1)
+    check(link, "STATUS at the start of the burst", st, 0x71)
     check_list(link, "RX burst of 4 words", words, first_batch)
     check(link, "FSTAT after the burst: RX0 empty", await link.reg(A_FSTAT), FSTAT_RESET)
     check(link, "FLEVEL after the burst", await link.reg(A_FLEVEL), 0)
@@ -775,7 +804,7 @@ async def test_rx_burst_clk4(dut):
     await link.write(A_CTRL, 0x1)
     await settle(dut, 40)
     st, words = await link.read(rxf(0), n=4, fixed=True)
-    check(link, "STATUS at the start of the clk/4 burst", st, 0xF1)
+    check(link, "STATUS at the start of the clk/4 burst", st, 0x71)
     check_list(link, "clk/4 RX burst of 4 words", words, batch)
     check(link, "FSTAT after the clk/4 burst: RX0 empty", await link.reg(A_FSTAT), FSTAT_RESET)
 
@@ -797,7 +826,7 @@ async def test_rx_stall_full(dut):
     await link.write(txf(0), 0x5555_AAAA)
     await settle(dut, 20)
     st, (f,) = await link.read(A_FSTAT)
-    check(link, "FSTAT with RX0 full and the push stalled", f, 0x0F00_0E01)
+    check(link, "FSTAT with RX0 full and the push stalled", f, 0x0700_0601)
     check(link, "FDEBUG: RXSTALL0 set by the blocked push", await link.reg(A_FDEBUG), 0x0100_0001)
     # Pop one word: the stalled push then completes, so RX0 holds the fifth word.
     st, words = await link.read(rxf(0), n=4, fixed=True)
@@ -810,37 +839,73 @@ async def test_rx_stall_full(dut):
 
 @chip_test
 async def test_sm_each_loopback(dut):
-    """SMs 1 to 3 run the same loopback program with their own TX and RX FIFOs, configuration,
-    CTRL enable bit, FSTAT, FLEVEL, FDEBUG, STATUS and HOST_IRQ source (RXNEMPTY1)."""
+    """SMs 1 and 2 (the last SM is SM2; SM3 is absent) run the same loopback program with their
+    own TX and RX FIFOs, configuration, CTRL enable bit, FSTAT, FLEVEL, FDEBUG, STATUS and
+    HOST_IRQ source (RXNEMPTY1)."""
     link = await start(dut)
     await link.write(imem(0), *LOOPBACK)
     words = {1: [0x1111_0001, 0x1111_0002, 0x1111_0003, 0x1111_0004],
-             2: [0x2222_0001, 0x2222_0002, 0x2222_0003, 0x2222_0004],
-             3: [0x3333_0001, 0x3333_0002, 0x3333_0003, 0x3333_0004]}
-    for n in (1, 2, 3):
+             2: [0x2222_0001, 0x2222_0002, 0x2222_0003, 0x2222_0004]}
+    for n in (1, 2):
         await link.write(sm(n, O_CLKDIV), 0x0001_0000)
         await link.write(sm(n, O_EXECCTRL), wrap(2))
         await link.write(txf(n), *words[n], fixed=True)
     await link.write(A_HOSTIRQ_EN, 0x020)  # RXNEMPTY1 only
-    await link.write(A_CTRL, 0x0E)
-    check(link, "CTRL readback: SM1..3 enabled", await link.reg(A_CTRL), 0x0E)
+    await link.write(A_CTRL, 0x0E)  # bit 3 is SM3, which is absent: it reads 0
+    check(link, "CTRL readback: SM1 and SM2 enabled, SM3 bit reads 0", await link.reg(A_CTRL), 0x06)
     await settle(dut, 40)
 
     st, (f,) = await link.read(A_FSTAT)
-    check(link, "FSTAT: TX empty for SM0..3, RX0 empty, RX1..3 full", f, 0x0F00_010E)
-    check(link, "STATUS: TXNFULL 1111, RXNEMPTY1..3", st, 0xFE)
-    check(link, "FLEVEL: RX level 4 for SM1..3 (TX 0)", await link.reg(A_FLEVEL), 0x4040_4000)
-    check(link, "FDEBUG: TXSTALL1..3", await link.reg(A_FDEBUG), 0x0E00_0000)
+    check(link, "FSTAT: TX empty for SM0..2, RX0 empty, RX1..2 full", f, 0x0700_0106)
+    check(link, "STATUS: TXNFULL 111 (SM3 bit 0), RXNEMPTY1..2", st, 0x76)
+    check(link, "FLEVEL: RX level 4 for SM1..2 (TX 0)", await link.reg(A_FLEVEL), 0x0040_4000)
+    check(link, "FDEBUG: TXSTALL1..2", await link.reg(A_FDEBUG), 0x0600_0000)
     check(link, "HOST_IRQ = RXNEMPTY1 (uo_out[6] = 1)", await uo_bit(dut, 6), 1)
 
-    for n in (1, 2, 3):
+    for n in (1, 2):
         st, got = await link.read(rxf(n), n=4, fixed=True)
         check_list(link, f"SM{n} RX burst of its 4 words", got, words[n])
     check(link, "FSTAT after the bursts: all RX empty", await link.reg(A_FSTAT), FSTAT_RESET)
     check(link, "HOST_IRQ after RX1 is empty (uo_out[6] = 0)", await uo_bit(dut, 6), 0)
-    check(link, "CTRL readback before disabling", await link.reg(A_CTRL), 0x0E)
+    check(link, "CTRL readback before disabling", await link.reg(A_CTRL), 0x06)
     await link.write(A_CTRL, 0x0)
     check(link, "CTRL readback after disabling", await link.reg(A_CTRL), 0)
+
+
+@chip_test
+async def test_sm3_absent(dut):
+    """With 3 SMs, SM3 is absent (chip.md 8.1, 8.3, 9.3). Its SMn block reads 0 and ignores
+    writes. Its bits in CTRL, FSTAT, FLEVEL, FDEBUG, STATUS and the HOST_IRQ sources are 0,
+    and TXF3 pushes and RXF3 reads change nothing."""
+    link = await start(dut)
+    # Every RW register of SM3, and its forced INSTR, written with values that would act.
+    for off in (O_CLKDIV, O_EXECCTRL, O_SHIFTCTRL, O_PINCTRL, O_EXT):
+        await link.write(sm(3, off), 0xFFFF_FFFF)
+    await link.write(sm(3, O_INSTR), SET_X_21)
+    await settle(dut)
+    for off in range(0, 0x40, 4):
+        check(link, f"SM3 block at +{off:#04x} reads 0", await link.reg(sm(3, off)), 0)
+    # CTRL: SM3 enable (bit 3), SM3 restart (bit 7) and SM3 CLKDIV_RESTART (bit 11).
+    await link.write(A_CTRL, 0x888)
+    check(link, "CTRL bits for SM3 read 0", await link.reg(A_CTRL), 0)
+    # TX3 pushes and RX3 reads: nothing changes in FSTAT, FLEVEL, FDEBUG or STATUS.
+    await link.write(txf(3), 1, 2, 3, 4, 5, fixed=True)
+    check(link, "FSTAT unchanged by TX3 pushes", await link.reg(A_FSTAT), FSTAT_RESET)
+    check(link, "FLEVEL unchanged by TX3 pushes", await link.reg(A_FLEVEL), 0)
+    check(link, "FDEBUG: no TXOVER3 after five pushes", await link.reg(A_FDEBUG), 0)
+    check(link, "RX3 reads 0", (await link.read(rxf(3), n=1))[1][0], 0)
+    check(link, "FDEBUG: no RXUNDER3 after the RX3 read", await link.reg(A_FDEBUG), 0)
+    check(link, "STATUS: TXNFULL3 and RXNEMPTY3 read 0", await link.status(), STATUS_RESET)
+    # HOST_IRQ sources: TXNFULL3 (bit 11) and RXNEMPTY3 (bit 7). Both read 0, so HOST_IRQ is 0
+    # while HOSTIRQ_EN is non-zero, whatever pins_out[14] is.
+    await link.write(sm(0, O_PINCTRL), PINCTRL_SET14)
+    await link.write(sm(0, O_INSTR), SET_PINS_1)  # pins_out[14] = 1
+    await link.write(A_HOSTIRQ_EN, 0x880)
+    await settle(dut)
+    check(link, "HOST_IRQ from absent SM3 sources only: uo_out[6] = 0", await uo_bit(dut, 6), 0)
+    await link.write(A_HOSTIRQ_EN, 0x000)
+    await settle(dut)
+    check(link, "HOSTIRQ_EN = 0: uo_out[6] = pins_out[14]", await uo_bit(dut, 6), 1)
 
 
 # ---------------------------------------------------------------------------
@@ -1025,13 +1090,13 @@ async def test_host_irq(dut):
     check(link, "HOSTIRQ_EN = TXNFULL0, TX full: uo_out[6] = 0 (pins_out[14] = 1 is masked)",
           await uo6(), 0)
 
-    # TXNFULL3 as the source (SM3's TX FIFO, not SM0's).
-    await link.write(A_HOSTIRQ_EN, 0x800)
+    # TXNFULL2 as the source (SM2's TX FIFO, not SM0's; SM2 is the last SM).
+    await link.write(A_HOSTIRQ_EN, 0x400)
     await settle(dut)
-    check(link, "HOSTIRQ_EN = TXNFULL3, TX3 empty: uo_out[6] = 1", await uo6(), 1)
-    await link.write(txf(3), 1, 2, 3, 4, fixed=True)
+    check(link, "HOSTIRQ_EN = TXNFULL2, TX2 empty: uo_out[6] = 1", await uo6(), 1)
+    await link.write(txf(2), 1, 2, 3, 4, fixed=True)
     await settle(dut)
-    check(link, "HOSTIRQ_EN = TXNFULL3, TX3 full: uo_out[6] = 0", await uo6(), 0)
+    check(link, "HOSTIRQ_EN = TXNFULL2, TX2 full: uo_out[6] = 0", await uo6(), 0)
 
     await link.write(A_HOSTIRQ_EN, 0x000)
     await settle(dut)
@@ -1061,7 +1126,7 @@ async def test_sm_restart_and_fjoin(dut):
     await link.write(sm(0, O_SHIFTCTRL), SHIFTCTRL_RESET | 0x4000_0000)
     check(link, "FLEVEL after the FJOIN change: flushed", await link.reg(A_FLEVEL), 0)
     check(link, "FSTAT after FJOIN_TX: SM0 TX empty, RX0 empty and full",
-          await link.reg(A_FSTAT), 0x0F00_0F01)
+          await link.reg(A_FSTAT), 0x0700_0701)
     await link.write(sm(0, O_SHIFTCTRL), SHIFTCTRL_RESET)
     check(link, "FSTAT after FJOIN back to 0: reset value", await link.reg(A_FSTAT), FSTAT_RESET)
 
@@ -1123,7 +1188,7 @@ async def test_clkdiv_restart(dut):
 
 
 # ---------------------------------------------------------------------------
-# 7. Multi-SM: the lanes in SMs 1 to 3 are checked above; SM0 pins are in the tests above.
+# 7. Multi-SM: the lanes in SMs 1 and 2 are checked above; SM0 pins are in the tests above.
 # ---------------------------------------------------------------------------
 
 
