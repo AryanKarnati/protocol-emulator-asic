@@ -354,6 +354,15 @@ def test_wrong_id_and_bad_hwcfg_are_refused_on_first_use():
         chip.sm(0)
 
 
+def test_lcu_and_sram_bits_are_accepted():
+    # Block 5 chips set LCU (bit 24) and SRAM (bit 25): the first read still accepts them.
+    fake, chip = make()
+    fake.regs[0x004] = 0x1020_0304 | (1 << 24) | (1 << 25)
+    hw = chip.hwcfg()
+    assert hw["lcu"] == 1 and hw["sram"] == 1
+    assert chip.num_sms == 3 and chip.sm(0) is chip.sm(0)
+
+
 def test_check_on_a_dead_bus_raises():
     fake, chip = make()
     fake.regs[0x000] = 0xFFFF_FFFF

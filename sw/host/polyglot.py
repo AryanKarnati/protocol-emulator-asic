@@ -593,8 +593,9 @@ class Chip(object):
         raw = hw["raw"]
         if raw in (0, 0xFFFF_FFFF):
             raise ChipError("no chip on the bus: HWCFG reads 0x%08x" % raw)
-        if hw["version"] != 1 or hw["fifo_depth"] != FIFO_DEPTH or hw["lcu"] != 0:
-            raise ChipError("unexpected HWCFG 0x%08x (chip.md 8.1: version 1, FIFO depth 4, no LCU)" % raw)
+        # LCU (bit 24) and SRAM (bit 25) may be present (block 5 chips); version and FIFO depth must match.
+        if hw["version"] != 1 or hw["fifo_depth"] != FIFO_DEPTH:
+            raise ChipError("unexpected HWCFG 0x%08x (chip.md 8.1: version 1, FIFO depth 4)" % raw)
         if not (1 <= hw["num_sms"] <= SM_SLOTS) or hw["imem_depth"] not in (32, 64):
             raise ChipError("unexpected HWCFG 0x%08x: %d SMs, IMEM %d" % (raw, hw["num_sms"], hw["imem_depth"]))
         return hw
