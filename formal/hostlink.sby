@@ -3,8 +3,8 @@
 prove
 # Bounded to 72 cycles: the header, the first read word and its commit.
 bmc
-# Bounded to 184 cycles: the first and second write words. Slow; used by the mutant runner
-# for write-side mutants only (HOSTLINK_DEEP=1).
+# Bounded to 184 cycles: the first and second write words. Slow (hours); no CI job and no
+# mutant uses it. Kept for manual runs (see PROPERTIES.md).
 bmc_deep
 # Reachability of the covers in hostlink_harness.v.
 cover

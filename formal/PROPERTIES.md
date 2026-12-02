@@ -180,19 +180,23 @@ invariant uses the incremental register `am` (ADDR[15:2] then +4 after each word
 - The write-side BMC to 115 is the deepest bounded check that ran (it covers the first write word
   at cycle 114). It is a manual run; no CI job runs it. It took about 3.5 hours to reach step 115
   and was stopped there.
-- Deep write-side mutants (`hostlink_deep__*`, 2 of them): no result.
+- The deep BMC (`hostlink.sby bmc_deep`, to 184) has no CI job and no mutant. Its two deep
+  mutants were retired (see the mutant list below).
 - Block 4 (PLAN block 4: "Formal on the host link, with all proofs running in CI") covers the
-  remaining items: running the deep BMC in CI, the deep mutants, and the cover at depth 184 in CI.
+  remaining items: running the deep BMC in CI, and the cover at depth 184 in CI.
 
 **Mutants.**
-- Slice mutants (`formal/mutants/hostlink_slice__*.sed`, 11). Each is killed by a named slice
-  returning FAIL under abc pdr; `formal/run_slice_mutants.sh` runs them. Kills: A1 (step 5 of
-  the address increment) by addr_inc; A2 (F ignored) by addr_f1; A3 (F latched at bit 2) by
-  addr_f1; B (MISO end does not zero) by miso; C (commit at bit 31) by ctrl; D1 (write at bit 54)
-  by ctrl; D2 (wdata bit 0 dropped) by data; E (shift in a 1) by miso; G (address wrap saturates)
-  by addr_inc; H (MISO taken from a different net) by l1; I (reset value of the shift register) by rst.
+- Slice mutants (`formal/mutants/hostlink_slice__*.sed`, 12). Each is killed by a named slice
+  returning FAIL under abc pdr; `formal/run_mutants.sh` (family `hostlink_slice`) runs them. Kills:
+  A1 (step 5 of the address increment) by addr_inc; A2 (F ignored) by addr_f1; A3 (F latched at
+  bit 2) by addr_f1; A4 (step 8 of the address increment) by addr_inc; B (MISO end does not zero)
+  by miso; C (commit at bit 31) by ctrl; D1 (write at bit 54) by ctrl; D2 (wdata bit 0 dropped)
+  by data; E (shift in a 1) by miso; G (address wrap saturates) by addr_inc; H (MISO one cycle
+  early, taken from the next-state value) by l1; I (reset value of the shift register) by rst.
 - Default DUT mutants (`formal/mutants/hostlink__*.sed`, 7): killed by bounded BMC to 72.
-- Deep write-side mutants (`formal/mutants/hostlink_deep__*.sed`, 2): no result.
+- Retired: `hostlink_deep__write_one_early` (same bug as D1, killed by ctrl unbounded; its
+  184-cycle BMC was too slow) and `hostlink_deep__addr_step8` (kept as A4, killed by addr_inc).
+  The retirements are listed in `formal/run_mutants.sh`.
 
 **Modelling choices.** The b-form bit counter is 19 bits and wraps; the wrap cannot change the
 properties because the word index enters only mod 2^14 and the phase only mod 32. Pins before
@@ -208,5 +212,6 @@ make -C formal mutants             # mutant checks only
 ```
 
 Mutant files are `formal/mutants/<family>__<name>.sed`. `run_mutants.sh` applies each one to its
-generated netlist and expects a task to report "Assert failed". A sed script that does not change
-the source is a bad mutant and fails the run.
+generated netlist and expects a task to report "Assert failed" (for the host-link slices, "returned
+FAIL"). It exits 1 if a mutant survives, and 2 if a sed script does not change its netlist (a bad
+mutant) or no mutant is selected; the bad-mutant check runs before any solver.
