@@ -16,7 +16,6 @@ let shiftctrl_mask = 0xFFFF_0000
 let hostirq_mask = 0x0FFF
 let sync_mask = 0x00FF_FFFF
 let id_value = 0x504C_4754
-let imem_depth = 64
 
 (* The FDEBUG flags that exist: RP2040 3.7 layout with ILLEGAL at [31:28]. *)
 let fdebug_layout = 0xFF0F_0F0F
@@ -69,6 +68,7 @@ let no_bus = { write = false; read = false; commit = false; addr = 0; wdata = 0;
 
 type t =
   { num_sms : int
+  ; imem_depth : int (** 32 or 64 words (chip.md 8.1, engine.md 9) *)
   ; mutable pio : Pgsim.t
   ; regs : sm_regs array
   ; mutable ctrl_en : int
@@ -90,9 +90,11 @@ type t =
   ; mutable ncycle : int
   }
 
-let create ?(num_sms = 4) () =
+let create ?(num_sms = 4) ?(imem_depth = 64) () =
   if num_sms < 1 || num_sms > 4 then invalid_arg "chip: num_sms must be 1 to 4";
+  if imem_depth <> 32 && imem_depth <> 64 then invalid_arg "chip: imem_depth must be 32 or 64";
   { num_sms
+  ; imem_depth
   ; pio = Pgsim.create ()
   ; regs =
       Array.init 4 (fun _ ->
@@ -239,7 +241,7 @@ let read_value t v ~ui_in ~uio_ext ~addr =
   let dbg f = if sm_block && present t sm_n then f (Pgsim.debug pio sm_n) else 0 in
   let plain x = x, None in
   if a = 0x000 then plain id_value
-  else if a = 0x004 then plain (4 lor (t.num_sms lsl 8) lor (imem_depth lsl 16) lor (1 lsl 28))
+  else if a = 0x004 then plain (4 lor (t.num_sms lsl 8) lor (t.imem_depth lsl 16) lor (1 lsl 28))
   else if a = 0x008 then plain t.ctrl_en
   else if a = 0x00C then plain v.fst
   else if a = 0x010 then plain v.fdb
@@ -286,11 +288,11 @@ let read_value t v ~ui_in ~uio_ext ~addr =
 ;;
 
 (* Is [addr] a mapped register (8.1)? SRAM is absent here. *)
-let mapped _t addr =
+let mapped t addr =
   let a = addr land 0xFFFC in
   List.mem a [ 0x000; 0x004; 0x008; 0x00C; 0x010; 0x014; 0x018; 0x01C; 0x020; 0x024; 0x028; 0x02C; 0x030; 0x034; 0x038; 0x060 ]
   || (a >= 0x040 && a < 0x060)
-  || (a >= 0x100 && a < 0x100 + (4 * imem_depth))
+  || (a >= 0x100 && a < 0x100 + (4 * t.imem_depth))
   || (a >= 0x200 && a < 0x300)
 ;;
 
@@ -342,7 +344,7 @@ let bus_write t ~addr ~data ~pulses ~updates =
   then (
     let n = (a - 0x40) / 4 in
     if live n then pulse (Pgsim.Host_op.Tx_push { sm = n; data = data land m32 }))
-  else if a >= 0x100 && a < 0x100 + (4 * imem_depth)
+  else if a >= 0x100 && a < 0x100 + (4 * t.imem_depth)
   then pulse (Pgsim.Host_op.Imem_write { addr = (a - 0x100) / 4; data = data land 0xFFFF })
   else if sm_block && live sm_n
   then (
@@ -357,7 +359,9 @@ let bus_write t ~addr ~data ~pulses ~updates =
       later (fun () -> r.shiftctrl <- data land shiftctrl_mask)
     | 0x10 -> pulse (Pgsim.Host_op.Instr_write { sm = sm_n; data = data land 0xFFFF })
     | 0x14 -> later (fun () -> r.pinctrl <- data land m32)
-    | 0x18 -> later (fun () -> r.ext <- data land 1)
+    | 0x18 ->
+      (* PAGE exists only with a 64-word IMEM (chip.md 8.1): with 32 words EXT reads 0. *)
+      later (fun () -> r.ext <- (if t.imem_depth = 64 then data land 1 else 0))
     | _ -> ())
   else ()
 ;;
