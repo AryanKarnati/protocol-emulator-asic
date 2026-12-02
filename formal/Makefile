@@ -23,7 +23,7 @@ export SBY
 
 DUNE = cd $(ROOT) && $(OPAM_EXEC) dune
 
-.PHONY: all gen prove decode mutants d5_slow hostlink hostlink_slices hostlink_deep clean
+.PHONY: all gen prove decode mutants d5_slow hostlink hostlink_slices clean
 
 # The bounded D5 checks: manual only, not in CI. D1 (tick every cycle for 1/0, proven
 # unbounded) already implies the 256-gap sum for 1/0, so this only adds evidence for the
@@ -89,7 +89,7 @@ hostlink: gen hostlink_slices
 	-$(SBY) -f hostlink_miso_uncond.sby -d build/hl_uncond
 	grep -q "DONE (FAIL" build/hl_uncond/logfile.txt
 	ONLY=hostlink__ ./run_mutants.sh
-	sh run_slice_mutants.sh
+	ONLY=hostlink_slice__ ./run_mutants.sh
 
 # Unbounded host-link slices (abc pdr) and the two lemmas (k-induction, depth 4). About 4 minutes.
 # Each slice must return PASS. The lemmas tie the closed-form address (adr + 4m) and the
@@ -103,10 +103,6 @@ hostlink_slices: gen
 	grep -q "DONE (PASS" build/lem_pos/logfile.txt
 	$(SBY) -f hostlink_lemma_addr.sby ind -d build/lem_addr
 	grep -q "DONE (PASS" build/lem_addr/logfile.txt
-
-# Host link, write-side mutants with the 184-cycle BMC. Slow: run nightly, not per push.
-hostlink_deep: gen
-	ONLY=hostlink_deep__ ./run_mutants.sh
 
 clean:
 	rm -rf build
