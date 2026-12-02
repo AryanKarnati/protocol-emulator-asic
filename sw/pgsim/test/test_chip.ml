@@ -27,7 +27,8 @@ let read_word s addr =
   List.fold_left (fun acc b -> (acc lsl 8) lor b) 0 (List.filteri (fun i _ -> i >= 4) out)
 ;;
 
-let server ?(num_sms = 4) () = Chip_serve.create ~num_sms ~sck_half:3 ~cs_setup:4 ~cs_gap:4
+let server ?(num_sms = 4) ?(imem_depth = 64) () =
+  Chip_serve.create ~num_sms ~imem_depth ~sck_half:3 ~cs_setup:4 ~cs_gap:4
 
 (* 6.3, 8.1: ID, HWCFG and a SCRATCH round trip. *)
 let registers () =
@@ -53,6 +54,25 @@ let absent () =
   check "absent SM1 CLKDIV reads 0" (read_word s (0x200 + 0x40) = 0);
   write_frame s 0x008 0xF;
   check "CTRL keeps only SM0 enable" (read_word s 0x008 = 1)
+;;
+
+(* The shipped chip (chip.md 3, 8.1, 9.3; engine.md 9): 3 SMs and a 32-word IMEM. HWCFG says so,
+   a write to word 32 or above has no effect, EXT reads 0, and SM3 is absent. *)
+let shipped_3_32 () =
+  let s = server ~num_sms:3 ~imem_depth:32 () in
+  check "HWCFG with 3 SMs and IMEM 32" (read_word s 0x004 = 0x1020_0304);
+  write_frame s 0x100 0xE101;
+  write_frame s 0x180 0xE11F;
+  check "a write to IMEM word 32 has no effect (word 0 unchanged)"
+    (read_word s (0x200 + 0x10) = 0xE101);
+  write_frame s (0x200 + 0x18) 1;
+  check "EXT reads 0 with IMEM 32" (read_word s (0x200 + 0x18) = 0);
+  write_frame s (0x200 + (3 * 0x40) + 0x14) 0xFFFF_FFFF;
+  check "SM3 PINCTRL reads 0 (absent)" (read_word s (0x200 + (3 * 0x40) + 0x14) = 0);
+  write_frame s 0x008 0x888;
+  check "CTRL bits of SM3 read 0" (read_word s 0x008 = 0);
+  write_frame s 0x008 0xF;
+  check "CTRL keeps SM0 to SM2 enables" (read_word s 0x008 = 0x7)
 ;;
 
 (* 6.5, 6.6: the MISO cycles of a frame, from the pin cycles. For a rise of SCK in pin cycle c,
@@ -112,7 +132,7 @@ let pad_readback () =
 
 (* Back-to-back frames with the minimum gap of 2 cycles of CS_N high (6.6, H-CS). *)
 let back_to_back () =
-  let s = Chip_serve.create ~num_sms:4 ~sck_half:3 ~cs_setup:4 ~cs_gap:2 in
+  let s = Chip_serve.create ~num_sms:4 ~imem_depth:64 ~sck_half:3 ~cs_setup:4 ~cs_gap:2 in
   for _ = 1 to 5 do
     check "ID with gap 2" (read_word s 0x000 = 0x504C_4754)
   done
@@ -280,6 +300,7 @@ let () =
   pad_input_only_dir ();
   pad_virtual_dir ();
   absent ();
+  shipped_3_32 ();
   miso_cycles ();
   frame_cut ();
   rise_with_start ();

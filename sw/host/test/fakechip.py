@@ -14,16 +14,21 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 ID = 0x504C4754
 IMEM_BASE = 0x100
-IMEM_END = IMEM_BASE + 4 * 64
 
 
 class FakeChip(object):
-    def __init__(self):
+    """The shipped chip by default: 3 SMs and a 32-word IMEM (chip.md 3). Pass num_sms=4,
+    imem_depth=64 for the 4-SM, 64-word chip."""
+
+    def __init__(self, num_sms=3, imem_depth=32):
+        self.num_sms = num_sms
+        self.imem_depth = imem_depth
         self.reset()
 
     def reset(self):
         """Power-on state: what a deselection leaves behind (SCRATCH 0, no config)."""
-        self.regs = {0x000: ID, 0x004: 4 | (4 << 8) | (64 << 16) | (1 << 28)}
+        hwcfg = 4 | (self.num_sms << 8) | (self.imem_depth << 16) | (1 << 28)
+        self.regs = {0x000: ID, 0x004: hwcfg}
         self.imem = {}
         self.writes = []  # (addr, value) in arrival order, for every word written
         self.tx = []
@@ -61,18 +66,26 @@ class FakeChip(object):
 
     def write(self, a, v):
         self.writes.append((a, v))
-        if IMEM_BASE <= a < IMEM_END:
+        if IMEM_BASE <= a < IMEM_BASE + 4 * self.imem_depth:
             self.imem[(a - IMEM_BASE) // 4] = v & 0xFFFF
             return
         if 0x040 <= a < 0x050:
-            self.tx.append(((a - 0x040) // 4, v))
+            if (a - 0x040) // 4 < self.num_sms:
+                self.tx.append(((a - 0x040) // 4, v))
             return
+        if 0x200 <= a < 0x300 and ((a - 0x200) >> 6) >= self.num_sms:
+            return  # an absent SM's block ignores writes (chip.md 8.1)
         if a >= 0x200 and ((a - 0x200) & 0x3F) == 0x10:
             self.instr.append(((a - 0x200) >> 6, v & 0xFFFF))
             return
+        if a >= 0x200 and ((a - 0x200) & 0x3F) == 0x18:
+            # EXT: PAGE is bit 0 with a 64-word IMEM only (chip.md 8.1).
+            self.regs[a] = (v & 1) if self.imem_depth == 64 else 0
+            return
         if a == 0x008:
-            # CTRL: the SM_ENABLE bits are stored; the restart and clkdiv-restart pulses are not.
-            self.regs[a] = v & 0xF
+            # CTRL: the SM_ENABLE bits of the present SMs are stored; the restart and
+            # clkdiv-restart pulses are not.
+            self.regs[a] = v & ((1 << self.num_sms) - 1)
             return
         if a in (0x010, 0x018, 0x01C):
             return

@@ -14,6 +14,7 @@ type cyc =
 
 type t =
   { num_sms : int
+  ; imem_depth : int (** 32 or 64 words (chip.md 3) *)
   ; cycles : cyc array
   }
 
@@ -24,6 +25,7 @@ let to_json (c : t) : Yojson.Safe.t =
     [ "format", `String format_name
     ; "version", `Int 1
     ; "num_sms", `Int c.num_sms
+    ; "imem_depth", `Int c.imem_depth
     ; ( "cycles"
       , `List
           (Array.to_list c.cycles
@@ -39,6 +41,7 @@ let of_json (j : Yojson.Safe.t) : t =
     | _ -> failwith "bad cycle entry"
   in
   { num_sms = to_int (member "num_sms" j)
+  ; imem_depth = (match member "imem_depth" j with `Null -> 64 | d -> to_int d)
   ; cycles = to_list (member "cycles" j) |> List.map cyc |> Array.of_list
   }
 ;;
@@ -52,9 +55,10 @@ let write_file path c =
 
 let read_file path = of_json (Yojson.Safe.from_file path)
 
-(* Keep the pin levels inside their widths and the SM count valid. *)
+(* Keep the pin levels inside their widths, and the SM count and IMEM depth valid. *)
 let normalise (c : t) : t =
   { num_sms = max 1 (min 4 c.num_sms)
+  ; imem_depth = (if c.imem_depth = 32 then 32 else 64)
   ; cycles = Array.map (fun y -> { y with ui = y.ui land 0xFF; uio = y.uio land 0xFF }) c.cycles
   }
 ;;

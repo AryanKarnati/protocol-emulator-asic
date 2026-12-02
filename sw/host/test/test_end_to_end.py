@@ -31,7 +31,19 @@ IDLE = [0x0000]  # jmp 0
 
 @pytest.fixture
 def chip():
+    """The shipped chip: 3 SMs and a 32-word IMEM (the SimTransport defaults)."""
     t = pg.SimTransport(pgsim=PGSIM)
+    c = pg.Chip(t)
+    try:
+        yield c
+    finally:
+        t.close()
+
+
+@pytest.fixture
+def chip64():
+    """The 4-SM, 64-word chip of the block 3 exit checks (two IMEM pages)."""
+    t = pg.SimTransport(pgsim=PGSIM, num_sms=4, imem_depth=64)
     c = pg.Chip(t)
     try:
         yield c
@@ -51,15 +63,24 @@ def pads(chip):
 def test_id_and_hwcfg(chip):
     assert chip.id() == 0x504C4754
     cfg = chip.hwcfg()
-    assert cfg["num_sms"] == 4
+    assert cfg["num_sms"] == 3
     assert cfg["fifo_depth"] == 4
-    assert cfg["imem_depth"] == 64
+    assert cfg["imem_depth"] == 32
     assert cfg["lcu"] == 0
+    assert cfg["raw"] == 0x1020_0304
+
+
+def test_hwcfg_of_the_64_word_chip(chip64):
+    cfg = chip64.hwcfg()
+    assert cfg["num_sms"] == 4
+    assert cfg["imem_depth"] == 64
+    assert cfg["raw"] == 0x1040_0404
 
 
 def test_status_after_reset(chip):
-    # chip.md 9.3: TXNFULL is 1 for every SM with room, RXNEMPTY is 0. So STATUS = 0xF0.
-    assert chip.status() == 0xF0
+    # chip.md 9.3: TXNFULL is 1 for every present SM with room (SMs 0 to 2), and 0 for SM3, which
+    # is absent. RXNEMPTY is 0. So STATUS = 0x70.
+    assert chip.status() == 0x70
 
 
 def test_check_replays_after_a_deselection(chip):
@@ -81,16 +102,22 @@ def test_check_replays_after_a_deselection(chip):
     assert sm.rx_fifo() == 1
 
 
-def test_load_into_page_1_and_echo(chip):
+def test_page_1_is_refused_on_the_32_word_chip(chip):
     prog = pg.Program(ECHO, name="echo")
-    h = chip.load(prog, page=1, offset=0)
+    with pytest.raises(ValueError):
+        chip.load(prog, page=1, offset=0)
+
+
+def test_load_into_page_1_and_echo(chip64):
+    prog = pg.Program(ECHO, name="echo")
+    h = chip64.load(prog, page=1, offset=0)
     assert h.start == 32
-    sm = chip.sm(0)
+    sm = chip64.sm(0)
     sm.init(h)
     assert sm.regs()["ext"] == 1  # EXT.PAGE selects page 1
     sm.active(1)
     sm.put(0x1234ABCD)
-    run_and_wait(chip, 60)
+    run_and_wait(chip64, 60)
     assert sm.rx_fifo() == 1  # the echo ran from page 1 (the value check is in test_get_returns_the_word)
 
 
@@ -171,7 +198,7 @@ def test_restart_clears_the_shift_counters(chip):
     # and the output shift counter is set to 32.
     prog = pg.Program([0x4001, 0x0000], name="shift")  # in pins, 1; jmp 0
     h = chip.load(prog)
-    sm = chip.sm(3)
+    sm = chip.sm(2)  # the last SM of the 3-SM chip
     sm.init(h)
     sm.active(1)
     run_and_wait(chip, 9)

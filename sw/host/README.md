@@ -1,8 +1,8 @@
 # polyglot: the MicroPython host library
 
 `polyglot.py` drives the Polyglot chip over the host link (chip.md section 6). The demo board's
-RP2350 runs it. It loads programs into instruction memory, configures and runs the four state
-machines, moves FIFO data, and checks that the chip is still configured.
+RP2350 runs it. It loads programs into instruction memory, configures and runs the state machines
+(three on the shipped chip, SMs 0 to 2), moves FIFO data, and checks that the chip is still configured.
 
 The same file imports under CPython, so the tests in `test/` run on a PC: against a register-file
 fake, against `pgasm` and `pgsim`, against the whole-chip model through `pgsim chip-serve`, and
@@ -57,7 +57,7 @@ print(chip.hwcfg())             # FIFO depth, SM count, IMEM depth, ...
 chip.check()                    # ID and SCRATCH nonce; reloads the design if either is wrong
 
 prog = pg.program(open("prog.json").read())  # any supported source, see "Programs"
-h = chip.load(prog)             # relocated into IMEM (page 0, then 1); returns a handle
+h = chip.load(prog)             # relocated into IMEM (the shipped chip has one 32-word page); returns a handle
 
 sm = chip.sm(0)
 sm.init(h, freq=10_000_000, in_base=5, out_base=3, set_base=2, sideset_base=1)
@@ -182,18 +182,22 @@ at H = 2. **10 MHz (H = 3) is the safe default**: it passes three system cycles 
   PAD_OD, INPUT_SYNC_BYPASS, and each SM's CLKDIV, EXECCTRL, SHIFTCTRL, PINCTRL, EXT) is recorded for
   `reload()`.
 - `id() -> int`, `hwcfg() -> dict` (`fifo_depth`, `num_sms`, `imem_depth`, `lcu`, `sram`, `version`, `raw`).
+  `num_sms` and `imem_depth` come from HWCFG, read on first use and kept (`reload()` reads them again).
+  They set the limits: SM indices and FLEVEL indices must be below `num_sms`, and a program must fit in
+  `imem_depth` words. The shipped chip reads 3 SMs and 32 words (`raw` = `0x10200304`).
 - `check() -> bool`: reads ID and SCRATCH. If either is wrong (a deselection loses all state), it
   writes a new SCRATCH nonce and replays the recorded configuration (IMEM, SM registers, pin setup,
   enables). Returns True when the design was present. The nonce is written with the first
   configuration (the first `load` or `init`), so a configured chip passes `check()`.
 - `reload()`: the replay on its own.
 - `load(source, page=None, offset=None, name=None) -> Loaded`: places a program in one 32-word page.
-  `page=None` tries page 0, then page 1. `offset=None` takes the highest free run that fits, as
+  `page=None` tries each page the chip has: page 0 only on the shipped chip, page 0 then page 1 on a
+  64-word chip. Page 1 on a 32-word chip raises `ValueError`. `offset=None` takes the highest free run that fits, as
   pico-sdk's `find_offset_for_program` does (`pio.c`, lines 66 to 82). A program with an origin uses
   that offset. Raises `MemoryError` when nothing fits. `Loaded` has `.page`, `.offset`, `.start` (the
   IMEM index), `.words` and `.program`.
-- `fifo_levels(n) -> (tx, rx)`: from FLEVEL.
-- `sm(n) -> StateMachine`, n = 0 to 3.
+- `fifo_levels(n) -> (tx, rx)`: from FLEVEL. `n` must be below `num_sms`.
+- `sm(n) -> StateMachine`, n = 0 to `num_sms` - 1 (0 to 2 on the shipped chip). Other n raise `ValueError`.
 - `halt()`, `step()`: raise `NotImplementedError`. DBG_CTRL is block 4 work (chip.md section 2).
 
 ### StateMachine (modelled on MicroPython's `rp2.StateMachine`)
@@ -285,8 +289,9 @@ has its own pins.
   - **RX pops in the frame are made, and their words are lost.**
   After an `OSError` or an interrupt, call `chip.check()` or `chip.reload()` before relying on the
   chip, and treat the RX data of that frame as lost.
-- `SimTransport(pgsim="pgsim", num_sms=4, sck_half=3, cs_setup=4, cs_gap=4)` (CPython only). Starts
-  `pgsim chip-serve` and speaks chip.md section 12. `xfer`, `run(cycles)`, `ext(ui, uio)`,
+- `SimTransport(pgsim="pgsim", num_sms=3, imem_depth=32, sck_half=3, cs_setup=4, cs_gap=4)` (CPython only).
+  Starts `pgsim chip-serve` (`--num-sms`, `--imem-depth`) and speaks chip.md section 12. The defaults are the
+  shipped chip; `num_sms=4, imem_depth=64` gives the 4-SM, 64-word chip of the block 3 exit checks. `xfer`, `run(cycles)`, `ext(ui, uio)`,
   `pads() -> (uo_out, uio_out, uio_oe)`, `cycle()`, `close()`. An `err` reply raises `ChipError`.
 
 `half_period(sck_hz)` gives the chip cycles per SCK phase for a requested rate.
@@ -332,7 +337,8 @@ missing. The test groups:
   pico-sdk RP2350 `regs/pio.h`. The mov-status fields and the FDEBUG flags are checked against the RP2040
   header, since the chip uses the RP2040 layout.
 - `test_chip.py`: the chip API against `fakechip.py` (IMEM, relocation, pages and highest-first placement,
-  init writes, pin init, `check()`, `freq` and `clkdiv` edges, shift arguments).
+  init writes, pin init, `check()`, `freq` and `clkdiv` edges, shift arguments, HWCFG limits on the
+  3-SM, 32-word fake and the 4-SM, 64-word fake).
 - `test_compat.py`: rp2 and pgasm compatibility (shadowed host writes, FDEBUG on init, whole SHIFTCTRL,
   the fixed-offset field, fifoConfig, movStatus, clockDiv).
 - `test_defaults.py`: the pin-count defaults for each program source, with the references cited.
@@ -347,10 +353,11 @@ missing. The test groups:
 - `test_cosim.py`: the library's `Chip` over the closed loop with the chip model: H = 2 to 6, host costs 20
   and 1000 cycles, both clock phases, and the board-delay margins above.
 - `test_sim_transport.py`: `SimTransport` against a stand-in server (the protocol and error paths).
-- `test_end_to_end.py`: the library through `SimTransport` to the real `pgsim chip-serve`: ID and HWCFG,
-  STATUS after reset, `check()` replaying after a SCRATCH write, a program loaded into page 1, `init` and
+- `test_end_to_end.py`: the library through `SimTransport` to the real `pgsim chip-serve`: ID and HWCFG
+  (3 SMs and 32 words, and 4 and 64 on the 64-word fixture), STATUS after reset, `check()` replaying after a
+  SCRATCH write, a program loaded into page 1 of the 64-word chip (page 1 refused on the shipped chip), `init` and
   `active`, `put` observed on the pads, `init` pin levels, `exec` (a forced `set pins`), TX and RX levels,
-  `get` values, and `restart` clearing the shift counters.
+  `get` values, and `restart` clearing the shift counters (on SM2, the last SM of the shipped chip).
 
 The echo program in `test_end_to_end.py` is `pull block; out isr, 32; push block` (0x80A0, 0x60C0, 0x8020):
 `push` pushes the ISR, so the word must be shifted in first.

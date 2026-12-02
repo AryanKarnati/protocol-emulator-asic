@@ -27,9 +27,11 @@ type outputs =
 
 type t
 
-(** [create ~num_sms ()] is the chip after reset with [num_sms] engines (1 to 4) and the
-    64-word IMEM. [sram] is not modelled and must be false. *)
-val create : ?num_sms:int -> unit -> t
+(** [create ~num_sms ~imem_depth ()] is the chip after reset with [num_sms] engines (1 to 4) and
+    an IMEM of [imem_depth] words (32 or 64; default 64). With 32 words, writes to words 32 to 63
+    have no effect and EXT reads 0 (chip.md 8.1, engine.md 9). [sram] is not modelled and must
+    be false. *)
+val create : ?num_sms:int -> ?imem_depth:int -> unit -> t
 
 (** [step t ~ui_in ~uio_ext] runs one cycle. [ui_in] is the 8 dedicated inputs, and [uio_ext]
     the external level of each bidirectional pad. The pad input that the chip sees is

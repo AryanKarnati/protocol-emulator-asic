@@ -1,9 +1,11 @@
 (* chip_cli: the top-level lockstep from the command line (docs/chip.md 11).
-   triage  --count N --seed S --sms K [--cycles C] [--out-dir D]   random chip cases
+   Every command takes --sms K (1 to 4 SMs) and --imem-depth D (32 or 64 words, default 64).
+   The shipped chip is --sms 3 --imem-depth 32.
+   triage  --count N --seed S --sms K --imem-depth D [--cycles C] [--out-dir D]   random chip cases
    replay  FILE [--dut rtl]                                        one case file
    shrink  FILE --out PATH                                         shrink a failing case file
-   corpus  [--sms K] [--cycles C] [--dir D]                        the pico-examples corpus
-   gen     --seed S --sms K --out PATH                             write one generated case *)
+   corpus  [--sms K] [--imem-depth D] [--cycles C] [--dir D]       the pico-examples corpus
+   gen     --seed S --sms K --imem-depth D --out PATH              write one generated case *)
 
 open Polyglot_chiplock
 
@@ -37,12 +39,13 @@ let cmd_triage args =
   let count = int_flag args "--count" 100 in
   let seed = int_flag args "--seed" 1 in
   let sms = int_flag args "--sms" 4 in
+  let imem_depth = int_flag args "--imem-depth" 64 in
   let cycles = int_flag args "--cycles" 4000 in
   let out_dir = flag args "--out-dir" "." in
   let t0 = Sys.time () in
   let passed = ref 0 and failed = ref 0 and total = ref 0 in
   for i = 0 to count - 1 do
-    let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + i) ~num_sms:sms () in
+    let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + i) ~imem_depth ~num_sms:sms () in
     total := !total + Array.length c.Chip_case.cycles;
     match Chip_lockstep.run c with
     | Chip_lockstep.Pass _ -> incr passed
@@ -57,8 +60,8 @@ let cmd_triage args =
   done;
   let secs = Sys.time () -. t0 in
   Printf.printf
-    "chip triage: %d cases at %d SMs (seed %d): %d passed, %d failed, %d cycles, %.1f s (%.2f cases/s, %.0f cycles/s)\n"
-    count sms seed !passed !failed !total secs
+    "chip triage: %d cases at %d SMs, IMEM %d (seed %d): %d passed, %d failed, %d cycles, %.1f s (%.2f cases/s, %.0f cycles/s)\n"
+    count sms imem_depth seed !passed !failed !total secs
     (float_of_int count /. secs)
     (float_of_int !total /. secs);
   if !failed = 0 then 0 else 1
@@ -93,21 +96,22 @@ let cmd_shrink args file =
 
 let cmd_corpus args =
   let sms = int_flag args "--sms" 4 in
+  let imem_depth = int_flag args "--imem-depth" 64 in
   let cycles = int_flag args "--cycles" 3000 in
   let dir = flag args "--dir" "sw/pgasm/test/corpus" in
   let cases = Polyglot_lockstep.Corpus.cases ~cycles ~dir () in
   let fails = ref 0 in
   List.iter
     (fun (name, lc) ->
-      let c = Chip_gen.corpus ~cycles ~num_sms:sms lc in
+      let c = Chip_gen.corpus ~cycles ~imem_depth ~num_sms:sms lc in
       match Chip_lockstep.run c with
       | Chip_lockstep.Pass _ -> ()
       | Chip_lockstep.Fail f ->
         incr fails;
         Printf.printf "corpus %s: %s\n" name (Chip_lockstep.describe f))
     cases;
-  Printf.printf "chip corpus: %d programs at %d SMs through the host link, %d failed\n"
-    (List.length cases) sms !fails;
+  Printf.printf "chip corpus: %d programs at %d SMs, IMEM %d, through the host link, %d failed\n"
+    (List.length cases) sms imem_depth !fails;
   if !fails = 0 then 0 else 1
 ;;
 
@@ -115,7 +119,7 @@ let cmd_corpus args =
 let cmd_trace args file =
   let c = Chip_case.normalise (Chip_case.read_file file) in
   let from = int_flag args "--from" 0 and upto = int_flag args "--to" 40 in
-  let m = Chip.create ~num_sms:c.Chip_case.num_sms () in
+  let m = Chip.create ~num_sms:c.Chip_case.num_sms ~imem_depth:c.Chip_case.imem_depth () in
   Array.iteri
     (fun k (y : Chip_case.cyc) ->
       if y.rst then Chip.reset m
@@ -139,17 +143,18 @@ let cmd_coverage args =
   let count = int_flag args "--count" 2000 in
   let seed = int_flag args "--seed" 1 in
   let sms = int_flag args "--sms" 4 in
+  let imem_depth = int_flag args "--imem-depth" 64 in
   let cycles = int_flag args "--cycles" 3000 in
   let hits = Hashtbl.create 16 in
   let total = ref 0 in
   for i = 0 to count - 1 do
-    let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + i) ~num_sms:sms () in
+    let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + i) ~imem_depth ~num_sms:sms () in
     total := !total + Array.length c.Chip_case.cycles;
     List.iter
       (fun (name, hit) -> if hit then Hashtbl.replace hits name (1 + Option.value ~default:0 (Hashtbl.find_opt hits name)))
       (Chip_gen.chip_scenarios c)
   done;
-  Printf.printf "chip coverage over %d cases at %d SMs (seed %d, %d cycles):\n" count sms seed !total;
+  Printf.printf "chip coverage over %d cases at %d SMs, IMEM %d (seed %d, %d cycles):\n" count sms imem_depth seed !total;
   List.iter
     (fun name -> Printf.printf "  %-55s %5d\n" name (Option.value ~default:0 (Hashtbl.find_opt hits name)))
     Chip_gen.chip_scenario_names;
@@ -162,13 +167,14 @@ let cmd_mutants args =
   let count = int_flag args "--count" 40 in
   let seed = int_flag args "--seed" 1 in
   let sms = int_flag args "--sms" 4 in
+  let imem_depth = int_flag args "--imem-depth" 64 in
   let cycles = int_flag args "--cycles" 3000 in
   let missed = ref 0 in
   List.iter
     (fun (name, model) ->
       let caught = ref None and total = ref 0 and i = ref 0 in
       while Option.is_none !caught && !i < count do
-        let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + !i) ~num_sms:sms () in
+        let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + !i) ~imem_depth ~num_sms:sms () in
         total := !total + Array.length c.Chip_case.cycles;
         (match Chip_lockstep.run ~model c with
          | Chip_lockstep.Fail f -> caught := Some (!i, f)
@@ -190,8 +196,9 @@ let cmd_mutants args =
 let cmd_gen args =
   let seed = int_flag args "--seed" 1 in
   let sms = int_flag args "--sms" 4 in
+  let imem_depth = int_flag args "--imem-depth" 64 in
   let out = flag args "--out" "chip_case.json" in
-  Chip_case.write_file out (Chip_gen.generate ~seed ~num_sms:sms ());
+  Chip_case.write_file out (Chip_gen.generate ~seed ~imem_depth ~num_sms:sms ());
   Printf.printf "wrote %s\n" out;
   0
 ;;
