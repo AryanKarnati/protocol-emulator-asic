@@ -144,7 +144,7 @@ def test_fifo_level_layout_matches_sdk(sdk):
     for n in range(4):
         assert sdk["PIO_FLEVEL_TX%d_LSB" % n] == 8 * n
         assert sdk["PIO_FLEVEL_RX%d_LSB" % n] == 8 * n + 4
-    fake = FakeChip()
+    fake = FakeChip(num_sms=4, imem_depth=64)  # FLEVEL has fields for 4 SMs; check all of them
     from polyglot import Chip
 
     chip = Chip(FakeTransport(fake))

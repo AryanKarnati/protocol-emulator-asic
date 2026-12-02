@@ -89,3 +89,18 @@ def test_missing_server_is_an_error(tmp_path):
         pg.SimTransport(pgsim=str(tmp_path / "no-such-pgsim"))
 
 
+def test_default_command_is_the_shipped_chip(monkeypatch):
+    """The defaults start chip-serve with the shipped chip: 3 SMs and a 32-word IMEM."""
+    import subprocess
+
+    seen = {}
+
+    class Recorder(object):
+        def __init__(self, cmd, **kwargs):
+            seen["cmd"] = cmd
+
+    monkeypatch.setattr(subprocess, "Popen", Recorder)
+    pg.SimTransport(pgsim="pgsim")
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("--num-sms") + 1] == "3"
+    assert cmd[cmd.index("--imem-depth") + 1] == "32"

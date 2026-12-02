@@ -56,8 +56,9 @@ def test_id_and_hwcfg():
     assert chip.id() == ID
     cfg = chip.hwcfg()
     assert cfg["fifo_depth"] == 4
-    assert cfg["num_sms"] == 4
-    assert cfg["imem_depth"] == 64
+    assert cfg["num_sms"] == 3
+    assert cfg["imem_depth"] == 32
+    assert cfg["raw"] == 0x1020_0304
     assert cfg["lcu"] == 0
     assert cfg["version"] == 1
 
@@ -71,7 +72,7 @@ def test_load_writes_relocated_words_to_imem():
 
 
 def test_load_page_one_adds_32():
-    fake, chip = make()
+    fake, chip = make(FakeChip(num_sms=4, imem_depth=64))  # page 1 exists on the 64-word chip
     h = chip.load(simple_prog(), page=1, offset=0)
     assert h.start == 32
     assert fake.imem[32] == 0xE001
@@ -79,7 +80,7 @@ def test_load_page_one_adds_32():
 
 def test_load_takes_the_highest_free_run_then_page_1():
     # pio_add_program works down from the top (pio.c find_offset_for_program, lines 66-82).
-    fake, chip = make()
+    fake, chip = make(FakeChip(num_sms=4, imem_depth=64))
     a = chip.load(pg.Program([0xE001] * 20, name="a"), page=0)
     b = chip.load(pg.Program([0xE001] * 12, name="b"), page=0)
     assert a.offset == 12  # highest run of 20 is at 12
@@ -102,10 +103,53 @@ def test_load_rejects_overlap_and_overrun():
 
 
 def test_load_page_one_needs_64_words():
+    # The shipped chip has one 32-word page: page 1 is refused, and automatic placement stays on 0.
     fake, chip = make()
-    fake.regs[0x004] = 4 | (4 << 8) | (32 << 16) | (1 << 28)  # IMEM depth 32
     with pytest.raises(ValueError):
         chip.load(simple_prog(), page=1)
+    assert chip.load(simple_prog(), page=0).start == 29
+
+
+def test_hwcfg_is_read_once_and_sets_the_limits():
+    # The SM count and IMEM depth come from HWCFG, read on first use and then kept.
+    fake, chip = make()
+    chip.sm(0)
+    chip.sm(2)
+    chip.load(simple_prog())
+    chip.fifo_levels(1)
+    hwcfg_reads = [f for f in chip._t.sent if f[:3] == bytes([0x80, 0x00, 0x04])]
+    assert len(hwcfg_reads) == 1
+    chip.reload()  # a reload reads it again, in case the design changed
+    assert chip.num_sms == 3
+    hwcfg_reads = [f for f in chip._t.sent if f[:3] == bytes([0x80, 0x00, 0x04])]
+    assert len(hwcfg_reads) == 2
+
+
+def test_shipped_chip_limits_are_3_sms_and_one_32_word_page():
+    fake, chip = make()
+    assert chip.num_sms == 3
+    for bad in (3, -1):
+        with pytest.raises(ValueError):
+            chip.sm(bad)
+        with pytest.raises(ValueError):
+            chip.fifo_levels(bad)
+    assert chip.fifo_levels(2) == (0, 0)  # the last SM is readable
+    # One page of 32 words: a 32-word program fills IMEM, and a longer one does not load.
+    assert chip.load(pg.Program([0xE001] * 32, name="full"), page=0).start == 0
+    with pytest.raises(ValueError):
+        chip.load(pg.Program([0xE001] * 33, name="too long"))
+    with pytest.raises(MemoryError):
+        chip.load(pg.Program([0xE001], name="no room"))
+
+
+def test_absent_sm3_block_ignores_writes_and_reads_zero():
+    fake, chip = make()
+    chip.write(sm_reg(3, 0x00), [0x0003_0000])  # CLKDIV of SM3: absent, ignored
+    assert chip.read(sm_reg(3, 0x00), 1) == [0]
+    chip.write(0x038, [0x1234])
+    assert chip.read(0x038, 1) == [0x1234]
+    chip.write(0x040 + 4 * 3, [0x5555])  # TXF3: no FIFO, so the push is dropped
+    assert fake.tx == []
 
 
 def test_program_origin_is_used_as_offset():
@@ -215,17 +259,17 @@ def test_sm_init_pin_levels_and_directions_use_forced_set():
 
 def test_sm_active_restart_exec_and_regs():
     fake, chip = make()
-    sm = chip.sm(3)
+    sm = chip.sm(2)  # the last SM of the 3-SM chip
     sm.active(1)
-    assert fake.regs[0x008] == 0x8
+    assert fake.regs[0x008] == 0x4
     assert sm.active() is True
     sm.restart()
-    assert fake.regs[0x008] == 0x8  # the pulse is not kept, the enable bit is
+    assert fake.regs[0x008] == 0x4  # the pulse is not kept, the enable bit is
     assert sm.active() is True
     sm.active(0)
     assert fake.regs[0x008] == 0
     sm.exec(0xE081)
-    assert fake.instr[-1] == (3, 0xE081)
+    assert fake.instr[-1] == (2, 0xE081)
     regs = sm.regs()
     assert set(regs) >= {"clkdiv", "execctrl", "shiftctrl", "addr", "pinctrl", "ext", "x", "y", "isr", "osr"}
 
@@ -285,10 +329,17 @@ def test_check_with_wrong_id_reloads():
 
 
 def test_sm_index_range():
+    # The shipped chip has SMs 0 to 2 (HWCFG num_sms = 3). SM3 is absent.
     fake, chip = make()
     with pytest.raises(ValueError):
-        chip.sm(4)
+        chip.sm(3)
+    with pytest.raises(ValueError):
+        chip.sm(-1)
     assert chip.sm(2) is chip.sm(2)
+    fake4, chip4 = make(FakeChip(num_sms=4, imem_depth=64))
+    assert chip4.sm(3) is chip4.sm(3)
+    with pytest.raises(ValueError):
+        chip4.sm(4)
 
 
 def test_init_with_handle_or_same_object_does_not_load_again():

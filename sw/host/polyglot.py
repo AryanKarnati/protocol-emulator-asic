@@ -20,9 +20,8 @@ Layers, bottom up:
 CHIP_HZ = 60000000
 SYSCLK_HZ = 120000000
 ID_VALUE = 0x504C4754
-PAGE_WORDS = 32
-IMEM_WORDS = 64
-NUM_SMS = 4
+PAGE_WORDS = 32  # one PAGE of IMEM (chip.md 8.1: EXT.PAGE is one bit, so there are two)
+SM_SLOTS = 4  # SM blocks in the register map (chip.md 8.1); the chip has HWCFG num_sms of them
 FIFO_DEPTH = 4
 
 REG_ID = 0x000
@@ -519,6 +518,7 @@ class Chip(object):
     def __init__(self, transport):
         self._t = transport
         self._nonce = _rand32() | 1
+        self._hw = None  # HWCFG, read on first use (see _config)
         self._configured = False  # the nonce is in SCRATCH, so a later check() sees it
         self._shadow = {}  # RW register address -> last value written
         self._imem = {}  # IMEM index -> word, as written
@@ -579,6 +579,17 @@ class Chip(object):
             "raw": v,
         }
 
+    def _config(self):
+        """HWCFG, read once and kept: the SM count and IMEM depth are fixed for a design."""
+        if self._hw is None:
+            self._hw = self.hwcfg()
+        return self._hw
+
+    @property
+    def num_sms(self):
+        """The number of SMs on the chip (HWCFG [11:8])."""
+        return self._config()["num_sms"]
+
     def check(self):
         """Re-read ID and SCRATCH. If either is wrong, reload the design (DESIGN section 13).
 
@@ -592,6 +603,7 @@ class Chip(object):
 
     def reload(self):
         """Write the nonce and replay the configuration this object has written."""
+        self._hw = None  # HWCFG is read again, in case the design changed
         self.write(REG_SCRATCH, [self._nonce])
         self._configured = True
         for addr in self._shadow:
@@ -621,6 +633,8 @@ class Chip(object):
 
     def fifo_levels(self, n):
         """(tx level, rx level) of SM n, from FLEVEL (RP2040 layout)."""
+        if n < 0 or n >= self.num_sms:
+            raise ValueError("SM index must be 0 to %d" % (self.num_sms - 1))
         v = self._reg_read(REG_FLEVEL)
         return ((v >> (8 * n)) & 0xF, (v >> (8 * n + 4)) & 0xF)
 
@@ -637,14 +651,13 @@ class Chip(object):
         n = len(prog.words)
         if offset is None and prog.origin >= 0:
             offset = prog.origin
-        pages = [page] if page is not None else [0, 1]
+        depth = self._imem_depth()
+        pages = [page] if page is not None else list(range(depth // PAGE_WORDS))
         last = None
         for pg in pages:
-            if pg < 0 or pg * PAGE_WORDS >= IMEM_WORDS:
+            if pg < 0 or pg > 1:
                 raise ValueError("no such page")
-            if pg == 1 and self._imem_depth() < 64:
-                if page is None:
-                    continue
+            if pg * PAGE_WORDS >= depth:
                 raise ValueError("this chip has one page")
             off = offset if offset is not None else self._find_offset(pg, n)
             if off is None:
@@ -676,7 +689,7 @@ class Chip(object):
         return handle
 
     def _imem_depth(self):
-        return self.hwcfg()["imem_depth"]
+        return self._config()["imem_depth"]
 
     def _find_offset(self, page, n):
         """The highest offset where n instructions fit in the page, or None."""
@@ -694,8 +707,8 @@ class Chip(object):
         return self.load(prog, page=page)
 
     def sm(self, n):
-        if n < 0 or n >= NUM_SMS:
-            raise ValueError("SM index must be 0 to %d" % (NUM_SMS - 1))
+        if n < 0 or n >= self.num_sms:
+            raise ValueError("SM index must be 0 to %d" % (self.num_sms - 1))
         if n not in self._sms:
             self._sms[n] = StateMachine(self, n)
         return self._sms[n]
@@ -732,7 +745,7 @@ class Chip(object):
 
 
 def _is_sm_rw(addr):
-    if addr < REG_SM or addr >= REG_SM + SM_STRIDE * NUM_SMS:
+    if addr < REG_SM or addr >= REG_SM + SM_STRIDE * SM_SLOTS:
         return False
     return ((addr - REG_SM) % SM_STRIDE) in SM_RW_SHADOW
 
@@ -1245,14 +1258,18 @@ class PioSpiTransport(object):
 class SimTransport(object):
     """Speaks chip.md section 12 to `pgsim chip-serve` (CPython only)."""
 
-    def __init__(self, pgsim="pgsim", num_sms=4, sck_half=3, cs_setup=4, cs_gap=4):
+    def __init__(self, pgsim="pgsim", num_sms=3, imem_depth=32, sck_half=3, cs_setup=4, cs_gap=4):
         import subprocess
 
+        # The defaults are the shipped chip: 3 SMs and a 32-word IMEM. The 4-SM, 64-word chip of the
+        # block 3 exit checks is num_sms=4, imem_depth=64.
         cmd = [
             pgsim,
             "chip-serve",
             "--num-sms",
             str(num_sms),
+            "--imem-depth",
+            str(imem_depth),
             "--sck-half",
             str(sck_half),
             "--cs-setup",

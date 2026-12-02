@@ -43,7 +43,7 @@ let cs_pad = 8
 let miso_pad = 24
 
 let pg = Pgsim.create ()
-let chip = Chip.create ~num_sms:4 ()
+let chip = Chip.create ~num_sms:3 ~imem_depth:32 ()
 
 let () =
   Pgsim.load_program pg words;
