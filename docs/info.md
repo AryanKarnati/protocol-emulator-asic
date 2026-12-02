@@ -1,7 +1,7 @@
 ## How it works
 
-Polyglot is four RP2040-PIO-compatible protocol engines on one chip. Each engine runs a
-program from a shared 64 x 16 instruction memory, and drives and samples the protocol pins
+Polyglot is three RP2040-PIO-compatible protocol engines on one chip. Each engine runs a
+program from a shared 32 x 16 instruction memory, and drives and samples the protocol pins
 directly. A host sets everything up over a 4-wire SPI mode 0 link (SCK, MOSI, MISO, CS_N).
 
 The chip has three parts:
@@ -11,7 +11,7 @@ The chip has three parts:
 - **Registers.** Chip ID and status, the control register that enables the engines, the
   interrupt flags, the pad registers, the 4-entry TX and RX FIFOs of each engine, and the
   instruction memory. The register map is in `docs/chip.md` §8.
-- **Engines.** Four state machines with PIO-compatible instructions, clock dividers, FIFOs,
+- **Engines.** Three state machines (SM0 to SM2) with PIO-compatible instructions, clock dividers, FIFOs,
   and IRQ flags. Each engine can drive any protocol pin.
 
 `HOST_IRQ` on `uo_out[6]` goes high when an enabled interrupt source is active. Its sources
