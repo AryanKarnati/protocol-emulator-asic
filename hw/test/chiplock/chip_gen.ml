@@ -35,7 +35,7 @@ type breach =
 
 (* [programs] are real programs (the corpus, say) that the host loads in place of the random legal
    programs of Gen. *)
-let generate ?(target = 4000) ?(programs = [||]) ~seed ~num_sms () : Chip_case.t =
+let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_sms () : Chip_case.t =
   let st = st_of seed in
   let rint n = Random.State.int st n in
   (* A uniform 32-bit value (Random.State.int takes bounds below 2^30). *)
@@ -264,6 +264,12 @@ let generate ?(target = 4000) ?(programs = [||]) ~seed ~num_sms () : Chip_case.t
     write_op (0x218 + (0x40 * sm)) (rint 2)
   in
   let status_poll () = frame (Array.init 8 (fun _ -> rint 2)) in
+  (* Depth 32 (chip.md 8.1, engine.md 9): a write to word 32 or above, which has no effect, then a
+     PAGE change, which has none either. Only used at depth 32. *)
+  let imem_high_op () =
+    write_op (0x100 + (4 * (32 + rint 32))) (r32 ());
+    page_op ()
+  in
   (* Prefix: a legal program most of the time, an IMEM image otherwise, configurations and
      enables, as a host sets up a run. *)
   if chance 0.7
@@ -305,6 +311,8 @@ let generate ?(target = 4000) ?(programs = [||]) ~seed ~num_sms () : Chip_case.t
     then stalled_read ()
     else if r < 53
     then page_op ()
+    else if r < 55 && imem_depth = 32 && chance 0.3
+    then imem_high_op ()
     else if r < 55 && chance 0.1
     then load_program (rint 1_000_000)
     else if r < 58
@@ -324,14 +332,14 @@ let generate ?(target = 4000) ?(programs = [||]) ~seed ~num_sms () : Chip_case.t
     else status_poll ()
   done;
   let cycles = Array.of_list (List.rev !buf) in
-  { num_sms; cycles }
+  { num_sms; imem_depth; cycles }
 
 (* The corpus through the host link (chip.md 11): each program is loaded as a host loads it, with
    IMEM writes, the SM configuration and the enable. It then runs for [cycles] cycles with CS_N
    high, in chunks: between chunks the pads change and the host reads back FSTAT, FLEVEL, an RX
    FIFO, SM0's DBG_X and STATUS, so the RX, STATUS and DBG registers are compared as they are
    used (chip.md 8.3). The pin events of the program are not driven (the chip has 16 external pads). *)
-let corpus ?(cycles = 3000) ~num_sms (c : Polyglot_lockstep.Case.t) : Chip_case.t =
+let corpus ?(cycles = 3000) ?(imem_depth = 64) ~num_sms (c : Polyglot_lockstep.Case.t) : Chip_case.t =
   let buf = ref [] in
   let ext_ui = ref 0 and ext_uio = ref 0 in
   let emit ~csn ~mosi ~sck =
@@ -384,7 +392,7 @@ let corpus ?(cycles = 3000) ~num_sms (c : Polyglot_lockstep.Case.t) : Chip_case.
     read 0x050 2;
     frame (Array.init 8 (fun _ -> 0))
   done;
-  { num_sms; cycles = Array.of_list (List.rev !buf) }
+  { num_sms; imem_depth; cycles = Array.of_list (List.rev !buf) }
 
 
 (* Coverage of a chip case (chip.md 11): the scenarios it reaches, from a replay on the model
@@ -407,13 +415,15 @@ let chip_scenario_names =
   ; "SCK period of exactly 4 cycles"
   ; "SCK breach: a high or low phase of 1 cycle"
   ; "external ui_in[4:0] nonzero"
+  ; "bus write to IMEM at or above the IMEM depth"
+  ; "bus write to an SM's EXT (PAGE)"
   ]
 ;;
 
 let chip_scenarios (c : Chip_case.t) : (string * bool) list =
   let flag = Array.make (List.length chip_scenario_names) false in
   let set i = flag.(i) <- true in
-  let m = Chip.create ~num_sms:c.Chip_case.num_sms () in
+  let m = Chip.create ~num_sms:c.Chip_case.num_sms ~imem_depth:c.Chip_case.imem_depth () in
   let cyc = c.Chip_case.cycles in
   let reads_in_frame = ref 0 in
   Array.iteri
@@ -434,7 +444,9 @@ let chip_scenarios (c : Chip_case.t) : (string * bool) list =
           let a = b.Chip.addr in
           if a >= 0x100 && a < 0x200 then set 0;
           if a >= 0x200 && a < 0x300 then set 1;
-          if a >= 0x040 && a < 0x050 then set 2);
+          if a >= 0x040 && a < 0x050 then set 2;
+          if a >= 0x100 + (4 * c.Chip_case.imem_depth) && a < 0x200 then set 16;
+          if a >= 0x200 && a < 0x300 && (a - 0x200) mod 0x40 = 0x18 then set 17);
         if b.Chip.read
         then (
           incr reads_in_frame;
