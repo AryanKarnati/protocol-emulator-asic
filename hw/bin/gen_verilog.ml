@@ -11,7 +11,7 @@
    - chip: the chip with 4 engines, 64 words and the debug ports;
    - top_sram: the Tiny Tapeout top with the SRAM trial window (chip.md 8.4).
    - top [--num-sms N] [--imem-depth D]: the Tiny Tapeout top with N engines (1 to 4) and
-     an instruction memory of D words (32 or 64). Defaults 4 and 64. LCU and SRAM are absent.
+     an instruction memory of D words (32 or 64). Defaults 3 and 32 (the shipped chip). LCU and SRAM are absent.
      With no options it prints the same Verilog as the no-argument form. *)
 
 open Hardcaml
@@ -24,7 +24,7 @@ let usage () =
 (* The options of the [top] subcommand: --num-sms N and --imem-depth D, in either order,
    each given at most once. *)
 let top_options args =
-  let num_sms = ref 4 and imem_depth = ref 64 in
+  let num_sms = ref 3 and imem_depth = ref 32 in
   let rec go = function
     | [] -> ()
     | "--num-sms" :: n :: rest ->

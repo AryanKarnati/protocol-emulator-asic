@@ -50,7 +50,7 @@ let create ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.t) =
 module Circuit_io = Circuit.With_interface (I) (O)
 
 (* The top-level circuit, and the database of its submodules. *)
-let circuit ?(num_sms = 4) ?(imem_depth = 64) ~sram () =
+let circuit ?(num_sms = 3) ?(imem_depth = 32) ~sram () =
   let scope = Scope.create () in
   let circuit =
     Circuit_io.create_exn ~name:"polyglot" (create ~num_sms ~imem_depth ~sram scope)
