@@ -579,10 +579,30 @@ class Chip(object):
             "raw": v,
         }
 
+    def _read_config(self, check_id=True):
+        """ID and HWCFG, read and validated (chip.md 8.1). A dead bus reads all ones or zeros, which
+        raises ChipError. With check_id, a wrong ID also raises (a first read of the chip).
+        reload() passes check_id=False: check() has already seen the ID, and a wrong ID is a
+        design to reload, not a dead bus."""
+        idv = self.id()
+        if idv in (0, 0xFFFF_FFFF):
+            raise ChipError("no chip on the bus: ID reads 0x%08x" % idv)
+        if check_id and idv != ID_VALUE:
+            raise ChipError("not a Polyglot chip: ID 0x%08x, expected 0x%08x" % (idv, ID_VALUE))
+        hw = self.hwcfg()
+        raw = hw["raw"]
+        if raw in (0, 0xFFFF_FFFF):
+            raise ChipError("no chip on the bus: HWCFG reads 0x%08x" % raw)
+        if hw["version"] != 1 or hw["fifo_depth"] != FIFO_DEPTH or hw["lcu"] != 0:
+            raise ChipError("unexpected HWCFG 0x%08x (chip.md 8.1: version 1, FIFO depth 4, no LCU)" % raw)
+        if not (1 <= hw["num_sms"] <= SM_SLOTS) or hw["imem_depth"] not in (32, 64):
+            raise ChipError("unexpected HWCFG 0x%08x: %d SMs, IMEM %d" % (raw, hw["num_sms"], hw["imem_depth"]))
+        return hw
+
     def _config(self):
-        """HWCFG, read once and kept: the SM count and IMEM depth are fixed for a design."""
+        """The validated HWCFG, read once and kept: the SM count and IMEM depth are fixed for a design."""
         if self._hw is None:
-            self._hw = self.hwcfg()
+            self._hw = self._read_config()
         return self._hw
 
     @property
@@ -602,8 +622,22 @@ class Chip(object):
         return True
 
     def reload(self):
-        """Write the nonce and replay the configuration this object has written."""
-        self._hw = None  # HWCFG is read again, in case the design changed
+        """Write the nonce and replay the configuration this object has written.
+
+        The chip must still have the configuration this object was built for: the same SM count
+        and IMEM depth. A different design raises ChipError before anything is written, so a
+        program in page 1 is never replayed onto a 32-word chip.
+        """
+        new = self._read_config(check_id=False)
+        if self._hw is not None and (new["num_sms"], new["imem_depth"]) != (
+            self._hw["num_sms"],
+            self._hw["imem_depth"],
+        ):
+            raise ChipError(
+                "the chip changed: it has %d SMs and IMEM %d, but this object was made for %d SMs and IMEM %d"
+                % (new["num_sms"], new["imem_depth"], self._hw["num_sms"], self._hw["imem_depth"])
+            )
+        self._hw = new
         self.write(REG_SCRATCH, [self._nonce])
         self._configured = True
         for addr in self._shadow:
@@ -641,7 +675,8 @@ class Chip(object):
     def load(self, source, page=None, offset=None, name=None):
         """Place a program in IMEM and return a Loaded handle.
 
-        The program goes in one 32-word page. page=None tries page 0, then page 1. offset=None
+        The program goes in one 32-word page. page=None tries each page the chip has: page 0 on the
+        32-word chip, pages 0 and then 1 on the 64-word chip. offset=None
         takes the highest free run that fits, as pico-sdk's find_offset_for_program does (pio.c,
         lines 66-82). A program with an origin (fixed placement) uses that offset.
         """

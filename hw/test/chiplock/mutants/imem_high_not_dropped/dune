@@ -1,0 +1,20 @@
+; Chip mutant imem_high_not_dropped: a write of a word at or above the IMEM depth is not dropped; at 32 words the engines' port uses imem_addr[4:0], so it aliases to k-32 (chip.md 8.1, engine.md 9). A text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "else if a >= 0x100 && a < 0x100 + (4 * t.imem_depth)" "else if a >= 0x100 && a < 0x200"
+   "Imem_write { addr = (a - 0x100) / 4;" "Imem_write { addr = ((a - 0x100) / 4) land (if t.imem_depth = 32 then 31 else 63);")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_imem_high_not_dropped)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))

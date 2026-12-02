@@ -328,6 +328,61 @@ def test_check_with_wrong_id_reloads():
     assert fake.regs[0x038] == chip._nonce
 
 
+def test_dead_bus_is_flagged_on_first_use():
+    # A bus with nothing on it reads all ones (or zeros): the first use raises, not a silent 0.
+    for dead in (0xFFFF_FFFF, 0):
+        fake, chip = make()
+        fake.regs[0x000] = dead
+        with pytest.raises(pg.ChipError, match="no chip on the bus"):
+            chip.sm(0)
+        with pytest.raises(pg.ChipError, match="no chip on the bus"):
+            chip.load(simple_prog())
+
+
+def test_wrong_id_and_bad_hwcfg_are_refused_on_first_use():
+    fake, chip = make()
+    fake.regs[0x000] = 0x1234_5678
+    with pytest.raises(pg.ChipError, match="not a Polyglot chip"):
+        chip.sm(0)
+    fake, chip = make()
+    fake.regs[0x004] = 0xFFFF_FFFF
+    with pytest.raises(pg.ChipError, match="no chip on the bus"):
+        chip.sm(0)
+    fake, chip = make()
+    fake.regs[0x004] = 3 | (3 << 8) | (32 << 16) | (1 << 28)  # FIFO depth 3: not this chip
+    with pytest.raises(pg.ChipError, match="unexpected HWCFG"):
+        chip.sm(0)
+
+
+def test_check_on_a_dead_bus_raises():
+    fake, chip = make()
+    fake.regs[0x000] = 0xFFFF_FFFF
+    fake.regs[0x004] = 0xFFFF_FFFF
+    with pytest.raises(pg.ChipError, match="no chip on the bus"):
+        chip.check()
+
+
+def test_reload_onto_a_different_chip_raises_before_writing():
+    # A program in page 1 of a 64-word chip, then the same board with a 32-word design.
+    fake, chip = make(FakeChip(num_sms=4, imem_depth=64))
+    chip.load(simple_prog(), page=1, offset=0)
+    chip.sm(0).init(simple_prog(), freq=60000000)
+    fake.regs[0x004] = 0x1020_0304  # 3 SMs, 32 words, FIFO depth 4
+    writes_before = len(fake.writes)
+    with pytest.raises(pg.ChipError, match="the chip changed"):
+        chip.reload()
+    assert len(fake.writes) == writes_before  # nothing was replayed
+
+
+def test_reload_onto_the_same_chip_replays_the_configuration():
+    fake, chip = make(FakeChip(num_sms=4, imem_depth=64))
+    chip.load(simple_prog(), page=1, offset=0)
+    fake.regs[0x038] = 0  # a deselection: SCRATCH is lost
+    chip.reload()
+    assert fake.regs[0x038] == chip._nonce
+    assert fake.imem[32] == 0xE001  # the page 1 program is back in IMEM
+
+
 def test_sm_index_range():
     # The shipped chip has SMs 0 to 2 (HWCFG num_sms = 3). SM3 is absent.
     fake, chip = make()

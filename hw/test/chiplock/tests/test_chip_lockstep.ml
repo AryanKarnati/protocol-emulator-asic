@@ -15,9 +15,13 @@ let cases_per_mutant = 16
 (* Mutants whose catch rate is below the CI budget (16 cases of 3,000 cycles, fixed seeds). The
    triage run (chip_cli mutants, 40 cases of 3,000 cycles, seed 1) catches them: execctrl_b31 at
    case 15, shiftctrl_mask at case 13, rx_commit_pop_on_cut at case 10, irq_clear_mask at case 0.
-   At 3 SMs and 32 words (seed 1, 200 cases) the slow ones are execctrl_b31 at case 7,
-   shiftctrl_mask at case 20, hostirq_en_mask at case 53 and rx_commit_pop_on_cut at case 161:
-   few cases reach a non-empty RX FIFO (chip_cli coverage, "RXFn commit that pops"). *)
+   At 3 SMs and 32 words (chip_cli mutants, seed 1, 200 cases; the generator's streams changed
+   with the absent-SM and depth-32 operations) the slow ones are execctrl_b31 at case 1,
+   shiftctrl_mask at case 24, hostirq_en_mask at case 79 and rx_commit_pop_on_cut at case 10:
+   few cases reach a non-empty RX FIFO (chip_cli coverage, "RXFn commit that pops"). The
+   depth-32 mutants imem_high_not_dropped (case 8), ext_stored_depth32 (case 1) and
+   page_fetch_depth32 (case 1) and the absent-SM mutant absent_sm_reads_nonzero (case 3) are
+   caught within the CI budget. *)
 let triage_only = [ "execctrl_b31"; "shiftctrl_mask"; "rx_commit_pop_on_cut"; "irq_clear_mask" ]
 
 let () =

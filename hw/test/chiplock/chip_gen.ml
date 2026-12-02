@@ -138,12 +138,17 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
     let keep = max 1 (Array.length bits - cut) in
     frame ~breach:(breach_g ()) (Array.sub bits 0 keep)
   in
+  (* An SM slot for an operation: at fewer than 4 SMs, a quarter of the picks are absent SMs, whose
+     blocks read 0 and ignore writes (chip.md 8.1), so the absent blocks are reached. *)
+  let sm_pick () =
+    if num_sms < 4 && chance 0.25 then num_sms + rint (4 - num_sms) else rint num_sms
+  in
   (* Walk sweep (chip.md 8.1, the masks): one burst writes random data into consecutive RW
      registers of the top block or of one SM's block, and one burst reads them back. Each word
      is checked against its register's mask. *)
   let walk_sweep () =
     let base, n =
-      if chance 0.5 then 0x000, 1 + rint 15 else 0x200 + (0x40 * rint num_sms), 1 + rint 7
+      if chance 0.5 then 0x000, 1 + rint 15 else 0x200 + (0x40 * sm_pick ()), 1 + rint 7
     in
     let base = if base >= 0x200 then base else base land lnot 0x3 in
     let data = List.init n (fun k -> legal (base + (4 * k)) (r32 ())) in
@@ -159,12 +164,12 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
     else if r < 55 then txf_addr ()
     else if r < 70 then rx_addr ()
     else if r < 80 then 0x100 + (4 * rint 64)
-    else if r < 97 then 0x200 + (0x40 * rint num_sms) + List.nth sm_offsets (rint (List.length sm_offsets))
+    else if r < 97 then 0x200 + (0x40 * sm_pick ()) + List.nth sm_offsets (rint (List.length sm_offsets))
     else rint 0x10000 land lnot 3
   in
   (* Burst of [n] TXF words into SM [sm], F as given: into a full FIFO too (chip.md 8.1, H1). *)
   let tx_burst () =
-    let sm = rint num_sms in
+    let sm = sm_pick () in
     let n = 2 + rint 5 in
     write_words ~breach:(breach_g ()) ~fixed:(chance 0.6) (0x040 + (4 * sm)) (List.init n (fun _ -> r32 ()))
   in
@@ -180,7 +185,7 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
   let rw_check () =
     let addr =
       if chance 0.5 then List.nth rw_regs (rint (List.length rw_regs))
-      else 0x200 + (0x40 * rint num_sms) + List.nth sm_rw_offsets (rint (List.length sm_rw_offsets))
+      else 0x200 + (0x40 * sm_pick ()) + List.nth sm_rw_offsets (rint (List.length sm_rw_offsets))
     in
     write_op addr (r32 ());
     read_op ~fixed:false addr 1
@@ -221,7 +226,7 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
   (* FJOIN with data in the FIFOs (chip.md 8.2): SMs disabled so nothing pops, several TX words,
      then FJOIN changes (bit 30 alone, bit 31 alone, or both 00 to 10 as well), then enables. *)
   let fjoin_op () =
-    let sm = rint num_sms in
+    let sm = sm_pick () in
     write_op 0x008 0;
     for _ = 1 to 1 + rint 3 do
       write_op (0x040 + (4 * sm)) (r32 ())
@@ -232,14 +237,14 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
   in
   (* EXECCTRL with bit 31 set: force a WAIT that stalls, then read EXECCTRL (engine.md F4). *)
   let stalled_read () =
-    let sm = rint num_sms in
+    let sm = sm_pick () in
     write_op (0x210 + (0x40 * sm)) (0x20A0 lor rint 32);
     read_op ~fixed:false (0x204 + (0x40 * sm)) 1
   in
   (* RX reads: a burst with F = 1, or a read that ends before its commit (chip.md 6.4, 8.3). The
      cut read leaves the RX FIFO as it was, so the next read sees the same head. *)
   let rx_burst_or_cut () =
-    let addr = 0x050 + (4 * rint num_sms) in
+    let addr = 0x050 + (4 * sm_pick ()) in
     if chance 0.5
     then read_op ~fixed:true addr (2 + rint 3)
     else read_op ~cut:(if chance 0.7 then 32 else 31) ~fixed:false addr 1
@@ -260,7 +265,7 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
   in
   (* PAGE change (engine.md F8): SMn_EXT with a random bit. *)
   let page_op () =
-    let sm = rint num_sms in
+    let sm = sm_pick () in
     write_op (0x218 + (0x40 * sm)) (rint 2)
   in
   let status_poll () = frame (Array.init 8 (fun _ -> rint 2)) in
@@ -268,7 +273,18 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
      PAGE change, which has none either. Only used at depth 32. *)
   let imem_high_op () =
     write_op (0x100 + (4 * (32 + rint 32))) (r32 ());
-    page_op ()
+    write_op (0x218 + (0x40 * sm_pick ())) (if chance 0.7 then 1 else 0)
+  in
+  (* Absent SM n >= num_sms (chip.md 8.1, 9.3): its block takes a write (ignored) and a read
+     (0); its TXF takes a write (ignored) and its RXF a read (0). *)
+  let absent_sm_op () =
+    let sm = num_sms + rint (4 - num_sms) in
+    let base = 0x200 + (0x40 * sm) in
+    let off = List.nth sm_offsets (rint (List.length sm_offsets)) in
+    if chance 0.5 then write_op (base + off) (r32 ()) else read_op ~fixed:false (base + off) 1;
+    if chance 0.5
+    then write_op (0x040 + (4 * sm)) (r32 ())
+    else read_op ~fixed:(chance 0.5) (0x050 + (4 * sm)) (1 + rint 2)
   in
   (* Prefix: a legal program most of the time, an IMEM image otherwise, configurations and
      enables, as a host sets up a run. *)
@@ -291,7 +307,11 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
   let loop_start = len () in
   while len () - loop_start < target do
     let r = rint 100 in
-    if r < 14
+    if imem_depth = 32 && chance 0.06
+    then imem_high_op ()
+    else if num_sms < 4 && chance 0.05
+    then absent_sm_op ()
+    else if r < 14
     then write_op (any_addr ()) (r32 ())
     else if r < 26
     then read_op ~fixed:(chance 0.5) (if chance 0.3 then rx_addr () else any_addr ()) (1 + rint 3)
@@ -311,8 +331,6 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
     then stalled_read ()
     else if r < 53
     then page_op ()
-    else if r < 55 && imem_depth = 32 && chance 0.3
-    then imem_high_op ()
     else if r < 55 && chance 0.1
     then load_program (rint 1_000_000)
     else if r < 58
