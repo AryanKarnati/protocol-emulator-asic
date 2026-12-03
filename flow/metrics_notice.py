@@ -250,6 +250,18 @@ def main():
     else:
         emit("notice", "Hardening metrics", lines)
 
+    # Every non-zero error or violation count (DRC, LVS, antenna, timing checkers), so a flow that
+    # finishes but fails a checker shows why without the logs.
+    bad = []
+    for k in keys:
+        if re.search(r"error|violat|antenna|lvs|drc|disconnected|unmapped|inferred_latch", k, re.I) and ":" not in k.split("__")[-1]:
+            v = as_float(metrics[k])
+            if v is not None and v != 0:
+                bad.append(f"{k} = {metrics[k]}")
+    emit("warning" if bad else "notice", "Hardening checks", bad or ["no non-zero error or violation counts"])
+    # The flow's own error lines, even when final/metrics.csv exists.
+    diagnose(run_dir)
+
 
 if __name__ == "__main__":
     try:
