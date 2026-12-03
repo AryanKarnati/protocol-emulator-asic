@@ -269,11 +269,30 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
     write_op (0x218 + (0x40 * sm)) (rint 2)
   in
   let status_poll () = frame (Array.init 8 (fun _ -> rint 2)) in
+  (* EXT at depth 32 (chip.md 8.1): write with bit 0 set, then read it back, which must be 0. *)
+  let ext_check () =
+    let addr = 0x218 + (0x40 * sm_pick ()) in
+    write_op addr (r32 () lor 1);
+    read_op ~fixed:false addr 1
+  in
   (* Depth 32 (chip.md 8.1, engine.md 9): a write to word 32 or above, which has no effect, then a
      PAGE change, which has none either. Only used at depth 32. *)
   let imem_high_op () =
-    write_op (0x100 + (4 * (32 + rint 32))) (r32 ());
+    let k = if chance 0.7 then rint 8 else rint 32 in
+    write_op (0x100 + (4 * (32 + k))) (if chance 0.5 then 0xE000 lor rint 32 else r32 ());
     write_op (0x218 + (0x40 * sm_pick ())) (if chance 0.7 then 1 else 0)
+  in
+  (* Directed aliasing sequence (depth 32): a program in words 0 to 31, then SET PINS written to
+     word 32+k for a low k, then idle cycles so the SMs run. An aliasing write would be fetched. *)
+  let alias_seq () =
+    for k = 0 to 7 do
+      write_op (0x100 + (4 * (32 + k))) (0xE000 lor rint 32)
+    done;
+    let m = (1 lsl num_sms) - 1 in
+    write_op 0x008 ((m lsl 4) lor m);
+    for _ = 1 to 200 + rint 400 do
+      emit ~csn:1 ~mosi:(rint 2) ~sck:0 ~rst:false
+    done
   in
   (* Absent SM n >= num_sms (chip.md 8.1, 9.3): its block takes a write (ignored) and a read
      (0); its TXF takes a write (ignored) and its RXF a read (0). *)
@@ -301,6 +320,11 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
         write_op (0x208 + (0x40 * sm)) ((rint 3 lsl 30) lor (r32 () land 0x3FFF_0000)))
     done;
     write_op 0x008 (if chance 0.7 then 1 + rint 15 else 0xF));
+  if imem_depth = 32
+  then (
+    ext_check ();
+    ext_check ();
+    alias_seq ());
   if chance 0.8 then pad_test ();
   if chance 0.4 then walk_sweep ();
   (* Random operations, until the target length after the prefix. *)
@@ -311,6 +335,10 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
     then imem_high_op ()
     else if num_sms < 4 && chance 0.05
     then absent_sm_op ()
+    else if imem_depth = 32 && chance 0.05
+    then ext_check ()
+    else if imem_depth = 32 && chance 0.03
+    then alias_seq ()
     else if r < 14
     then write_op (any_addr ()) (r32 ())
     else if r < 26
