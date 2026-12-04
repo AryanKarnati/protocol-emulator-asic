@@ -259,6 +259,21 @@ def main():
             if v is not None and v != 0:
                 bad.append(f"{k} = {metrics[k]}")
     emit("warning" if bad else "notice", "Hardening checks", bad or ["no non-zero error or violation counts"])
+    # The worst setup paths at each corner, from the last post-PnR STA step.
+    sta_dirs = sorted(glob.glob(os.path.join(run_dir, "*-openroad-stapostpnr")))
+    if sta_dirs:
+        for corner_dir in sorted(glob.glob(os.path.join(sta_dirs[-1], "*"))):
+            if not os.path.isdir(corner_dir):
+                continue
+            for name in ("max.rpt", "max_paths.rpt"):
+                rpt = os.path.join(corner_dir, name)
+                if os.path.exists(rpt):
+                    with open(rpt, errors="replace") as fh:
+                        head = [l.rstrip() for l in fh.readlines()[:150]]
+                    emit("notice", f"Worst setup path: {os.path.basename(corner_dir)}", head)
+                    break
+    else:
+        emit("notice", "Worst setup path", ["no *-openroad-stapostpnr directory"])
     # The flow's own error lines, even when final/metrics.csv exists.
     diagnose(run_dir)
 
