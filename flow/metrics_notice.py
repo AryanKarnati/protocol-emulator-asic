@@ -146,6 +146,35 @@ def synthesis_report(run_dir):
     emit("notice", "Synthesis report", lines[:120] if lines else ["no synthesis report found"])
 
 
+def compact_path(rpt):
+    """The first path of an OpenSTA report, one short line per cell: fanout, slew, delay, arrival, pin and cell."""
+    out, net = [], ""
+    with open(rpt, errors="replace") as fh:
+        lines = fh.readlines()
+    started = False
+    for l in lines:
+        t = l.split()
+        if l.startswith("Startpoint") or l.startswith("Endpoint"):
+            out.append(l.strip()); continue
+        if "data arrival time" in l and started:
+            out.append(l.strip())
+        if "slack" in l and started:
+            out.append(l.strip()); break
+        if l.strip().endswith("(net)") and t:
+            net = t[0]; continue
+        if "(sg13" in l or l.strip().endswith("(in)") or l.strip().endswith("(out)"):
+            started = True
+            nums = [x for x in t if re.match(r"^-?\d+\.\d+$", x)]
+            fo = t[0] if t and t[0].isdigit() else ""
+            pin = next((x for x in t if "/" in x or x in ("clk",)), t[-2] if len(t) > 1 else "")
+            cell = t[-1]
+            if fo:
+                out.append(f"fo{fo} slew {nums[1] if len(nums)>1 else '?'} d {nums[2] if len(nums)>2 else '?'} at {nums[-1] if nums else '?'} {pin} {cell} net={net}")
+        if l.startswith("Fanout"):
+            pass
+    return out[:120]
+
+
 def main():
     final_dir = os.path.join(ROOT, "runs", "wokwi", "final")
     metrics_path = os.path.join(final_dir, "metrics.csv")
@@ -268,9 +297,7 @@ def main():
             for name in ("max.rpt", "max_paths.rpt"):
                 rpt = os.path.join(corner_dir, name)
                 if os.path.exists(rpt):
-                    with open(rpt, errors="replace") as fh:
-                        head = [l.rstrip() for l in fh.readlines()[:150]]
-                    emit("notice", f"Worst setup path: {os.path.basename(corner_dir)}", head)
+                    emit("notice", f"Worst setup path: {os.path.basename(corner_dir)}", compact_path(rpt))
                     break
     else:
         emit("notice", "Worst setup path", ["no *-openroad-stapostpnr directory"])
