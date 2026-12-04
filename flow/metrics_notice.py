@@ -169,7 +169,7 @@ def compact_path(rpt):
             pin = next((x for x in t if "/" in x or x in ("clk",)), t[-2] if len(t) > 1 else "")
             cell = t[-1]
             if fo:
-                out.append(f"fo{fo} slew {nums[1] if len(nums)>1 else '?'} d {nums[2] if len(nums)>2 else '?'} at {nums[-1] if nums else '?'} {pin} {cell} net={net}")
+                out.append(f"fo{fo} slew {nums[1] if len(nums)>1 else '?'} d {nums[2] if len(nums)>2 else '?'} at {nums[-1] if nums else '?'} {pin} {cell} in={net}")
         if l.startswith("Fanout"):
             pass
     return out[:120]
