@@ -62,6 +62,13 @@
 
   "GRT_ALLOW_CONGESTION": 1,
 
+  "//": "TRIAL: resizer optimises at the typical corner only; physical timing optimisation.",
+  "RSZ_CORNERS": ["nom_typ_1p20V_25C"],
+  "PL_TIMING_DRIVEN": true,
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 400,
+  "RUN_POST_GRT_RESIZER_TIMING": true,
+  "SETUP_VIOLATION_CORNERS": ["*typ*", "*fast*"],
+
   "FP_IO_HLENGTH": 2,
   "FP_IO_VLENGTH": 2,
 
