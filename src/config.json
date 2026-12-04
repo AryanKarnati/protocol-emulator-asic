@@ -62,6 +62,9 @@
 
   "GRT_ALLOW_CONGESTION": 1,
 
+  "//": "TRIAL ONLY: setup is fatal at typical and fast; slow is reported, not fatal.",
+  "SETUP_VIOLATION_CORNERS": ["*typ*", "*fast*"],
+
   "FP_IO_HLENGTH": 2,
   "FP_IO_VLENGTH": 2,
 
