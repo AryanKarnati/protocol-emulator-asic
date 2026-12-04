@@ -23,7 +23,7 @@
   "//": "and doubled this design's cell area (1.12 mm2 against 0.55 mm2). Map for area; placement and",
   "//": "repair still add the buffering timing needs. The IO pad cells are in the synthesis library",
   "//": "list and DELAY 4 used them as drivers, so exclude them.",
-  "SYNTH_STRATEGY": "AREA 0",
+  "SYNTH_STRATEGY": "DELAY 0",
   "EXTRA_EXCLUDED_CELLS": ["sg13cmos5l_IOPad*"],
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
@@ -61,6 +61,12 @@
   "FP_SIZING": "absolute",
 
   "GRT_ALLOW_CONGESTION": 1,
+
+  "//": "TRIAL: delay-mapped synthesis (mild) plus physical timing optimisation.",
+  "PL_TIMING_DRIVEN": true,
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 400,
+  "RUN_POST_GRT_RESIZER_TIMING": true,
+  "SETUP_VIOLATION_CORNERS": ["*typ*", "*fast*"],
 
   "FP_IO_HLENGTH": 2,
   "FP_IO_VLENGTH": 2,
