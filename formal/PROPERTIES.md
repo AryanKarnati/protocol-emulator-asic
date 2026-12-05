@@ -135,6 +135,73 @@ are block 3 items.
 
 See the final report for the wall times of the clean run, per task, from `formal/build/times.log`.
 
+## Host link (block 3, `hostlink`, chip.md sections 6 and 7)
+
+**For owner review.** The sentences below are what the proofs check. They come from `docs/chip.md`
+6.1 to 6.6 and 7. Each property is checked on the generated `gen_verilog hostlink` netlist, from
+reset, with ports only.
+
+**Provenance and disclosures.**
+- The first monitor (`hostlink_harness.v`, the b-form) was written from chip.md only, before
+  `hw/hostlink.ml` was read.
+- After the properties were written, `hw/hostlink.ml` was read (permitted by the orchestrator) to
+  name the internal state the unbounded proofs need. Those proofs use a position-form monitor
+  (`hostlink_pos_slice.v`, written by the Sonnet checker from the same chip.md text). Two lemmas
+  tie the position-form to the b-form and the closed-form address to the incremental one.
+- The b-form monitor's R, F and ADDR latches are guarded by `!big`, so a 2^19 wrap of the bit
+  counter cannot re-latch them.
+- The reset is modelled as asynchronous (L6), following chip.md 7 and 10.
+
+**Plain status.**
+
+| Property | Status | Depth or method | Run |
+| --- | --- | --- | --- |
+| RST: while `rst_n` is low, `miso`, `bus_write`, `bus_read`, `bus_commit` are 0 | Proven, unbounded | abc pdr, from reset | `hostlink_slice_rst.sby` |
+| MISO (monitor shift register; 0 between frames) | Proven, unbounded | abc pdr | `hostlink_slice_miso.sby` |
+| L1: MISO changes only in the cycle after START, RISE or END, and reset clears it | Proven, unbounded | abc pdr | `hostlink_slice_l1.sby` |
+| L2: hold rule for a counted rise, under the chip.md 6.6 obligations (H-SCK, H-CS, H-RST) | Proven, unbounded | abc pdr | `hostlink_slice_l2.sby` |
+| CTRL: `bus_write`, `bus_read`, `bus_commit` equal the monitor's pulses every cycle, at most one per cycle, a write only in a frame and not in a read frame | Proven, unbounded | abc pdr | `hostlink_slice_ctrl.sby` |
+| DATA: `bus_wdata` equals the 32-bit word (31 earlier bits and this bit) at each write pulse | Proven, unbounded | abc pdr | `hostlink_slice_data.sby` |
+| ADDR: `bus_addr` (bits [1:0] = 0) equals the incremental address (F = 1: ADDR) at each pulse | Proven, unbounded (F = 0 and F = 1 together) | abc pdr | `hostlink_slice_addr_inc.sby`; F = 1 alone: `hostlink_slice_addr_f1.sby` |
+| Lemma A: the closed-form address (ADDR + 4m, F = 0; ADDR, F = 1) equals the incremental address at every pulse | Proven, unbounded | k-induction, depth 4 | `hostlink_lemma_addr.sby` |
+| Lemma P: the b-form monitor's pulses equal the position-form monitor's | Proven, unbounded | k-induction, depth 4 | `hostlink_lemma_pos.sby` |
+| BMC cross-check of the b-form monitor against the DUT: L1, L2, L4, L6 and pulses | No failure to depth 72 (read side) | bounded BMC | `hostlink.sby bmc` |
+| Write side of L3 and L5 (first write word at cycle 114) | No failure to depth 115 (manual, unverified in CI) | bounded BMC | manual only |
+| Reachability (covers) | 184 cycles; the second write word is reached at step 178 | cover | `hostlink.sby cover` |
+| Negative: L2 without the §6.6 obligations | Fails at step 4, as expected | bounded BMC | `hostlink_miso_uncond.sby` |
+
+Monitor state needed by the unbounded slices: 6-bit position `pos` (0 to 55, wrapping 55 to 24),
+word counters `mw` and `mc`, and the latched R, F and ADDR at positions 0, 1 and 23. The address
+invariant uses the incremental register `am` (ADDR[15:2] then +4 after each word unless F is set).
+
+**What is not proven, and where it goes.**
+- The b-form BMC to 72 checks word 0 only. It does not check the address progression, F, or the
+  wrap. Those are checked by ADDR and the lemmas, unbounded.
+- The write-side BMC to 115 is the deepest bounded check that ran (it covers the first write word
+  at cycle 114). It is a manual run; no CI job runs it. It took about 3.5 hours to reach step 115
+  and was stopped there.
+- The deep BMC (`hostlink.sby bmc_deep`, to 184) has no CI job and no mutant. Its two deep
+  mutants were retired (see the mutant list below).
+- Block 4 (PLAN block 4: "Formal on the host link, with all proofs running in CI") covers the
+  remaining items: running the deep BMC in CI, and the cover at depth 184 in CI.
+
+**Mutants.**
+- Slice mutants (`formal/mutants/hostlink_slice__*.sed`, 12). Each is killed by a named slice
+  returning FAIL under abc pdr; `formal/run_mutants.sh` (family `hostlink_slice`) runs them. Kills:
+  A1 (step 5 of the address increment) by addr_inc; A2 (F ignored) by addr_f1; A3 (F latched at
+  bit 2) by addr_f1; A4 (step 8 of the address increment) by addr_inc; B (MISO end does not zero)
+  by miso; C (commit at bit 31) by ctrl; D1 (write at bit 54) by ctrl; D2 (wdata bit 0 dropped)
+  by data; E (shift in a 1) by miso; G (address wrap saturates) by addr_inc; H (MISO one cycle
+  early, taken from the next-state value) by l1; I (reset value of the shift register) by rst.
+- Default DUT mutants (`formal/mutants/hostlink__*.sed`, 7): killed by bounded BMC to 72.
+- Retired: `hostlink_deep__write_one_early` (same bug as D1, killed by ctrl unbounded; its
+  184-cycle BMC was too slow) and `hostlink_deep__addr_step8` (kept as A4, killed by addr_inc).
+  The retirements are listed in `formal/run_mutants.sh`.
+
+**Modelling choices.** The b-form bit counter is 19 bits and wraps; the wrap cannot change the
+properties because the word index enters only mod 2^14 and the phase only mod 32. Pins before
+cycle 0 and during reset are treated as idle (chip.md 6.1).
+
 ## Reproduce
 
 ```
@@ -145,5 +212,6 @@ make -C formal mutants             # mutant checks only
 ```
 
 Mutant files are `formal/mutants/<family>__<name>.sed`. `run_mutants.sh` applies each one to its
-generated netlist and expects a task to report "Assert failed". A sed script that does not change
-the source is a bad mutant and fails the run.
+generated netlist and expects a task to report "Assert failed" (for the host-link slices, "returned
+FAIL"). It exits 1 if a mutant survives, and 2 if a sed script does not change its netlist (a bad
+mutant) or no mutant is selected; the bad-mutant check runs before any solver.

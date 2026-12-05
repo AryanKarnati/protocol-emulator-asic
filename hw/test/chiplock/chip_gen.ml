@@ -1,0 +1,551 @@
+(* Random host operations as pin traces (docs/chip.md 6, 11). A case is a sequence of frames,
+   idle gaps, external-pad changes, resets, and bursts. Every frame is clocked as a host clocks
+   it: random SCK phases (even and uneven, 4 cycles and up, with breaches of 6.6), random CS_N
+   setup and gap, random MOSI in the cycles where it may change, cut frames, resets inside frames,
+   and the breaches of 6.6 themselves. Programs are legal pio_block programs (Gen), loaded through
+   the host link, so the engines do work. *)
+
+open Chip_case
+
+let st_of seed = Random.State.make [| seed; 0x9E37 |]
+
+(* The RW registers of chip.md 8.1, for write-then-read-back. *)
+let rw_regs =
+  [ 0x008; 0x020; 0x024; 0x028; 0x038 ]
+
+let sm_rw_offsets = [ 0x00; 0x04; 0x08; 0x14; 0x18 ]
+
+(* Register addresses the host touches (chip.md 8.1). *)
+let reg_addrs =
+  [ 0x000; 0x004; 0x008; 0x00C; 0x010; 0x014; 0x018; 0x01C; 0x020; 0x024; 0x028; 0x02C; 0x030
+  ; 0x034; 0x038 ]
+;;
+
+let sm_offsets = [ 0x00; 0x04; 0x08; 0x0C; 0x10; 0x14; 0x18; 0x2C; 0x30; 0x34; 0x38; 0x3C ]
+
+(* The breaches of chip.md 6.6 a frame may carry (one per frame, when chosen). *)
+type breach =
+  | Mosi_at_rise
+  | Csn_in_high
+  | Sck_in_gap
+  | Sck_rise_at_end
+  | Sck_rise_at_start
+  | Mosi_in_high
+  | No_breach
+
+(* [programs] are real programs (the corpus, say) that the host loads in place of the random legal
+   programs of Gen. *)
+let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_sms () : Chip_case.t =
+  let st = st_of seed in
+  let rint n = Random.State.int st n in
+  (* A uniform 32-bit value (Random.State.int takes bounds below 2^30). *)
+  let r32 () = (rint 0x10000 lsl 16) lor rint 0x10000 in
+  let chance p = Random.State.float st 1.0 < p in
+  let buf = ref [] in
+  let len () = List.length !buf in
+  let ext_ui = ref 0 and ext_uio = ref 0 in
+  let emit ~csn ~mosi ~sck ~rst =
+    let ui = (csn lsl 7) lor (mosi lsl 6) lor (sck lsl 5) lor (!ext_ui land 0x1F) in
+    buf := { ui; uio = !ext_uio; rst } :: !buf
+  in
+  let rst_cycles n =
+    for _ = 1 to n do
+      emit ~csn:1 ~mosi:0 ~sck:0 ~rst:true
+    done
+  in
+  (* One frame of [bits] (MSB first). SCK high and low phases are [hi] and [lo] cycles, equal in most
+     frames and uneven in some. [breach] is one of the 6.6 breaches of the frame. *)
+  let frame ?(breach = No_breach) bits =
+    let even = chance 0.8 in
+    let hi = if even then 2 + rint 3 else 1 + rint 5 in
+    let lo = if even then hi else 1 + rint 5 in
+    let setup = 1 + rint 5 and gap = if chance 0.8 then 2 + rint 4 else 1 + rint 2 in
+    let n = Array.length bits in
+    let first = if n > 0 then bits.(0) else 0 in
+    (* Setup: CS_N low with SCK low; SCK high in the first cycle for the START breach. *)
+    for k = 1 to setup do
+      let sck = if breach = Sck_rise_at_start && k = 1 then 1 else 0 in
+      emit ~csn:0 ~mosi:first ~sck ~rst:false
+    done;
+    Array.iteri
+      (fun j b ->
+        if chance 0.0003 then rst_cycles (1 + rint 2);
+        (* High phase: the rise is in the first cycle. *)
+        for c = 0 to hi - 1 do
+          let mosi = if breach = Mosi_at_rise && j = n / 2 && c = 0 then 1 - b else b in
+          let mosi = if breach = Mosi_in_high && j = n / 3 && c = 1 then 1 - mosi else mosi in
+          let csn = if breach = Csn_in_high && j = n / 2 && c = 1 then 1 else 0 in
+          emit ~csn ~mosi ~sck:1 ~rst:false
+        done;
+        let next = if j + 1 < n then bits.(j + 1) else rint 2 in
+        for _ = 1 to lo do
+          emit ~csn:0 ~mosi:next ~sck:0 ~rst:false
+        done)
+      bits;
+    (* Gap: CS_N high. SCK is high in the first gap cycle for the END breach, and random in the
+       gap for the SCK-in-gap breach. *)
+    for k = 1 to gap do
+      let sck =
+        if breach = Sck_rise_at_end && k = 1 then 1
+        else if breach = Sck_in_gap then rint 2
+        else 0
+      in
+      emit ~csn:1 ~mosi:(rint 2) ~sck ~rst:false
+    done
+  in
+  let breach_g () =
+    if chance 0.25
+    then
+      match rint 6 with
+      | 0 -> Mosi_at_rise
+      | 1 -> Csn_in_high
+      | 2 -> Sck_in_gap
+      | 3 -> Sck_rise_at_end
+      | 4 -> Sck_rise_at_start
+      | _ -> Mosi_in_high
+    else No_breach
+  in
+  let word_bits w = Array.init 32 (fun k -> (w lsr (31 - k)) land 1) in
+  let addr_bits a = Array.init 16 (fun k -> (a lsr (15 - k)) land 1) in
+  let cmd_bits ~read ~fixed =
+    [| (if read then 1 else 0); (if fixed then 1 else 0); 0; 0; 0; 0; 0; 0 |]
+  in
+  (* A write of data words from [addr]; [fixed] is F. Several words make a burst. *)
+  let write_words ?(breach = No_breach) ~fixed addr words =
+    frame ~breach
+      (Array.concat (cmd_bits ~read:false ~fixed :: addr_bits addr :: List.map word_bits words))
+  in
+  (* SM register data stays inside the contract (engine.md 3, chip.md 8.2). *)
+  let legal addr data =
+    let sm_reg = addr >= 0x200 && addr < 0x300 in
+    match addr land 0x3F with
+    | 0x14 when sm_reg -> (data land 0x1FFF_FFFF) lor (min 5 ((data lsr 29) land 7) lsl 29)
+    | 0x04 when sm_reg -> data land lnot (1 lsl 30)
+    | 0x00 when sm_reg -> if (data lsr 16) land 0xFFFF = 0 then data land 0xFFFF_0000 else data
+    | 0x08 when sm_reg -> if (data lsr 30) land 3 = 3 then data land lnot (1 lsl 30) else data
+    | _ -> data
+  in
+  let write_op addr data =
+    write_words ~breach:(breach_g ()) ~fixed:(chance 0.3) addr [ legal addr data ]
+  in
+  (* A read of [n] words from [addr], with [cut] bits removed from the end (a frame that ends
+     before a commit, chip.md 6.4). *)
+  let read_op ?(cut = 0) ~fixed addr n =
+    let body = Array.init (32 * n) (fun _ -> rint 2) in
+    let bits =
+      Array.concat [ cmd_bits ~read:true ~fixed; addr_bits addr; Array.make 8 0; body ]
+    in
+    let keep = max 1 (Array.length bits - cut) in
+    frame ~breach:(breach_g ()) (Array.sub bits 0 keep)
+  in
+  (* An SM slot for an operation: at fewer than 4 SMs, a quarter of the picks are absent SMs, whose
+     blocks read 0 and ignore writes (chip.md 8.1), so the absent blocks are reached. *)
+  let sm_pick () =
+    if num_sms < 4 && chance 0.25 then num_sms + rint (4 - num_sms) else rint num_sms
+  in
+  (* Walk sweep (chip.md 8.1, the masks): one burst writes random data into consecutive RW
+     registers of the top block or of one SM's block, and one burst reads them back. Each word
+     is checked against its register's mask. *)
+  let walk_sweep () =
+    let base, n =
+      if chance 0.5 then 0x000, 1 + rint 15 else 0x200 + (0x40 * sm_pick ()), 1 + rint 7
+    in
+    let base = if base >= 0x200 then base else base land lnot 0x3 in
+    let data = List.init n (fun k -> legal (base + (4 * k)) (r32 ())) in
+    write_words ~breach:(breach_g ()) ~fixed:false base data;
+    read_op ~fixed:false base n
+  in
+  let rx_addr () = 0x050 + (4 * rint 4) in
+  let txf_addr () = 0x040 + (4 * rint 4) in
+  let any_addr () =
+    let r = rint 100 in
+    if r < 10 then 0x02C
+    else if r < 40 then List.nth reg_addrs (rint (List.length reg_addrs))
+    else if r < 55 then txf_addr ()
+    else if r < 70 then rx_addr ()
+    else if r < 80 then 0x100 + (4 * rint 64)
+    else if r < 97 then 0x200 + (0x40 * sm_pick ()) + List.nth sm_offsets (rint (List.length sm_offsets))
+    else rint 0x10000 land lnot 3
+  in
+  (* Burst of [n] TXF words into SM [sm], F as given: into a full FIFO too (chip.md 8.1, H1). *)
+  let tx_burst () =
+    let sm = sm_pick () in
+    let n = 2 + rint 5 in
+    write_words ~breach:(breach_g ()) ~fixed:(chance 0.6) (0x040 + (4 * sm)) (List.init n (fun _ -> r32 ()))
+  in
+  (* Address wrap (chip.md 6.3): a burst that starts near the top of the 16-bit address. *)
+  let wrap_burst () =
+    let start = if chance 0.5 then 0xFFF8 else 0xFFFC in
+    let n = 2 + rint 3 in
+    if chance 0.5
+    then write_words ~fixed:false start (List.init n (fun _ -> r32 ()))
+    else read_op ~fixed:false start n
+  in
+  (* Write-then-read-back of one RW register (the masks, chip.md 8.1). *)
+  let rw_check () =
+    let addr =
+      if chance 0.5 then List.nth rw_regs (rint (List.length rw_regs))
+      else 0x200 + (0x40 * sm_pick ()) + List.nth sm_rw_offsets (rint (List.length sm_rw_offsets))
+    in
+    write_op addr (r32 ());
+    read_op ~fixed:false addr 1
+  in
+  (* A legal program from Gen, loaded through the host link: IMEM words, SM configuration and the
+     enables (engine.md 3, chip.md 6). Returns the image's SM count and enable mask. *)
+  let load_program seed' =
+    let c =
+      if Array.length programs > 0 && chance 0.8
+      then programs.(rint (Array.length programs))
+      else Polyglot_lockstep.Gen.generate_raw ~seed:seed' (rint 1000)
+    in
+    Array.iteri (fun k w -> if w <> 0 then write_op (0x100 + (4 * k)) w) c.Polyglot_lockstep.Case.imem;
+    for sm = 0 to num_sms - 1 do
+      let s = c.Polyglot_lockstep.Case.initial.(sm) in
+      let base = 0x200 + (0x40 * sm) in
+      (* a fast divider most of the time, so the SMs do work within the case (chip.md 8.1) *)
+      write_op base (if chance 0.8 then (1 + rint 3) lsl 16 else s.Polyglot_lockstep.Case.clkdiv);
+      write_op (base + 4) s.execctrl;
+      write_op (base + 8) s.shiftctrl;
+      write_op (base + 0x14) s.pinctrl
+    done;
+    write_op 0x008 (if chance 0.8 then (1 lsl num_sms) - 1 else rint 16)
+  in
+  (* A pad test (chip.md 9.1): SM0 forces a SET of a pin and sets its direction, then the pad
+     controls and the external levels change. The pins it drives reach the engines and PAD_IN. *)
+  let pad_test () =
+    let base = if chance 0.5 then rint 8 else rint 32 in
+    write_op 0x214 ((1 lsl 26) lor (base lsl 5));
+    write_op 0x210 (0xE000 lor (0 lsl 5) lor rint 2);
+    write_op 0x210 (0xE000 lor (4 lsl 5) lor rint 2);
+    write_op 0x024 (rint 256);
+    write_op 0x020 (if chance 0.5 then 1 lsl rint 12 else rint 0x1000);
+    ext_ui := rint 32;
+    ext_uio := rint 256;
+    read_op ~fixed:false 0x02C 1
+  in
+  (* FJOIN with data in the FIFOs (chip.md 8.2): SMs disabled so nothing pops, several TX words,
+     then FJOIN changes (bit 30 alone, bit 31 alone, or both 00 to 10 as well), then enables. *)
+  let fjoin_op () =
+    let sm = sm_pick () in
+    write_op 0x008 0;
+    for _ = 1 to 1 + rint 3 do
+      write_op (0x040 + (4 * sm)) (r32 ())
+    done;
+    let fj = match rint 4 with 0 -> 1 | 1 -> 2 | _ -> rint 3 in
+    write_op (0x208 + (0x40 * sm)) ((fj lsl 30) lor (r32 () land 0x3FFF_0000));
+    write_op 0x008 (rint 16)
+  in
+  (* EXECCTRL with bit 31 set: force a WAIT that stalls, then read EXECCTRL (engine.md F4). *)
+  let stalled_read () =
+    let sm = sm_pick () in
+    write_op (0x210 + (0x40 * sm)) (0x20A0 lor rint 32);
+    read_op ~fixed:false (0x204 + (0x40 * sm)) 1
+  in
+  (* RX reads: a burst with F = 1, or a read that ends before its commit (chip.md 6.4, 8.3). The
+     cut read leaves the RX FIFO as it was, so the next read sees the same head. *)
+  let rx_burst_or_cut () =
+    let addr = 0x050 + (4 * sm_pick ()) in
+    if chance 0.5
+    then read_op ~fixed:true addr (2 + rint 3)
+    else read_op ~cut:(if chance 0.7 then 32 else 31) ~fixed:false addr 1
+  in
+  (* HOST_IRQ and pin 14 (chip.md 9.2, 9.3): HOST_IRQ is high (irq 0 forced, enabled), and SM0
+     waits on pin 14, which reads HOST_IRQ and not the pin's output (chip.md 9.1). *)
+  let pin14_op () =
+    write_op 0x01C 0x01;
+    write_op 0x020 0x001;
+    write_op 0x210 (0x20A0 lor 14);
+    read_op ~fixed:false 0x20C 1
+  in
+  (* IRQ bit 7 forced, then cleared by a write of 0x80 (chip.md 8.1 mask: [7:0]). *)
+  let irq_op () =
+    write_op 0x01C 0x80;
+    write_op 0x018 0x80;
+    read_op ~fixed:false 0x018 1
+  in
+  (* PAGE change (engine.md F8): SMn_EXT with a random bit. *)
+  let page_op () =
+    let sm = sm_pick () in
+    write_op (0x218 + (0x40 * sm)) (rint 2)
+  in
+  let status_poll () = frame (Array.init 8 (fun _ -> rint 2)) in
+  (* EXT at depth 32 (chip.md 8.1): write with bit 0 set, then read it back, which must be 0. *)
+  let ext_check () =
+    let addr = 0x218 + (0x40 * sm_pick ()) in
+    write_op addr (r32 () lor 1);
+    read_op ~fixed:false addr 1
+  in
+  (* Depth 32 (chip.md 8.1, engine.md 9): a write to word 32 or above, which has no effect, then a
+     PAGE change, which has none either. Only used at depth 32. *)
+  let imem_high_op () =
+    let k = if chance 0.7 then rint 8 else rint 32 in
+    write_op (0x100 + (4 * (32 + k))) (if chance 0.5 then 0xE000 lor rint 32 else r32 ());
+    write_op (0x218 + (0x40 * sm_pick ())) (if chance 0.7 then 1 else 0)
+  in
+  (* Directed aliasing sequence (depth 32): a program in words 0 to 31, then SET PINS written to
+     word 32+k for a low k, then idle cycles so the SMs run. An aliasing write would be fetched. *)
+  let alias_seq () =
+    for k = 0 to 7 do
+      write_op (0x100 + (4 * (32 + k))) (0xE000 lor rint 32)
+    done;
+    let m = (1 lsl num_sms) - 1 in
+    write_op 0x008 ((m lsl 4) lor m);
+    for _ = 1 to 200 + rint 400 do
+      emit ~csn:1 ~mosi:(rint 2) ~sck:0 ~rst:false
+    done
+  in
+  (* Absent SM n >= num_sms (chip.md 8.1, 9.3): its block takes a write (ignored) and a read
+     (0); its TXF takes a write (ignored) and its RXF a read (0). *)
+  let absent_sm_op () =
+    let sm = num_sms + rint (4 - num_sms) in
+    let base = 0x200 + (0x40 * sm) in
+    let off = List.nth sm_offsets (rint (List.length sm_offsets)) in
+    if chance 0.5 then write_op (base + off) (r32 ()) else read_op ~fixed:false (base + off) 1;
+    if chance 0.5
+    then write_op (0x040 + (4 * sm)) (r32 ())
+    else read_op ~fixed:(chance 0.5) (0x050 + (4 * sm)) (1 + rint 2)
+  in
+  (* Prefix: a legal program most of the time, an IMEM image otherwise, configurations and
+     enables, as a host sets up a run. *)
+  if chance 0.7
+  then load_program (rint 1_000_000)
+  else (
+    for k = 0 to rint 8 do
+      write_op (0x100 + (4 * k)) (r32 ())
+    done;
+    for sm = 0 to num_sms - 1 do
+      if chance 0.7
+      then (
+        write_op (0x200 + (0x40 * sm)) (((1 + rint 8) lsl 16) lor (rint 256 lsl 8));
+        write_op (0x208 + (0x40 * sm)) ((rint 3 lsl 30) lor (r32 () land 0x3FFF_0000)))
+    done;
+    write_op 0x008 (if chance 0.7 then 1 + rint 15 else 0xF));
+  if imem_depth = 32
+  then (
+    ext_check ();
+    ext_check ();
+    alias_seq ());
+  if chance 0.8 then pad_test ();
+  if chance 0.4 then walk_sweep ();
+  (* Random operations, until the target length after the prefix. *)
+  let loop_start = len () in
+  while len () - loop_start < target do
+    let r = rint 100 in
+    if imem_depth = 32 && chance 0.06
+    then imem_high_op ()
+    else if num_sms < 4 && chance 0.05
+    then absent_sm_op ()
+    else if imem_depth = 32 && chance 0.05
+    then ext_check ()
+    else if imem_depth = 32 && chance 0.03
+    then alias_seq ()
+    else if r < 14
+    then write_op (any_addr ()) (r32 ())
+    else if r < 26
+    then read_op ~fixed:(chance 0.5) (if chance 0.3 then rx_addr () else any_addr ()) (1 + rint 3)
+    else if r < 31
+    then tx_burst ()
+    else if r < 37
+    then rx_burst_or_cut ()
+    else if r < 39
+    then (if chance 0.5 then wrap_burst () else walk_sweep ())
+    else if r < 45
+    then rw_check ()
+    else if r < 47
+    then pad_test ()
+    else if r < 49
+    then fjoin_op ()
+    else if r < 51
+    then stalled_read ()
+    else if r < 53
+    then page_op ()
+    else if r < 55 && chance 0.1
+    then load_program (rint 1_000_000)
+    else if r < 58
+    then frame ~breach:(breach_g ()) (Array.init (1 + rint 120) (fun _ -> rint 2))
+    else if r < 65
+    then for _ = 1 to 1 + rint 20 do emit ~csn:1 ~mosi:(rint 2) ~sck:0 ~rst:false done
+    else if r < 71
+    then (
+      ext_ui := rint 32;
+      ext_uio := rint 256)
+    else if r < 72 && chance 0.2
+    then rst_cycles (1 + rint 2)
+    else if r < 74
+    then pin14_op ()
+    else if r < 76
+    then irq_op ()
+    else status_poll ()
+  done;
+  let cycles = Array.of_list (List.rev !buf) in
+  { num_sms; imem_depth; cycles }
+
+(* The corpus through the host link (chip.md 11): each program is loaded as a host loads it, with
+   IMEM writes, the SM configuration and the enable. It then runs for [cycles] cycles with CS_N
+   high, in chunks: between chunks the pads change and the host reads back FSTAT, FLEVEL, an RX
+   FIFO, SM0's DBG_X and STATUS, so the RX, STATUS and DBG registers are compared as they are
+   used (chip.md 8.3). The pin events of the program are not driven (the chip has 16 external pads). *)
+let corpus ?(cycles = 3000) ?(imem_depth = 64) ~num_sms (c : Polyglot_lockstep.Case.t) : Chip_case.t =
+  let buf = ref [] in
+  let ext_ui = ref 0 and ext_uio = ref 0 in
+  let emit ~csn ~mosi ~sck =
+    buf := { ui = (csn lsl 7) lor (mosi lsl 6) lor (sck lsl 5) lor (!ext_ui land 0x1F); uio = !ext_uio; rst = false } :: !buf
+  in
+  let frame bits =
+    let h = 3 and setup = 4 and gap = 4 in
+    let n = Array.length bits in
+    for _ = 1 to setup do emit ~csn:0 ~mosi:(if n > 0 then bits.(0) else 0) ~sck:0 done;
+    Array.iteri
+      (fun j b ->
+        for _ = 1 to h do emit ~csn:0 ~mosi:b ~sck:1 done;
+        let next = if j + 1 < n then bits.(j + 1) else 0 in
+        for _ = 1 to h do emit ~csn:0 ~mosi:next ~sck:0 done)
+      bits;
+    for _ = 1 to gap do emit ~csn:1 ~mosi:0 ~sck:0 done
+  in
+  let word_bits w = Array.init 32 (fun k -> (w lsr (31 - k)) land 1) in
+  let addr_bits a = Array.init 16 (fun k -> (a lsr (15 - k)) land 1) in
+  let write addr data = frame (Array.concat [ Array.make 8 0; addr_bits addr; word_bits data ]) in
+  let read addr n =
+    frame (Array.concat [ [| 1; 0; 0; 0; 0; 0; 0; 0 |]; addr_bits addr; Array.make 8 0; Array.make (32 * n) 0 ])
+  in
+  for k = 0 to Array.length c.Polyglot_lockstep.Case.imem - 1 do
+    write (0x100 + (4 * k)) c.Polyglot_lockstep.Case.imem.(k)
+  done;
+  for sm = 0 to num_sms - 1 do
+    let s = c.Polyglot_lockstep.Case.initial.(sm) in
+    let base = 0x200 + (0x40 * sm) in
+    write base s.Polyglot_lockstep.Case.clkdiv;
+    write (base + 4) s.execctrl;
+    write (base + 8) s.shiftctrl;
+    write (base + 0x14) s.pinctrl
+  done;
+  let enable =
+    List.fold_left
+      (fun acc (_, ev) -> match ev with Polyglot_lockstep.Case.Sm_enable v -> v | _ -> acc)
+      1 c.events
+  in
+  write 0x008 (enable land 0xF);
+  let chunks = 4 in
+  for k = 1 to chunks do
+    for _ = 1 to cycles / chunks do emit ~csn:1 ~mosi:0 ~sck:0 done;
+    ext_ui := (k * 7) land 0x1F;
+    ext_uio := (k * 53) land 0xFF;
+    read 0x00C 1;
+    read 0x014 1;
+    read 0x050 1;
+    read 0x22C 1;
+    read 0x050 2;
+    frame (Array.init 8 (fun _ -> 0))
+  done;
+  { num_sms; imem_depth; cycles = Array.of_list (List.rev !buf) }
+
+
+(* Coverage of a chip case (chip.md 11): the scenarios it reaches, from a replay on the model
+   (bus pulses, pads, FIFO levels) and from the pin trace (frame gaps, SCK periods). Each is a
+   boolean per case. *)
+let chip_scenario_names =
+  [ "bus write to IMEM"
+  ; "bus write to an SM register"
+  ; "bus write to TXFn"
+  ; "bus read of RXFn with a word present"
+  ; "bus read of RXFn while empty (RXUNDER)"
+  ; "RXFn commit that pops"
+  ; "burst read: two read pulses in one frame"
+  ; "PAD_IN read while a pad is driven"
+  ; "pad driven (uio_oe nonzero)"
+  ; "HOST_IRQ asserted with HOSTIRQ_EN set"
+  ; "reset cycle"
+  ; "back-to-back frames at the minimum gap (2 cycles)"
+  ; "frame gap of 3 or more cycles"
+  ; "SCK period of exactly 4 cycles"
+  ; "SCK breach: a high or low phase of 1 cycle"
+  ; "external ui_in[4:0] nonzero"
+  ; "bus write to IMEM at or above the IMEM depth"
+  ; "bus write to an SM's EXT (PAGE)"
+  ]
+;;
+
+let chip_scenarios (c : Chip_case.t) : (string * bool) list =
+  let flag = Array.make (List.length chip_scenario_names) false in
+  let set i = flag.(i) <- true in
+  let m = Chip.create ~num_sms:c.Chip_case.num_sms ~imem_depth:c.Chip_case.imem_depth () in
+  let cyc = c.Chip_case.cycles in
+  let reads_in_frame = ref 0 in
+  Array.iteri
+    (fun k (y : Chip_case.cyc) ->
+      if y.Chip_case.rst
+      then (
+        set 10;
+        Chip.reset m)
+      else (
+        let obs = Chip.observe m in
+        let o = Chip.step m ~ui_in:y.Chip_case.ui ~uio_ext:y.Chip_case.uio in
+        let b = o.Chip.bus in
+        let rx_level n = (List.assoc "dbg_flevel" obs lsr ((8 * n) + 4)) land 0xF in
+        if y.Chip_case.ui land 0x1F <> 0 then set 15;
+        if o.Chip.uio_oe <> 0 then set 8;
+        if b.Chip.write
+        then (
+          let a = b.Chip.addr in
+          if a >= 0x100 && a < 0x200 then set 0;
+          if a >= 0x200 && a < 0x300 then set 1;
+          if a >= 0x040 && a < 0x050 then set 2;
+          if a >= 0x100 + (4 * c.Chip_case.imem_depth) && a < 0x200 then set 16;
+          if a >= 0x200 && a < 0x300 && (a - 0x200) mod 0x40 = 0x18 then set 17);
+        if b.Chip.read
+        then (
+          incr reads_in_frame;
+          if !reads_in_frame >= 2 then set 6;
+          if b.Chip.addr >= 0x050 && b.Chip.addr < 0x060
+          then (
+            let n = (b.Chip.addr - 0x50) / 4 in
+            if n < c.Chip_case.num_sms && rx_level n > 0 then set 3 else set 4);
+          if b.Chip.addr = 0x02C && o.Chip.uio_oe <> 0 then set 7);
+        if b.Chip.commit
+        then (
+          let n = (b.Chip.addr - 0x50) / 4 in
+          if n >= 0 && n < c.Chip_case.num_sms && rx_level n > 0 then set 5);
+        (* HOST_IRQ: uo_out[6] high while pins_out[14] is low, so the pad is the flag (9.2). *)
+        if (List.assoc "uo_out" obs lsr 6) land 1 = 1 && (List.assoc "dbg_pins_out" obs lsr 14) land 1 = 0
+        then set 9;
+        ignore k))
+    cyc;
+  (* Frames and SCK phases from the pin trace. *)
+  let n = Array.length cyc in
+  let csn k = if k < n then cyc.(k).Chip_case.ui lsr 7 land 1 else 1 in
+  let sck k = if k < n then cyc.(k).Chip_case.ui lsr 5 land 1 else 0 in
+  (* Runs of equal CS_N and SCK. *)
+  let runs f =
+    let acc = ref [] and i = ref 0 in
+    while !i < n do
+      let v = f !i in
+      let j = ref !i in
+      while !j < n && f !j = v do
+        incr j
+      done;
+      acc := (v, !j - !i, !i) :: !acc;
+      i := !j
+    done;
+    List.rev !acc
+  in
+  let cs_runs = runs csn in
+  let rec gaps = function
+    | (1, len, _) :: rest when len >= 1 -> (
+        (match rest with
+         | (0, _, _) :: _ -> if len = 2 then set 11 else if len >= 3 then set 12
+         | _ -> ());
+        gaps rest)
+    | _ :: rest -> gaps rest
+    | [] -> ()
+  in
+  gaps cs_runs;
+  let sck_runs = runs (fun k -> if csn k = 0 then sck k else 2) in
+  List.iter
+    (fun (v, len, _) ->
+      if v = 1 && len = 2 then set 13;
+      if v = 1 && len = 1 then set 14;
+      if v = 0 && len = 1 then set 14)
+    sck_runs;
+  List.mapi (fun k name -> name, flag.(k)) chip_scenario_names
+;;

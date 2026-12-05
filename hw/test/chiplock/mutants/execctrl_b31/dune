@@ -1,0 +1,19 @@
+; Chip mutant execctrl_b31 (the checker's list, m4): a text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "         lor dbg (fun d -> if d.Pgsim.exec_stalled then 1 lsl 31 else 0))" "         lor 0)")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_execctrl_b31)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))

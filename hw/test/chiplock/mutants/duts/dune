@@ -1,0 +1,37 @@
+; The chip mutants (one library each, see the directories beside this one).
+(library
+ (name polyglot_chip_mutants)
+ (modules chip_mutants)
+ (libraries
+  polyglot_chiplock
+  pgsim_mut_chip_miso_early
+  pgsim_mut_chip_commit_at_read
+  pgsim_mut_chip_pad_od_polarity
+  pgsim_mut_chip_status_swapped
+  pgsim_mut_chip_fixed_increments
+  pgsim_mut_chip_commit_last_bit
+  pgsim_mut_chip_addr_low_bits
+  pgsim_mut_chip_addr_saturate
+  pgsim_mut_chip_csn_idle_reset
+  pgsim_mut_chip_ctrl_en_same_cycle
+  pgsim_mut_chip_execctrl_b31
+  pgsim_mut_chip_fjoin_flush_bit31
+  pgsim_mut_chip_hostirq_en_mask
+  pgsim_mut_chip_hostirq_multi
+  pgsim_mut_chip_irq_clear_mask
+  pgsim_mut_chip_miso_late
+  pgsim_mut_chip_padin_swap
+  pgsim_mut_chip_pin14_no_hostirq
+  pgsim_mut_chip_reset_clears_imem
+  pgsim_mut_chip_rise_no_csn2
+  pgsim_mut_chip_rise_ignores_csn2
+  pgsim_mut_chip_rise_no_csn3
+  pgsim_mut_chip_rx_commit_pop_on_cut
+  pgsim_mut_chip_imem_high_not_dropped
+  pgsim_mut_chip_ext_stored_depth32
+  pgsim_mut_chip_page_fetch_depth32
+  pgsim_mut_chip_absent_sm_reads_nonzero
+  pgsim_mut_chip_rxunder_at_read
+  pgsim_mut_chip_shiftctrl_mask
+  pgsim_mut_chip_status_stale_start
+  pgsim_mut_chip_sync_hi_bits))

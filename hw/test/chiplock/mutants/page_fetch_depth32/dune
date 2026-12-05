@@ -1,0 +1,20 @@
+; Chip mutant page_fetch_depth32: PAGE is stored with a 32-word IMEM and drives the engines' fetch, while EXT reads 0 (chip.md 8.1, engine.md 9). A text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "(if t.imem_depth = 64 then data land 1 else 0)" "(data land 1)"
+   "| 0x18 -> plain (r.ext land 1)" "| 0x18 -> plain (if t.imem_depth = 64 then r.ext land 1 else 0)")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_page_fetch_depth32)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))

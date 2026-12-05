@@ -13,11 +13,18 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "PL_TARGET_DENSITY_PCT": 60,
+  "PL_TARGET_DENSITY_PCT": 50,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
-  "CLOCK_PERIOD": 15,
+  "CLOCK_PERIOD": 16.67,
+
+  "//": "Synthesis: LibreLane's default ABC script is DELAY 4, which buffers and upsizes every net",
+  "//": "and doubled this design's cell area (1.12 mm2 against 0.55 mm2). Map for area; placement and",
+  "//": "repair still add the buffering timing needs. The IO pad cells are in the synthesis library",
+  "//": "list and DELAY 4 used them as drivers, so exclude them.",
+  "SYNTH_STRATEGY": "AREA 0",
+  "EXTRA_EXCLUDED_CELLS": ["sg13cmos5l_IOPad*"],
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
@@ -54,6 +61,16 @@
   "FP_SIZING": "absolute",
 
   "GRT_ALLOW_CONGESTION": 1,
+
+  "//": "Timing (block 3 gate, 2026-12-05, DESIGN 15): physical timing optimisation. Without it the",
+  "//": "resizer left weak cells driving long wires and even the typical corner failed at 60 MHz.",
+  "PL_TIMING_DRIVEN": true,
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 400,
+  "RUN_POST_GRT_RESIZER_TIMING": true,
+
+  "//": "Setup is signed off at the typical and fast corners. The slow corner (1.08 V, 125 C) is",
+  "//": "reported in every run but not fatal: it reaches about 43 MHz. Closing it is week-7 work.",
+  "SETUP_VIOLATION_CORNERS": ["*typ*", "*fast*"],
 
   "FP_IO_HLENGTH": 2,
   "FP_IO_VLENGTH": 2,

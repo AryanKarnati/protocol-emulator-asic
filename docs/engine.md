@@ -270,7 +270,7 @@ A run fails on the first difference. The report gives the cycle, the port, both 
 
 - `pio_block` takes an IMEM depth of 32 or 64. `hw/pio_block.mli` keeps `val circuit : num_sms:int -> Hardcaml.Circuit.t`, now with depth 64, and adds `val circuit_with : num_sms:int -> imem_depth:int -> Hardcaml.Circuit.t`.
 - With depth 64, SM n fetches `IMEM[{PAGE_n, PC_n}]`, where PAGE_n is bit 0 of `ext`n in the current cycle. PC, JMP targets, WRAP_TOP and WRAP_BOTTOM stay 5 bits and work inside the page (DESIGN §9.3). A change of PAGE takes effect in the cycle it is presented, and abandons the IMEM instruction in progress (F8).
-- With depth 32, SM n fetches `IMEM[PC_n]`, and `ext`n and `imem_addr`[5] are ignored.
+- With depth 32, SM n fetches `IMEM[PC_n]`, and `ext`n and `imem_addr`[5] are ignored. At chip level this bit never matters: the register block drops host writes to words 32 and above (chip.md §8.1).
 - The fetch address is what F7 compares with the write address, and what `dbg_instr` shows.
 - IMEM is not reset (R0). It is write-only from the host (chip.md §8.1), so it needs only the engines' four read ports.
 - With PAGE 0 and the program in words 0 to 31, a depth-64 block behaves exactly like the block 2 block. The block 2 corpus and generator still apply.

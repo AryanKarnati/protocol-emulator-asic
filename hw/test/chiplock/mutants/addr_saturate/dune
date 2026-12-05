@@ -1,0 +1,19 @@
+; Chip mutant addr_saturate (the checker's list, m4): a text edit of chip.ml, applied by the mutate tool.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "let base = if t.cmd_f = 1 then t.addr_reg else t.addr_reg + (4 * m) in" "let base = if t.cmd_f = 1 then t.addr_reg else min 0xFFFC ((t.addr_reg land 0xFFFC) + (4 * m)) in")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_addr_saturate)
+ (modules chip)
+ (flags (:standard -w -a))
+ (libraries polyglot_pgsim))

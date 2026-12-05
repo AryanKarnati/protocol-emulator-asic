@@ -175,6 +175,8 @@ Put the four engines, host link, instruction memory and pins together, and harde
 
 **Ends with: Area, timing and SRAM gate, Dec 9** (gate). Go ahead if utilisation is at most 55% and slow-corner slack is at least 0 at 60 MHz. If not, in this order: drop the SRAM, pipeline the IMEM read, cut to 3 SMs. You also decide whether the elastic FIFOs stay.
 
+**Gate outcome (2026-12-01):** routing, not area, was the limit (DESIGN §15). The owner chose 3 SMs and a 32-word IMEM for the shipped chip. Wire reductions to bring back 64 words (for USB LS) are added to block 4. Timing (2026-12-05): 60 MHz signed off at the typical corner with 2 ns of slack after physical timing optimisation; the slow corner reaches about 43 MHz and is carried to week 7 (DESIGN §15). The SRAM trial is still to be hardened.
+
 ### Block 4: Tier 0 protocols
 
 *Week 4 · Dec 10–16 · Tier 0*

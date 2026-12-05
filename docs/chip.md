@@ -1,6 +1,6 @@
 # Block 3 contract: the whole chip
 
-This contract fixes what block 3 builds: the host link, the register block, the 64-word instruction memory, the pin block and the four-engine top. It also fixes what the top-level lockstep compares. It plays the same role for block 3 that [engine.md](engine.md) played for block 2.
+This contract fixes what block 3 builds: the host link, the register block, the instruction memory (64 words, or 32 in the shipped chip), the pin block and the top (up to four engines; the shipped chip has 3 SMs and 32 words, DESIGN §15). It also fixes what the top-level lockstep compares. It plays the same role for block 3 that [engine.md](engine.md) played for block 2.
 
 - The **RTL lane** builds `hw/hostlink.ml`, `hw/regs.ml`, `hw/pins.ml`, `hw/chip.ml` and the new `hw/top.ml` from it, and changes `hw/pio_block.ml` as [engine.md §3](engine.md#3-pio_block-ports) now says.
 - The **Model & tests lane** builds the whole-chip `pgsim`, the top-level lockstep and the cocotb tests of the top from it.
@@ -23,7 +23,7 @@ If this document seems to contradict the datasheet or DESIGN.md, stop and report
 - The register block: every register in §8.
 - The 64 × 16 instruction memory in two pages, and `EXT.PAGE`.
 - The pin block: the 32-bit input vector, open-drain on `uio`, `HOST_IRQ` and `MISO` (§9).
-- The top: four engines, and the Tiny Tapeout wrapper with the reset synchroniser (§10).
+- The top: the chip (1 to 4 engines; 3 in the shipped chip), and the Tiny Tapeout wrapper with the reset synchroniser (§10).
 
 **Not in block 3:**
 
@@ -45,7 +45,7 @@ The circuits take the four parameters of DESIGN §18: number of SMs (1 to 4), IM
 | `hw/pins.ml` | `pins` | Pad mapping (§9) |
 | `hw/pio_block.ml` | `pio_block` | Engines, IMEM, FIFOs, IRQs, pin registers (engine.md) |
 | `hw/chip.ml` | `chip` | All of the above. The circuit the top-level lockstep simulates. |
-| `hw/top.ml` | `polyglot` | Reset synchroniser and `chip` with 4 SMs and 64 words. It has the Tiny Tapeout ports only. |
+| `hw/top.ml` | `polyglot` | Reset synchroniser and `chip` with 3 SMs and 32 words, the shipped configuration (DESIGN §15 gate, 2026-12-01). It has the Tiny Tapeout ports only. |
 
 `src/project.v` does not change. It still maps the pads to module `polyglot`.
 
@@ -62,7 +62,7 @@ This is the circuit with LCU and SRAM absent. It must behave exactly like the Ve
 - `chip`: `chip` with 4 SMs, 64 words and the debug ports;
 - `hostlink`: `hostlink` alone, for the proofs.
 
-With no argument it prints the new Tiny Tapeout top. That output is the committed `src/polyglot.v`, and it replaces the block 1 gate design.
+With no argument it prints the Tiny Tapeout top with 3 SMs and 32 words (`top --num-sms N --imem-depth D` prints other sizes). That output is the committed `src/polyglot.v`, and it replaces the block 1 gate design.
 
 ## 4. `chip` ports
 
@@ -225,7 +225,7 @@ All addresses are byte addresses. Anything not listed reads 0 and ignores writes
 | 0x040 + 4n | `TXFn` | W | | Push to TX FIFO n. Reads 0. |
 | 0x050 + 4n | `RXFn` | R | | Pop RX FIFO n (§8.3) |
 | 0x060 | `DBG_CTRL` | | | Block 4. Reads 0, ignores writes. |
-| 0x100 + 4k | `IMEM[k]` | W | not reset | [15:0]. Write-only, as RP2040 `INSTR_MEM`. Reads 0. k < IMEM depth. |
+| 0x100 + 4k | `IMEM[k]` | W | not reset | [15:0]. Write-only, as RP2040 `INSTR_MEM`. Reads 0. A write with k ≥ IMEM depth has no effect. |
 | 0x200 + 0x40n | SMn block | | | Below |
 | 0x400 to 0xBFC | `SRAM` | RW | not reset | §8.4. Unmapped when SRAM is absent. |
 
@@ -366,11 +366,11 @@ The Model & tests lane provides `pgsim chip-serve`, so the host library can be t
 | `reset` | `ok` | Reset, as if `rst_n` had been low for one cycle. Every state element except IMEM returns to its §10 reset value, including the host-link synchronisers (idle) and the MISO shift register. IMEM keeps its contents. The cycle count keeps counting. |
 | `quit` | `ok` | Reply, then exit with status 0 |
 
-Options: `--num-sms N` (default 4), `--sck-half H` (SCK high and low phases in cycles, default 3), `--cs-setup S` (default 4) and `--cs-gap G` (default 4). Each takes any integer ≥ 1. Values that break §6.6 are allowed, because the result is still defined. A bad option prints usage on stderr and exits with status 2. A malformed or unknown command, including a missing or extra argument or bad hex, gets the one-line reply `err <reason>`, and the server keeps running.
+Options: `--num-sms N` (default 3), `--imem-depth D` (32 or 64, default 32; at 32, PAGE stays 0), `--sck-half H` (SCK high and low phases in cycles, default 3), `--cs-setup S` (default 4) and `--cs-gap G` (default 4). `--num-sms` takes 1 to 4, `--imem-depth` 32 or 64, and the others any integer ≥ 1. Values that break §6.6 are allowed, because the result is still defined. A bad option prints usage on stderr and exits with status 2. A malformed or unknown command, including a missing or extra argument or bad hex, gets the one-line reply `err <reason>`, and the server keeps running.
 
 ## 13. Exit checks for block 3
 
-1. **Top-level lockstep:** `chip` with 4 SMs matches the whole-chip `pgsim` on the corpus and on at least 2,000 random host-link cases, with 0 mismatches. The block 2 `pio_block` lockstep still passes with the new ports.
+1. **Top-level lockstep:** `chip` with 4 SMs and 64 words, and with the shipped 3 SMs and 32 words, matches the whole-chip `pgsim` on the corpus and on at least 2,000 random host-link cases, with 0 mismatches. The block 2 `pio_block` lockstep still passes with the new ports.
 2. **Independent SPI check:** a cocotb test drives the Verilog top through a `cocotbext-spi` master, which no AI wrote. It reads `ID`, writes and reads back `SCRATCH`, loads and runs a program, and moves FIFO data. The same test runs at gate level in CI.
 3. **Host-link proofs:** the §6 properties are proven on `gen_verilog hostlink`.
 4. **Hardening:** the top passes GDS, precheck and gate-level simulation in CI. The report gives utilisation and slow-corner slack at 16.67 ns for the gate.
