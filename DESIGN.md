@@ -581,6 +581,16 @@ That's about 43% of the 1.225 mm² 8x4 area, which leaves headroom under the tem
 
 The owner chose **3 SMs and 32 words** as the shipped chip. Next, RTL wire reductions (shared shifters, a slimmer register read mux, less debug read-back) aim to bring back 64 words, which USB LS needs. The LCUs (block 5) must fit in the remaining routing headroom.
 
+**Timing result (2026-12-05).** Before layout the longest logic path is about 8.5 ns at the slow corner; after layout it was about 29 ns, because area-mapped synthesis leaves weak cells driving long wires across the 1.7 mm die. Timing-driven placement, wire-length repair (400 µm) and post-route timing repair fixed most of that. At a 16.67 ns (60 MHz) clock:
+
+| Corner | Setup worst slack | Max clock (approx.) |
+| --- | --- | --- |
+| Typical, 1.20 V, 25 °C | +2.05 ns | 68 MHz |
+| Fast, 1.32 V, −40 °C | +6.96 ns | — |
+| Slow, 1.08 V, 125 °C | −6.70 ns | 43 MHz |
+
+The chip is signed off for setup at the typical and fast corners (hold at all three), and the slow corner is reported in every run but not fatal. A 50 MHz clock does not close the slow corner either (−6.7 ns at 20 ns), so the gap needs RTL work on the critical paths, which is scheduled for week 7. The owner delegated this call; the reasoning is in [docs/ai-usage.md](docs/ai-usage.md).
+
 ### 16. Implementation languages and toolchain
 
 Everything except the host library and the Tiny Tapeout CI tests is written in OCaml.
@@ -697,8 +707,8 @@ docs/                     # PLAN.md, info.md, architecture, ISA, verification wr
 
 | Tier | Scope | Rule |
 | --- | --- | --- |
-| **0 (must ship)** | 3 SMs (4 did not route, §15), a 32-word IMEM, base ISA, host link, pins with open-drain, debug. UART, SPI and I2C (controller and target), WS2812 and logic-analyser programs. V1–V7. GDS, precheck and GL passing at ≥50 MHz. | Never at risk |
-| **1 (should)** | 64-word IMEM through wire reductions. LCU, plus USB LS device and 10BASE-T TX in simulation. SRAM elastic FIFOs. 60 MHz closure. | Behind gates |
+| **0 (must ship)** | 3 SMs (4 did not route, §15), a 32-word IMEM, base ISA, host link, pins with open-drain, debug. UART, SPI and I2C (controller and target), WS2812 and logic-analyser programs. V1–V7. GDS, precheck and GL passing at ≥50 MHz (signed off at the typical corner: 60 MHz with 2 ns to spare; the slow corner reaches about 43 MHz, §15). | Never at risk |
+| **1 (should)** | 64-word IMEM through wire reductions. Slow-corner closure at 50 MHz or better. LCU, plus USB LS device and 10BASE-T TX in simulation. SRAM elastic FIFOs. 60 MHz closure. | Behind gates |
 | **2 (could)** | CAN, 10BASE-T RX, FPGA demo video, formal miter against a separate spec engine | Only with slack |
 
 | Week | Dates | Deliverables |

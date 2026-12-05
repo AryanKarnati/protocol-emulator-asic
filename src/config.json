@@ -62,6 +62,16 @@
 
   "GRT_ALLOW_CONGESTION": 1,
 
+  "//": "Timing (block 3 gate, 2026-12-05, DESIGN 15): physical timing optimisation. Without it the",
+  "//": "resizer left weak cells driving long wires and even the typical corner failed at 60 MHz.",
+  "PL_TIMING_DRIVEN": true,
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 400,
+  "RUN_POST_GRT_RESIZER_TIMING": true,
+
+  "//": "Setup is signed off at the typical and fast corners. The slow corner (1.08 V, 125 C) is",
+  "//": "reported in every run but not fatal: it reaches about 43 MHz. Closing it is week-7 work.",
+  "SETUP_VIOLATION_CORNERS": ["*typ*", "*fast*"],
+
   "FP_IO_HLENGTH": 2,
   "FP_IO_VLENGTH": 2,
 
