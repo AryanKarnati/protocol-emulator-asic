@@ -118,7 +118,10 @@ def test_spi_modes_0_and_1_send_and_receive(chip_and_transport, mode, freq):
     assert target.mosi_bits == expected_bits(TX)  # the chip sent TX, MSB first
     assert rx == TARGET  # the chip received what the target sent
     # SCK period: 4 PIO ticks at divider 60 MHz / (4 f), so 60 MHz / f cycles (60 at 1 MHz, 12 at 5 MHz).
-    gaps = {b - a for a, b in zip(target.lead_cycles, target.lead_cycles[1:])}
+    # The first rising edge is not a period: the enable write is a host frame, and the SM runs during it, so
+    # the target starts sampling after SCK has already gone high (chip-serve advances time in frames). Every
+    # later edge is seen in full, so the period is measured from the second edge on.
+    gaps = {b - a for a, b in zip(target.lead_cycles[1:], target.lead_cycles[2:])}
     assert gaps == {60000000 // freq}
 
 

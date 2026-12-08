@@ -203,10 +203,11 @@ at H = 2. **10 MHz (H = 3) is the safe default**: it passes three system cycles 
   takes no ticks; only `step` moves it. They need HWCFG version 2 (`ChipError` on version 1).
 - `step(sm, ticks=1)`: one STEP write per tick (DBG_CTRL [7:4]). The SM must be halted (`ChipError`
   otherwise). One STEP is one tick, not one instruction.
-- `step_instruction(sm, max_ticks=10000) -> int`: steps one whole instruction and returns its tick count
-  (1 + delay). It finishes a delay left over from the previous instruction first, and keeps stepping a stalled
-  attempt. It reads DBG_CNT (delay in [20:16], stall reason in [27:24]) after each tick. `ChipError` after
-  `max_ticks`.
+- `step_instruction(sm, max_ticks=10000) -> int`: steps one whole instruction and returns the number of ticks
+  it used. Those ticks include any delay left over from the previous instruction, which is run out first, so
+  the count is 1 + delay only when no delay is pending. A stalled attempt keeps stepping until it succeeds. It
+  reads DBG_CNT (delay in [20:16], stall reason in [27:24]) after each tick. `ChipError` if the SM is not halted
+  or not enabled (no ticks would happen), and after `max_ticks`.
 - `set_pad_inv(out_mask, oe_mask=0)`: PAD_INV (chip.md 8.1, 9.2): `out_mask` bits 14:0 (OUT_INV), `oe_mask`
   bits 7:0 (OE_INV on uio). Version 2 only.
 - `gpio_set_outover(pin, invert)`, `gpio_set_oeover(pin, invert)`: the pico-sdk calls, one PAD_INV bit each.

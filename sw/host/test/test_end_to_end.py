@@ -74,7 +74,7 @@ def test_hwcfg_of_the_64_word_chip(chip64):
     cfg = chip64.hwcfg()
     assert cfg["num_sms"] == 4
     assert cfg["imem_depth"] == 64
-    assert cfg["raw"] == 0x1040_0404
+    assert cfg["raw"] == 0x2040_0404  # version 2 (block 4 chip.md 8.1): the model reports it
 
 
 def test_status_after_reset(chip):

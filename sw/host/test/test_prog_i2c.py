@@ -201,8 +201,11 @@ def test_i2c_init_registers_are_the_c_config(chip_i2c):
     assert regs["clkdiv"] == 0x0012C000  # 60 MHz / (32 * 100 kHz) = 18 + 192/256
     assert regs["shiftctrl"] == 0x20830000  # left shifts, autopull 16, autopush 8
     assert (regs["execctrl"] >> 29) & 0x3 == 0x3  # side-set pindirs and side-set enable (optional side-set)
-    assert (regs["execctrl"] >> 12) & 0x1F == 17  # wrap top
-    assert (regs["execctrl"] >> 7) & 0x1F == 12  # wrap bottom (the entry point)
+    # The program sits at the highest free offset (pico-sdk find_offset_for_program), so the absolute
+    # wrap addresses are the program's relative ones plus that offset: wrap 17, wrap target 12 (the entry).
+    off = obj.prog.offset
+    assert (regs["execctrl"] >> 12) & 0x1F == off + 17  # wrap top
+    assert (regs["execctrl"] >> 7) & 0x1F == off + 12  # wrap bottom (the entry point)
     assert regs["pinctrl"] == 0x44100400  # side-set 2 (opt) at SCL, set 1 and out 1 at SDA
 
 

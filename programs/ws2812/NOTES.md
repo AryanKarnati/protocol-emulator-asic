@@ -52,6 +52,10 @@ applies.
 **Depends on the model, not only the bit timing.** The first OUT depends on the divider phase and the
 autopull. The bit lengths do not.
 
+## Pin configuration difference (SET)
+
+The config's PINCTRL has SET_BASE 13 and SET_COUNT 1, so the trace's `set pindirs, 1` addresses pin 13 alone. `host.py` leaves SET at the default (base 0, count 0), as the C init does: the pin direction is set by `pio_sm_set_consecutive_pindirs`, which the library's `set_pindirs_with_mask` mirrors with a forced SET and a one-pin SET window, restored afterwards. The trace's init instruction stands for that forced SET. The config is not changed to match `host.py`, because that would change what the trace's `set pindirs` does.
+
 ## Host script (`host.py`)
 
 - **FIFO word.** A 24-bit pixel in bits 31:8: `pixel_grb << 8`, as `put_pixel` does. `urgb_u32(r, g, b)`

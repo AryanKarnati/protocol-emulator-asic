@@ -55,6 +55,10 @@ keeps low.
 
 **Changed in this block.** The earlier spi trace did not exist: block 4 adds the program.
 
+## Pin configuration difference (SET)
+
+The config's PINCTRL has SET_BASE 8 and SET_COUNT 2, so the trace's `set pindirs, 3` addresses SCK and MOSI. `host.py` leaves SET at the default (base 0, count 0), as the C init does: `pio_sm_set_pins_with_mask` and `pio_sm_set_pindirs_with_mask` set SCK and MOSI by forced SETs, each with a one-pin SET window that the library also uses and then restores. The trace's init instruction stands for those forced SETs. The config is not changed to match `host.py`, because that would change what the trace's `set pindirs` does.
+
 ## Host script (`host.py`)
 
 - **FIFO word, TX.** The C code's 8-bit store is replicated into all four byte lanes by the bus. The host
