@@ -31,13 +31,18 @@ def chip_v2():
 
 
 def halted_sm(chip):
-    """The SM with the pin program, halted, then enabled: it takes no ticks until it is stepped."""
+    """The SM with the pin program, halted, then enabled: it takes no ticks until it is stepped.
+
+    Returns (sm, offset). The program goes at the highest free offset (pico-sdk find_offset_for_program),
+    so the SM's PC is the program's relative PC plus that offset.
+    """
     prog = pg.Program([SET_PIN_HIGH_DELAY2, SET_PIN_LOW], name="pin_toggle", wrap=1, wrap_target=0)
+    loaded = chip.load(prog)
     sm = chip.sm(0)
-    sm.init(prog, freq=60000000, set_base=PIN, set_count=1)  # divider 1: one tick per sysclk
+    sm.init(loaded, freq=60000000, set_base=PIN, set_count=1)  # divider 1: one tick per sysclk
     sm.halt()
     sm.active(1)
-    return sm
+    return sm, loaded.offset
 
 
 def pad8(t):
@@ -45,47 +50,48 @@ def pad8(t):
     return uo & 1
 
 
-def pc(sm):
-    return sm.regs()["addr"] & 0x1F
+def pc(sm, off):
+    """The PC relative to the program's first instruction."""
+    return (sm.regs()["addr"] - off) & 0x1F
 
 
 def test_halt_freezes_the_sm(chip_v2):
     t, chip = chip_v2
-    sm = halted_sm(chip)
+    sm, off = halted_sm(chip)
     t.run(50)
-    assert pc(sm) == 0 and pad8(t) == 0  # no tick has happened
+    assert pc(sm, off) == 0 and pad8(t) == 0  # no tick has happened
     t.run(500)
-    assert pc(sm) == 0 and pad8(t) == 0  # the divider runs on, but a halted SM takes no ticks
+    assert pc(sm, off) == 0 and pad8(t) == 0  # the divider runs on, but a halted SM takes no ticks
 
 
 def test_step_is_one_tick(chip_v2):
     t, chip = chip_v2
-    sm = halted_sm(chip)
+    sm, off = halted_sm(chip)
     t.run(3)
     sm.step(1)  # tick 1: the attempt at set pins, 1 [2] executes; the delay of 2 starts
-    assert pad8(t) == 1 and pc(sm) == 1
+    assert pad8(t) == 1 and pc(sm, off) == 1
     sm.step(1)  # delay tick 1 of 2: nothing executes
-    assert pc(sm) == 1
+    assert pc(sm, off) == 1
     sm.step(1)  # delay tick 2 of 2
-    assert pc(sm) == 1 and pad8(t) == 1
+    assert pc(sm, off) == 1 and pad8(t) == 1
     sm.step(1)  # tick 4: set pins, 0 executes, and the program wraps to 0
-    assert pc(sm) == 0 and pad8(t) == 0
+    assert pc(sm, off) == 0 and pad8(t) == 0
 
 
 def test_step_instruction_takes_one_plus_delay_ticks(chip_v2):
     t, chip = chip_v2
-    sm = halted_sm(chip)
+    sm, off = halted_sm(chip)
     t.run(3)
     assert sm.step_instruction() == 3  # set pins, 1 [2]: one attempt and two delay ticks
     assert pad8(t) == 1
-    assert pc(sm) == 1
+    assert pc(sm, off) == 1
     assert sm.step_instruction() == 1  # set pins, 0 has no delay
     assert pad8(t) == 0
 
 
 def test_resume_lets_the_sm_run_again(chip_v2):
     t, chip = chip_v2
-    sm = halted_sm(chip)
+    sm, off = halted_sm(chip)
     t.run(20)
     sm.resume()
     seen = set()
@@ -97,7 +103,7 @@ def test_resume_lets_the_sm_run_again(chip_v2):
 
 def test_pad_inv_inverts_the_output_of_a_pad(chip_v2):
     t, chip = chip_v2
-    sm = halted_sm(chip)
+    sm, off = halted_sm(chip)
     sm.step_instruction()  # set pins, 1: the pad is 1
     assert pad8(t) == 1
     chip.set_pad_inv(1 << PIN)  # OUT_INV on pin 8 (uo_out[0])
