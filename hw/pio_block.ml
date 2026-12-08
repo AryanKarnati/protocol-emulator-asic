@@ -335,22 +335,21 @@ let create ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
   let absent_zero w = (uresize absent_sink w ^: uresize absent_sink w) in
   let pick k w f = if k < n then f (eng k).sm else absent_zero w in
   let pick_instr k = if k < n then fetch_words.(k) else absent_zero 16 in
-  (* The readback word of engine k for the bus address bits [5:2] (chip.md 8.3). It holds
-     the engine's own registers (config, ADDR, INSTR, DBG_ registers), so only one 32-bit word per
-     engine leaves this block. The central read multiplexer in regs.ml picks among them. *)
+  (* The debug part of the readback word of engine k for the bus address bits [5:2]
+     (chip.md 8.3, engine.md section 3). ADDR, INSTR and DBG_* come from this block, so only
+     one 32-bit word per engine leaves it. The register block ORs in the configuration. *)
   let sm_word k =
     if k >= n
     then zero 32
     else (
+      (* The configuration offsets (CLKDIV, EXECCTRL below bit 31, SHIFTCTRL, PINCTRL,
+         EXT) are 0 here: the register block supplies them from its own registers. Only
+         EXEC_STALLED (bit 31 at offset 1) comes from this block. *)
       let s = (eng k).sm in
       let e = Array.make 16 (zero 32) in
-      e.(0) <- uresize clkdivs.(k) 32;
-      e.(1) <- concat_msb [ s.Sm.O.exec_stalled; select execctrls.(k) 30 0 ];
-      e.(2) <- uresize shiftctrls.(k) 32;
+      e.(1) <- concat_msb [ s.Sm.O.exec_stalled; zero 31 ];
       e.(3) <- uresize s.pc 32;
       e.(4) <- uresize fetch_words.(k) 32;
-      e.(5) <- uresize pinctrls.(k) 32;
-      e.(6) <- uresize (bitof exts.(k) 0) 32;
       e.(11) <- s.x;
       e.(12) <- s.y;
       e.(13) <- s.isr;
