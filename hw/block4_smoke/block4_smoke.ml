@@ -587,33 +587,36 @@ let chip_write ?(f = 0) h ~addr words =
   ignore (spi h (gap 3 @ pins @ gap 4))
 ;;
 
-(* The flattened top (chip.md section 10): the Tiny Tapeout ports, with 3 SMs and 32
-   words. It is flattened so that Cyclesim can simulate it as one circuit. *)
+(* The flattened top (chip.md section 10): the Tiny Tapeout ports, with the shipped 3 SMs and
+   64 words. It is flattened so that Cyclesim can simulate it as one circuit. *)
 module Top_circuit = Circuit.With_interface (Polyglot_hw.Top.I) (Polyglot_hw.Top.O)
 
 let top_circuit () =
   let scope = Scope.create ~flatten_design:true () in
   Top_circuit.create_exn
     ~name:"polyglot"
-    (Polyglot_hw.Top.create ~num_sms:3 ~imem_depth:32 ~sram:false scope)
+    (Polyglot_hw.Top.create ~num_sms:3 ~imem_depth:64 ~sram:false scope)
 ;;
 
 let test_chip () =
   Printf.printf "chip and top: HWCFG, DBG_CTRL, PAD_IN\n%!";
+  (* The 3/32 chip used by the checks below. The shipped chip is 3/64 (see C1). *)
   let chip () =
     host_make (Polyglot_hw.Chip.circuit ~num_sms:3 ~imem_depth:32 ~sram:false)
   in
-  (* C1. HWCFG on the shipped top and on the chip under it. *)
+  (* C1. HWCFG on the shipped top and on the shipped chip under it (3 SMs, 64 words). *)
   let top = host_make (top_circuit ()) in
   expect_int
-    "C1 HWCFG reads 0x20200304 on the shipped top"
+    "C1 HWCFG reads 0x20400304 on the shipped top"
     (List.hd (chip_read top ~addr:0x004 1))
-    0x20200304;
-  let h = chip () in
+    0x20400304;
+  let h =
+    host_make (Polyglot_hw.Chip.circuit ~num_sms:3 ~imem_depth:64 ~sram:false)
+  in
   expect_int
-    "C1 HWCFG reads 0x20200304 on the chip"
+    "C1 HWCFG reads 0x20400304 on the chip"
     (List.hd (chip_read h ~addr:0x004 1))
-    0x20200304;
+    0x20400304;
   (* C2. One write of HALT = 1 and STEP = 1 (0x11) to a running SM. The program is set
      pins 1; set pins 0; jmp 0, and the SM ticks every cycle. The write is seen in cycle t
      (dbg_bus_write), so the SM ticks once more in t+1, and then stops. *)

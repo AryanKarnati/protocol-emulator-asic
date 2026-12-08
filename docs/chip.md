@@ -1,6 +1,6 @@
 # Block 3 contract: the whole chip
 
-This contract fixes what block 3 builds: the host link, the register block, the instruction memory (64 words, or 32 in the shipped chip), the pin block and the top (up to four engines; the shipped chip has 3 SMs and 32 words, DESIGN §15). It also fixes what the top-level lockstep compares. It plays the same role for block 3 that [engine.md](engine.md) played for block 2.
+This contract fixes what block 3 builds: the host link, the register block, the instruction memory (64 words, in the shipped chip too), the pin block and the top (up to four engines; the shipped chip has 3 SMs and 64 words, DESIGN §15). It also fixes what the top-level lockstep compares. It plays the same role for block 3 that [engine.md](engine.md) played for block 2.
 
 - The **RTL lane** builds `hw/hostlink.ml`, `hw/regs.ml`, `hw/pins.ml`, `hw/chip.ml` and the new `hw/top.ml` from it, and changes `hw/pio_block.ml` as [engine.md §3](engine.md#3-pio_block-ports) now says.
 - The **Model & tests lane** builds the whole-chip `pgsim`, the top-level lockstep and the cocotb tests of the top from it.
@@ -47,7 +47,7 @@ The circuits take the four parameters of DESIGN §18: number of SMs (1 to 4), IM
 | `hw/pins.ml` | `pins` | Pad mapping (§9) |
 | `hw/pio_block.ml` | `pio_block` | Engines, IMEM, FIFOs, IRQs, pin registers (engine.md) |
 | `hw/chip.ml` | `chip` | All of the above. The circuit the top-level lockstep simulates. |
-| `hw/top.ml` | `polyglot` | Reset synchroniser and `chip` with 3 SMs and 32 words, the shipped configuration (DESIGN §15 gate, 2026-12-01). It has the Tiny Tapeout ports only. |
+| `hw/top.ml` | `polyglot` | Reset synchroniser and `chip` with 3 SMs and 64 words, the shipped configuration (DESIGN §15). It has the Tiny Tapeout ports only. |
 
 `src/project.v` does not change. It still maps the pads to module `polyglot`.
 
@@ -64,7 +64,7 @@ This is the circuit with LCU and SRAM absent. It must behave exactly like the Ve
 - `chip`: `chip` with 4 SMs, 64 words and the debug ports;
 - `hostlink`: `hostlink` alone, for the proofs.
 
-With no argument it prints the Tiny Tapeout top with 3 SMs and 32 words (`top --num-sms N --imem-depth D` prints other sizes). That output is the committed `src/polyglot.v`, and it replaces the block 1 gate design.
+With no argument it prints the Tiny Tapeout top with 3 SMs and 64 words (`top --num-sms N --imem-depth D` prints other sizes). That output is the committed `src/polyglot.v`, and it replaces the block 1 gate design.
 
 ## 4. `chip` ports
 
@@ -242,7 +242,7 @@ Per-SM block, offsets from 0x200 + 0x40n:
 | +0x0C | `ADDR` | R | | [4:0] `dbg_pc`n |
 | +0x10 | `INSTR` | RW | | Write: [15:0] is a forced instruction. Read: [15:0] `dbg_instr`n, the word at the PC (RP2040 `SMx_INSTR`). |
 | +0x14 | `PINCTRL` | RW | `0x14000000` | `0xFFFFFFFF` (RP2040 layout) |
-| +0x18 | `EXT` | RW | 0 | [0] PAGE. With IMEM depth 32 the mask is 0. |
+| +0x18 | `EXT` | RW | 0 | [0] PAGE. Live in the shipped chip (64 words). With IMEM depth 32 the mask is 0. |
 | +0x1C to +0x28 | `LCU_*` | | | Block 5. Read 0, ignore writes. |
 | +0x2C | `DBG_X` | R | | `dbg_x`n |
 | +0x30 | `DBG_Y` | R | | `dbg_y`n |
@@ -377,7 +377,7 @@ Options: `--num-sms N` (default 3), `--imem-depth D` (32 or 64, default 32; at 3
 
 ## 13. Exit checks for block 3
 
-1. **Top-level lockstep:** `chip` with 4 SMs and 64 words, and with the shipped 3 SMs and 32 words, matches the whole-chip `pgsim` on the corpus and on at least 2,000 random host-link cases, with 0 mismatches. The block 2 `pio_block` lockstep still passes with the new ports.
+1. **Top-level lockstep:** `chip` with 4 SMs and 64 words, and with the shipped 3 SMs and 64 words, matches the whole-chip `pgsim` on the corpus and on at least 2,000 random host-link cases, with 0 mismatches. The block 2 `pio_block` lockstep still passes with the new ports.
 2. **Independent SPI check:** a cocotb test drives the Verilog top through a `cocotbext-spi` master, which no AI wrote. It reads `ID`, writes and reads back `SCRATCH`, loads and runs a program, and moves FIFO data. The same test runs at gate level in CI.
 3. **Host-link proofs:** the §6 properties are proven on `gen_verilog hostlink`.
 4. **Hardening:** the top passes GDS, precheck and gate-level simulation in CI. The report gives utilisation and slow-corner slack at 16.67 ns for the gate.
