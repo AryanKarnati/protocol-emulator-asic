@@ -193,6 +193,28 @@ let cmd_mutants args =
   if !missed = 0 then 0 else 1
 ;;
 
+(* rxstats --count N --seed S --sms K --imem-depth D [--cycles C]: RX reads that find a word. *)
+let cmd_rxstats args =
+  let count = int_flag args "--count" 200 in
+  let seed = int_flag args "--seed" 1 in
+  let sms = int_flag args "--sms" 4 in
+  let imem_depth = int_flag args "--imem-depth" 64 in
+  let cycles = int_flag args "--cycles" 3000 in
+  let reads = ref 0 and found = ref 0 and cases_with = ref 0 in
+  for i = 0 to count - 1 do
+    let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + i) ~imem_depth ~num_sms:sms () in
+    let r, f = Chip_gen.rx_read_stats c in
+    reads := !reads + r;
+    found := !found + f;
+    if f > 0 then incr cases_with
+  done;
+  Printf.printf "rx reads at %d SMs, IMEM %d (seed %d, %d cases): %d RXF reads, %d found a word (%.1f%%), %d cases with one\n"
+    sms imem_depth seed count !reads !found
+    (if !reads = 0 then 0. else 100. *. float_of_int !found /. float_of_int !reads)
+    !cases_with;
+  0
+;;
+
 let cmd_gen args =
   let seed = int_flag args "--seed" 1 in
   let sms = int_flag args "--sms" 4 in
@@ -214,6 +236,7 @@ let () =
     | _ :: "gen" :: args -> cmd_gen args
     | _ :: "mutants" :: args -> cmd_mutants args
     | _ :: "coverage" :: args -> cmd_coverage args
+    | _ :: "rxstats" :: args -> cmd_rxstats args
     | _ :: "trace" :: file :: args -> cmd_trace args file
     | _ ->
       prerr_endline "usage: chip_cli (triage|replay FILE|shrink FILE|corpus|gen) [options]";

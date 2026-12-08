@@ -77,5 +77,6 @@ let () =
       done;
       if not !caught then failwith ("mutant not caught: " ^ name))
     (List.filter (fun n -> n <> "x_restart_keeps_latch_irq") Polyglot_mutant_duts.Mutant_duts.names);
+  List.iter (fun (name, mk) -> check ("block 4 directed " ^ name) (run ~dut_of:pgsim_dut (mk ()))) Directed.halt_all;
   print_endline "lockstep: pgsim passes, all mutants caught"
 ;;

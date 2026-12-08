@@ -4,9 +4,10 @@
 
 open Polyglot_chiplock
 
-(* The configurations the CI run covers: the shipped chip (3 SMs, 32 words) and the 4-SM,
-   64-word chip of the block 3 exit checks. *)
-let configs = [ 3, 32; 4, 64 ]
+(* The configurations the CI run covers: the shipped chip (3 SMs, 32 words), the 4-SM, 64-word chip
+   of the block 3 exit checks, and 3 SMs with 64 words (block 4, wire reductions: docs/protocols.md
+   2.4, the check that the restructured RTL is unchanged). *)
+let configs = [ 3, 32; 4, 64; 3, 64 ]
 let clean_cases = 4
 let cycles = 3000
 (* A mutant is caught by any of [cases_per_mutant] cases, each run at both configurations. *)

@@ -25,6 +25,8 @@ type inputs =
   ; sm_ext : int array (** 4 x 32, level: SMn_EXT, bit 0 is PAGE (engine.md 9) *)
   ; rxf_sm : int (** 2 bits, level, every cycle: the RX FIFO whose head rxf_data shows *)
   ; fdebug_set : int (** 32 bits, pulse, RP2040 FDEBUG layout (engine.md H8) *)
+  ; halt : int (** 4 bits, level: DBG_CTRL.HALT (engine.md 10) *)
+  ; step : int (** 4 bits, pulse: DBG_CTRL.STEP (engine.md 10) *)
   }
 
 type outputs =
@@ -69,6 +71,8 @@ let idle ~rst_n =
   ; sm_ext = Array.make 4 0
   ; rxf_sm = 0
   ; fdebug_set = 0
+  ; halt = 0
+  ; step = 0
   }
 ;;
 

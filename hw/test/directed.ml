@@ -34,3 +34,45 @@ let restart_clears_latch_irq () : Case.t =
 ;;
 
 let all = [ "restart_clears_latch_irq", restart_clears_latch_irq ]
+
+(* Block 4 directed cases (engine.md 10, R16). They are not in [all]: that list is for the
+   restart mutant, and these check HALT and STEP, which the reference must pass as well. *)
+
+(* HALT on a running program, then STEPs with gaps: each STEP is one tick, the delayed instruction
+   takes 1 + d steps, a forced instruction runs while halted and uses up the step tick in its cycle,
+   and a release lets the program run on its own. *)
+let halt_steps () : Case.t =
+  let set_pins ?(ds = 0) d = enc (Isa.Set { delay_side = ds; dest = Set_pins; data = d }) in
+  let imem = Array.make 32 0 in
+  imem.(0) <- set_pins ~ds:2 1;
+  imem.(1) <- set_pins 0;
+  imem.(2) <- set_pins ~ds:1 1;
+  imem.(3) <- Isa.encode (Isa.Jmp { delay_side = 0; cond = Isa.Always; addr = 0 });
+  Case.normalise
+    { Case.num_sms = 2
+    ; imem
+    ; initial = Array.make 4 Case.default_cfg
+    ; initial_sync = 0
+    ; cycles = 60
+    ; events =
+        [ 0, Case.Sm_enable 3
+        ; 0, Case.Halt 1
+        ; 3, Case.Step 1
+        ; 4, Case.Step 1
+        ; 5, Case.Step 1
+        ; 6, Case.Step 1
+        ; 7, Case.Step 2 (* SM1 is not halted: ignored *)
+        ; 9, Case.Step 1
+        ; 10, Case.Instr_write (0, set_pins 0)
+        ; 11, Case.Step 1
+        ; 13, Case.Halt 3
+        ; 15, Case.Step 2
+        ; 16, Case.Step 3
+        ; 20, Case.Halt 0
+        ; 25, Case.Step 1
+        ; 30, Case.Halt 0
+        ]
+    }
+;;
+
+let halt_all = [ "halt_steps", halt_steps ]

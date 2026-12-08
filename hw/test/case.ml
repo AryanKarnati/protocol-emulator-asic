@@ -40,6 +40,8 @@ type event =
   | Rxf_sel of int (** the RX FIFO whose head rxf_data shows, from this cycle on *)
   | Fdebug_set of int (** FDEBUG flags to set, layout as [Fdebug_clear] *)
   | Reset_low (** rst_n low for this cycle and the next (engine.md 5: at least 2 cycles) *)
+  | Halt of int (** HALT level of each SM in the mask, from this cycle on (engine.md 10) *)
+  | Step of int (** STEP pulse for the SMs in the mask, this cycle only (engine.md 10) *)
 
 type t =
   { num_sms : int
@@ -145,7 +147,9 @@ let normalise (c : t) : t =
         | Sm_ext (sm, v) -> Some (cy, Sm_ext (sm land 3, v land 1))
         | Rxf_sel sm -> Some (cy, Rxf_sel (sm land 3))
         | Fdebug_set m -> Some (cy, Fdebug_set (m land m32))
-        | Reset_low -> Some (cy, Reset_low))
+        | Reset_low -> Some (cy, Reset_low)
+        | Halt m -> Some (cy, Halt (m land 0xF))
+        | Step m -> Some (cy, Step (m land 0xF)))
       events
   in
   ignore cur_cfg;
@@ -184,6 +188,7 @@ let dense (c : t) : Ports.inputs array =
   let ext = ref 0 in
   let sm_ext = Array.make 4 0 in
   let rxf_sel = ref 0 in
+  let halt = ref 0 in
   Array.init n_total (fun n ->
     let idle = Ports.idle ~rst_n:true in
     let idle = if n >= load_cycles && rst.(n - load_cycles) then { idle with Ports.rst_n = false } else idle in
@@ -199,6 +204,7 @@ let dense (c : t) : Ports.inputs array =
       ; imem_write = Some (n, c.imem.(n))
       ; sm_ext = Array.copy sm_ext
       ; rxf_sm = !rxf_sel
+      ; halt = !halt
       }
     else (
       let cy = n - load_cycles in
@@ -230,10 +236,13 @@ let dense (c : t) : Ports.inputs array =
           | Irq_force m -> pulses := { !pulses with Ports.irq_force = m }
           | Fdebug_clear m -> pulses := { !pulses with Ports.fdebug_clear = m }
           | Imem_write (a, d) -> pulses := { !pulses with Ports.imem_write = Some (a, d) }
-          | Reset_low -> ())
+          | Reset_low -> ()
+          | Halt m -> halt := m
+          | Step m -> pulses := { !pulses with Ports.step = !pulses.Ports.step lor m })
         by_cycle.(cy);
       { !pulses with
         Ports.sm_enable = !sm_enable
+      ; halt = !halt
       ; clkdiv = Array.copy clkdiv
       ; execctrl = Array.copy execctrl
       ; shiftctrl = Array.copy shiftctrl
@@ -281,6 +290,8 @@ let event_to_json cy ev : Yojson.Safe.t =
   | Rxf_sel sm -> base "rxf_sel" [ i "sm" sm ]
   | Fdebug_set m -> base "fdebug_set" [ i "mask" m ]
   | Reset_low -> base "reset_low" []
+  | Halt m -> base "halt" [ i "mask" m ]
+  | Step m -> base "step" [ i "mask" m ]
 ;;
 
 let cfg_to_json c : Yojson.Safe.t =
@@ -338,6 +349,8 @@ let of_json (j : Yojson.Safe.t) : t =
       | "rxf_sel" -> Rxf_sel (int "sm" o)
       | "fdebug_set" -> Fdebug_set (int "mask" o)
       | "reset_low" -> Reset_low
+      | "halt" -> Halt (int "mask" o)
+      | "step" -> Step (int "mask" o)
       | op -> failwith ("unknown event op " ^ op)
     in
     cy, ev
@@ -388,4 +401,6 @@ let kind_name = function
   | Rxf_sel _ -> "rxf_sel"
   | Fdebug_set _ -> "fdebug_set"
   | Reset_low -> "reset_low"
+  | Halt _ -> "halt"
+  | Step _ -> "step"
 ;;
