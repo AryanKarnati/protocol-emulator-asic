@@ -55,6 +55,17 @@ let () =
   List.iter
     (fun (name, model) ->
       let caught = ref false in
+      (* The directed cases first: they target the slow mutants (bus wrap, HOSTIRQ_EN bits). *)
+      List.iter
+        (fun (num_sms, imem_depth) ->
+          List.iter
+            (fun (_, mk) ->
+              if not !caught then (
+                match Chip_lockstep.run ~model (mk ~num_sms ~imem_depth) with
+                | Chip_lockstep.Fail _ -> caught := true
+                | Chip_lockstep.Pass _ -> ()))
+            Chip_gen.Directed.all)
+        configs;
       let i = ref 0 in
       while (not !caught) && !i < cases_per_mutant do
         List.iter

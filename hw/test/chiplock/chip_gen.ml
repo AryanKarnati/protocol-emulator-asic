@@ -780,9 +780,34 @@ module Directed = struct
     finish b ~num_sms ~imem_depth
   ;;
 
+  (* A read burst of 6 words from 0xFFF0 with auto-increment: the address runs past 0xFFFC, so the
+     bus wraps (chip.md 6.4) and the last words come from the bottom of the map. *)
+  let bus_wrap_burst ~num_sms ~imem_depth : Chip_case.t =
+    let b = start () in
+    write b 0x008 1;
+    let n = 6 in
+    frame b (Array.concat [ [| 1; 0; 0; 0; 0; 0; 0; 0 |]; addr_bits 0xFFF0; Array.make 8 0; Array.make (32 * n) 0 ]);
+    idle b 4;
+    read b 0x020;
+    finish b ~num_sms ~imem_depth
+  ;;
+
+  (* HOSTIRQ_EN bit 11 (chip.md 9.2 mask 0x0FFF) written and read back, with the other low bits. *)
+  let hostirq_en_bits ~num_sms ~imem_depth : Chip_case.t =
+    let b = start () in
+    List.iter
+      (fun v ->
+        write b 0x020 v;
+        read b 0x020)
+      [ 0x0800; 0x0FFF; 0x0000; 0x0800 lor 0x0001; 0x0FFF lxor 0x0800 ];
+    finish b ~num_sms ~imem_depth
+  ;;
+
   let all =
     [ "pad_inv_all_bits", pad_inv_all_bits
     ; "halt_with_forced_wait", halt_with_forced_wait
+    ; "bus_wrap_burst", bus_wrap_burst
+    ; "hostirq_en_bits", hostirq_en_bits
     ]
   ;;
 end
