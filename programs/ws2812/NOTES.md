@@ -8,55 +8,72 @@
   programs. This directory tests `ws2812`, the first one.
 - `ws2812.pioasm.json`: official pioasm 2.3.1 output for the whole file (both programs).
 - `ws2812.json`: pgasm output for the whole file. Must equal `ws2812.pioasm.json`.
+- `host.py`: the host side (block 4), mirrors `ws2812_program_init` and `put_pixel` from
+  `pio/ws2812/ws2812.c`. See "Host script" below.
+
+## Pin and rate (protocols.md 3)
+
+DATA is program pin 13 (`uo_out[5]`). The rate is 800 kHz, 24-bit GRB. The divider is
+60 MHz / (800 kHz × 10) = 7.5, since the program takes 10 ticks per bit (T1 + T2 + T3 = 3 + 3 + 4).
 
 ## Fixed configuration (`ws2812.config.json`)
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| Clock divider | 2.0 (`clkdiv` 0x00020000) | One bit is 10 ticks = 20 sysclk cycles |
-| PINCTRL | 0x24000000 | SIDESET_COUNT 1 (not optional), SET_COUNT 1 (for `set pindirs`), OUT_COUNT 0 (the program uses OUT X, not pins), bases 0 |
-| SHIFTCTRL | 0x70060000 | FJOIN_TX (C SDK `PIO_FIFO_JOIN_TX`), autopull on, pull threshold 24, OUT shifts left (MSB first), IN right. From `sm_config_set_out_shift(&c, false, true, 24)` and `sm_config_set_fifo_join` |
+| Clock divider | 7.5 (`clkdiv` 0x00078000) | One bit is 10 ticks of 7.5 cycles = 75 cycles |
+| PINCTRL | 0x240035A0 | SIDESET_COUNT 1 (not optional), SET_COUNT 1 and SET_BASE 13 (for `set pindirs`), OUT_COUNT 0 (the program uses `out x`), SIDESET_BASE 13 |
+| SHIFTCTRL | 0x70060000 | FJOIN_TX, autopull on, pull threshold 24, OUT shifts left (MSB first). From `sm_config_set_out_shift(&c, false, true, 24)` and the FIFO join |
 | EXECCTRL | from the JSON | Wrap and wrap target, SIDE_EN 0 (not optional) |
-| Side-set pin | GPIO 0 | `sm_config_set_sideset_pins` |
 
 Stimulus, as passed to `pgsim_cli`:
 
-- `--init-instr e081` (`set pindirs, 1`): pin 0 is an output, as `pio_sm_set_consecutive_pindirs` does.
-- `--tx 0xa55a0f00 --tx 0x00008100`: two pixels, each shifted into the top 24 bits of a word (the C SDK
-  does `pixel << 8`). Pixel 1 is GRB 0xA55A0F. Pixel 2 is GRB 0x000081. The low 8 bits are discarded.
-- `--cycles 1000`, `--trace`: one line per sysclk cycle.
+- `--init-instr e081` (`set pindirs, 1`): pin 13 is an output, as `pio_sm_set_consecutive_pindirs` does.
+- `--tx 0xa55a0f00 --tx 0x00008100`: two pixels, each in bits 31:8 (the C `put_pixel` shifts the 24-bit
+  GRB value left by 8). Pixel 1 is GRB 0xA55A0F. Pixel 2 is GRB 0x000081.
+- `--cycles 4000 --trace`: one line per sysclk cycle, `cycle pad` and a summary.
 
-## What the trace should show
+## What the trace shows
 
-Each bit is 10 PIO ticks (`out` 4 ticks, then `jmp` plus delay, 3 ticks, and so on) = 20 cycles.
+Each bit is 75 cycles. A `1` is high for 6 ticks (45 cycles), and a `0` is high for 3 ticks (22.5, so
+22 or 23 cycles). The first bit starts at cycle 45. The trace was decoded with an independent pulse
+decoder (not committed): the 48 high pulses read back as
 
-- A `1` bit: high for 6 ticks (12 cycles), then low for 4 ticks (8 cycles).
-- A `0` bit: high for 3 ticks (6 cycles), then low for 7 ticks (14 cycles).
+- pixel 1: `1010 0101 0101 1010 0000 1111`, which is 0xA5 0x5A 0x0F (GRB 0xA55A0F);
+- pixel 2: `0000 0000 0000 0000 1000 0001`, which is 0x00 0x00 0x81 (GRB 0x000081).
 
-Bit k of the 48 bits starts at cycle 4 + 20k, and its rising edge is at 12 + 20k. The bit values are
-MSB first from each word, bits 31..8, so the 48 bits are the 24 bits of pixel 1 then the 24 bits of pixel 2.
+The pixel order and the bit order (MSB first, G then R then B) are as WS2812B requires. The timing is
+within the WS2812B datasheet tolerances: a `1` high 45 cycles is 0.75 µs (0.8 µs ± 0.15 µs), and a `0`
+high 22.5 cycles is 0.375 µs (0.4 µs ± 0.15 µs). The period is 1.25 µs.
 
-Checked by hand against `ws2812.trace`:
+**Changed in this block.** The block 2 trace used pin 0 and the divider 2.0 (20 cycles per bit). The
+pin and divider are now the §3 settings, so the trace was regenerated and the block 2 bit table no longer
+applies.
 
-- Bits 0-7 of pixel 1 (1,0,1,0,0,1,0,1): rising edges at 12, 32, 52, 72, 92, 112, 132, 152 (the
-  high length of 12 is a `1`, 6 is a `0`). Bits 8-15 (0,1,0,1,1,0,1,0) follow at 172 through 312.
-  Bits 16-23 (0,0,0,0,1,1,1,1) are 0x0F, the low byte of pixel 1 in GRB.
-- The 24-bit boundary (k = 24, pixel 2 bit 31) is 20 cycles after k = 23, with no gap. The autopull
-  refill does not stretch the bit in the model.
-- Pixel 2 is 0x000081, so its 24 bits are sixteen 0s then 1000 0001. Bits k = 24 to 39 are short
-  pulses (6 cycles high, rising edges at 492, 512, ..., 792). Bit k = 40 (rising edge at 812) is long,
-  bit k = 47 (rising edge at 952) is long, and the pin is low again at 964. Nothing follows.
-- After bit 47 the autopull stalls (TX empty) with the pin low. The final stall reason in the trace
-  summary is `autopull`.
+**Depends on the model, not only the bit timing.** The first OUT depends on the divider phase and the
+autopull. The bit lengths do not.
 
-Read back the pixel bits from the trace with an independent check (not committed): sampling each bit
-at its start gives 1010 0101 0101 1010 0000 1111 0000 0000 0000 0000 1000 0001, the same as the words.
+## Host script (`host.py`)
 
-**Depends on the model, not only the bit timing.** The first OUT is at cycle 4, which depends on the
-divider phase (the first tick) and on whether the first OUT stalls for autopull (V1 items c and g).
-The bit lengths (12 and 6 high cycles, 20 per bit) do not depend on that.
+- **FIFO word.** A 24-bit pixel in bits 31:8: `pixel_grb << 8`, as `put_pixel` does. `urgb_u32(r, g, b)`
+  builds the pixel as in `ws2812.c` (`r << 8 | g << 16 | b`), so the wire order is G, R, B.
+- **Pin.** `pio_sm_set_consecutive_pindirs(pin, 1, true)` is the library's `set_pindirs_with_mask`.
+  `pio_gpio_init` is a no-op. The data line is push-pull.
+- **Divider.** `freq = 800 kHz × 10`, so the SM tick rate is 8 MHz, and the divider is 7.5 at 60 MHz.
+- **FIFO join.** TX (8 deep), as the C code sets.
+- **Deviations.** As in `uart_tx`: the `sm_config` object is replaced by `init` arguments, and the pin
+  setup comes after init (the SM is disabled for both). The RGBW form (`pull_thresh` 32) is available as
+  `rgbw=True`. Only the RGB form is tested.
 
-## Host script
+Tests: `sw/host/test/test_prog_ws2812_la.py`. Against `pgsim chip-serve`: two pixels are sent, the pad
+is sampled every 4 cycles, and each high pulse is classified (at least 32 cycles is a 1). The bytes must be
+`0x34 0x12 0x56` and `0xBC 0x9A 0xDE`, which are the GRB bytes of `urgb_u32(0x12, 0x34, 0x56)` and
+`urgb_u32(0x9A, 0xBC, 0xDE)`. A unit test checks the pixel word.
 
-TODO(block 3): a MicroPython host script that loads `ws2812` on a board and sends pixels waits for the
-block 3 host library (`sw/host/`). There is no script here yet.
+## Regenerate the trace
+
+```
+cd programs/ws2812
+pgsim --program ws2812.json --name ws2812 --config ws2812.config.json --init-instr e081 \
+      --tx 0xa55a0f00 --tx 0x00008100 --cycles 4000 --trace > ws2812.trace
+```
+(`pgsim` is `_build/default/sw/pgsim/cli/pgsim_cli.exe`.)

@@ -1,0 +1,86 @@
+; Checks for uart_rx (see NOTES.md in this directory). `dune test --root .` runs them.
+
+; 1. pgasm assembles uart_rx.pio to the committed uart_rx.json. The file has two programs
+;    (uart_rx_mini, uart_rx); pgasm writes both, and the test compares the whole file.
+(rule
+ (target uart_rx.actual.json)
+ (deps uart_rx.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} uart_rx.pio))))
+
+(rule
+ (alias runtest)
+ (deps uart_rx.json uart_rx.actual.json)
+ (action
+  (diff uart_rx.json uart_rx.actual.json)))
+
+; 2. The committed pgasm JSON equals the JSON the official pioasm 2.3.1 wrote.
+(rule
+ (alias runtest)
+ (deps uart_rx.json uart_rx.pioasm.json)
+ (action
+  (diff uart_rx.pioasm.json uart_rx.json)))
+
+; 3. pgsim, program uart_rx with the configuration in uart_rx.config.json and the pad stimulus in
+;    NOTES.md (idle high, two good frames and one framing error), gives the committed trace.
+(rule
+ (target uart_rx.actual.trace)
+ (deps uart_rx.json uart_rx.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{exe:../../sw/pgsim/cli/pgsim_cli.exe}
+    --program
+    uart_rx.json
+    --name
+    uart_rx
+    --config
+    uart_rx.config.json
+    --init-instr
+    e080
+    --pins
+    0:524288
+    --pins
+    120:0
+    --pins
+    180:524288
+    --pins
+    240:0
+    --pins
+    300:524288
+    --pins
+    360:0
+    --pins
+    480:524288
+    --pins
+    540:0
+    --pins
+    600:524288
+    --pins
+    840:0
+    --pins
+    1020:524288
+    --pins
+    1260:0
+    --pins
+    1440:524288
+    --pins
+    1560:0
+    --pins
+    1620:524288
+    --pins
+    1740:0
+    --pins
+    1980:524288
+    --cycles
+    2280
+    --trace))))
+
+(rule
+ (alias runtest)
+ (deps uart_rx.trace uart_rx.actual.trace)
+ (action
+  (diff uart_rx.trace uart_rx.actual.trace)))

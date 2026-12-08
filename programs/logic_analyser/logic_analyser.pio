@@ -1,0 +1,16 @@
+; logic_analyser: the one-instruction capture program for the Polyglot logic analyser.
+;
+; Own program. It is the program that pico-examples logic_analyser.c builds at run time with
+; pio_encode_in(pio_pins, pin_count) and pio_add_program: a single `in pins, n` with a wrap to
+; itself. Here n = 4 (capture pins 16 to 19). The host (host.py) arms the capture with a forced
+; `wait` on the trigger pin, as logic_analyser_arm does.
+;
+; Source of the idea: pico-examples pio/logic_analyser/logic_analyser.c, Copyright (c) 2020
+; Raspberry Pi (Trading) Ltd., SPDX-License-Identifier: BSD-3-Clause.
+; See NOTES.md in this directory.
+
+.pio_version 0 // only requires PIO version 0
+
+.program logic_analyser
+
+    in pins, 4          ; Sample pins 16 to 19 (IN base) every enabled tick, autopush at 32 bits

@@ -58,9 +58,9 @@ def test_id_and_hwcfg():
     assert cfg["fifo_depth"] == 4
     assert cfg["num_sms"] == 3
     assert cfg["imem_depth"] == 32
-    assert cfg["raw"] == 0x1020_0304
+    assert cfg["raw"] == 0x2020_0304  # the block 4 shipped chip: version 2 (chip.md 8.1)
     assert cfg["lcu"] == 0
-    assert cfg["version"] == 1
+    assert cfg["version"] == 2
 
 
 def test_load_writes_relocated_words_to_imem():
@@ -286,18 +286,6 @@ def test_sm_put_get_and_fifo_levels():
     assert fake.tx[-1] == (0, 0xAABBCCDD)
     fake.regs[0x050] = 0x12345678
     assert sm0.get() == 0x12345678
-
-
-def test_halt_and_step_are_not_implemented():
-    fake, chip = make()
-    with pytest.raises(NotImplementedError):
-        chip.halt()
-    with pytest.raises(NotImplementedError):
-        chip.step()
-    with pytest.raises(NotImplementedError):
-        chip.sm(0).halt()
-    with pytest.raises(NotImplementedError):
-        chip.sm(0).step()
 
 
 def test_check_reloads_after_deselection_and_passes_when_good():

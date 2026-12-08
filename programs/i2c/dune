@@ -1,0 +1,75 @@
+; Checks for i2c (see NOTES.md in this directory). `dune test --root .` runs them.
+; The file has two programs; i2c is the one of §3, set_scl_sda is the instruction table the host
+; sends through the FIFO (it is in the JSON only).
+
+; 1. pgasm assembles i2c.pio to the committed i2c.json (both programs).
+(rule
+ (target i2c.actual.json)
+ (deps i2c.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} i2c.pio))))
+
+(rule
+ (alias runtest)
+ (deps i2c.json i2c.actual.json)
+ (action
+  (diff i2c.json i2c.actual.json)))
+
+; 2. The committed pgasm JSON equals the JSON the official pioasm 2.3.1 wrote.
+(rule
+ (alias runtest)
+ (deps i2c.json i2c.pioasm.json)
+ (action
+  (diff i2c.pioasm.json i2c.json)))
+
+; 3. pgsim, program i2c with i2c.config.json, the SDA direction set as i2c_program_init does,
+;    pull-ups on pads 0 and 1, and the TX words of a write in NOTES.md, gives the committed trace.
+(rule
+ (target i2c.actual.trace)
+ (deps i2c.json i2c.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{exe:../../sw/pgsim/cli/pgsim_cli.exe}
+    --program
+    i2c.json
+    --name
+    i2c
+    --config
+    i2c.config.json
+    --init-instr
+    e081
+    --pins
+    0:3
+    --tx
+    0x08000800
+    --tx
+    0xFF80FF80
+    --tx
+    0xF780F780
+    --tx
+    0xA0C3A0C3
+    --at
+    400:tx:0:0x01110111
+    --at
+    400:tx:0:0x02B502B5
+    --at
+    400:tx:0:0x08000800
+    --at
+    400:tx:0:0xF780F780
+    --at
+    3000:tx:0:0xFF80FF80
+    --at
+    3000:tx:0:0xFF81FF81
+    --cycles
+    600
+    --trace))))
+
+(rule
+ (alias runtest)
+ (deps i2c.trace i2c.actual.trace)
+ (action
+  (diff i2c.trace i2c.actual.trace)))
