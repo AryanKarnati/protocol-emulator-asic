@@ -29,10 +29,10 @@ If this document seems to contradict the datasheet or DESIGN.md, stop and report
 
 - `DBG_CTRL` HALT and STEP. They are block 4 work. In block 3 `DBG_CTRL` reads 0 and ignores writes.
 - The LCU. Its registers read 0 and ignore writes, virtual pins 24 to 31 read 0, and its three instruction encodings stay reserved (engine.md R12).
-- The elastic FIFOs and `EFIFO_*` (Tier 1). Those addresses read 0 and ignore writes.
+- The elastic FIFOs and `EFIFO_*` (dropped at the block 3 gate, DESIGN §15). Those addresses read 0 and ignore writes.
 - `INLINE_OUT_EN` and `OUT_EN_SEL`. They are stored and read back, but have no effect (engine.md §2).
 
-**Trial only:** the SRAM window (§8.4). It is built behind the `sram` parameter for the block 3 SRAM gate. It is not in the lockstep.
+**Trial only, not shipped:** the SRAM window (§8.4). It is built behind the `sram` parameter for the block 3 SRAM gate, which dropped it (DESIGN §15). It is not in the lockstep.
 
 ## 3. Structure and parameters
 
@@ -287,7 +287,7 @@ A bus read in cycle t returns the value of the register in cycle t, before anyth
 
 An absent SM's `RXFn` reads 0 and sets nothing.
 
-### 8.4 SRAM window (trial, `sram` = true only)
+### 8.4 SRAM window (trial, `sram` = true only; not in the shipped chip)
 
 0x400 + 4j (j = 0 to 511) is word j of the IHP SRAM macro, whose Verilog module is `RM_IHPSG13_1P_512x32_c2_bm_bist` (see `flow/SRAM.md`). A write in cycle t is seen by reads from cycle t + 1. A word that was never written reads an unspecified value. There is no other use of the macro in block 3. This window is not in the lockstep. cocotb checks it against the macro's own Verilog model.
 
@@ -374,4 +374,4 @@ Options: `--num-sms N` (default 3), `--imem-depth D` (32 or 64, default 32; at 3
 2. **Independent SPI check:** a cocotb test drives the Verilog top through a `cocotbext-spi` master, which no AI wrote. It reads `ID`, writes and reads back `SCRATCH`, loads and runs a program, and moves FIFO data. The same test runs at gate level in CI.
 3. **Host-link proofs:** the §6 properties are proven on `gen_verilog hostlink`.
 4. **Hardening:** the top passes GDS, precheck and gate-level simulation in CI. The report gives utilisation and slow-corner slack at 16.67 ns for the gate.
-5. **SRAM trial:** the result of hardening with the macro (pass or fail, area, timing), for the SRAM call.
+5. **SRAM trial:** the result of hardening with the macro (pass or fail, area, timing), for the SRAM call. Result: dropped (DESIGN §15, `flow/SRAM.md` §0).

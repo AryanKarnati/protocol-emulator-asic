@@ -1,6 +1,44 @@
 # SRAM macro research: `RM_IHPSG13_1P_512x32`
 
-Research for the block 3 SRAM call (DESIGN §12, PLAN block 3, chip.md §8.4). No hardening was run.
+Research for the block 3 SRAM call (DESIGN §12, PLAN block 3, chip.md §8.4). Section 0 records the hardening trial and the call; sections 1 to 6 are the research that came before it.
+
+## 0. Trial result and call (2026-12-08): dropped
+
+The trial ran on branch `b3-trial-sram` (3 SMs, 32-word IMEM, `sram` = true, the block 3 timing config), through the stock `tt-gds-action@ttihp27a`. Each run stopped at a new step:
+
+| Run | Commit | Stopped at | Cause | Change for the next run |
+| --- | --- | --- | --- | --- |
+| 1 | 280a302 | `Verilator.Lint` | `MODMISSING`: the `MACROS` entry had no Verilog view, so the linter had no module | `src/sram_bb.v`, a port-only `(* blackbox *)` module, as the macro's `vh` |
+| 2 | e51502e | `OpenROAD.CheckMacroInstances` | "No macro instance i_sram found": flattening names it `u_polyglot.i_sram` (the `polyglot` instance in `project.v`) | That name in `MACROS.instances` and `PDN_MACRO_CONNECTIONS` |
+| 3 | 329a836 | `OpenROAD.GeneratePDN` | PDN-0008: the default 10 µm `PDN_HORIZONTAL_HALO` overlaps 114 rows; the limit is about 2.08 µm | `PDN_HORIZONTAL_HALO` 2 |
+| 4 | 802c1c0 | `OpenROAD.GeneratePDN` | PDN-0232/0233: the macro grid "does not contain any shapes or vias" | none possible in the stock flow (below) |
+| 5 | 692b7ac | `OpenROAD.IRDropReport` (step 57) | fit-only run with the macro unpowered: placement, routing, the routing DRC check and post-route STA all ran; IR drop then failed on connectivity | skip the IR-drop report |
+| 6 | 1370f5a | none: all 72 flow steps ran, then the job exited 1 | fit-only run; the LVS, PDN and Magic DRC counts below come from the unpowered macro and its abstract | — |
+
+**Why run 4 cannot be fixed in the stock flow.** The tile PDN is one layer of Metal4 stripes (`FP_PDN_MULTILAYER` 0). LibreLane's `pdn_cfg.tcl` defines a macro grid that connects `PDN_VERTICAL_LAYER` to `PDN_HORIZONTAL_LAYER`, and with no horizontal stripes it has nothing to build, so pdngen fails. Without the macro grid, the stdcell stripes still do not reach the macro's Metal4 supply columns: run 5 reported `u_polyglot.i_sram/VDD!` and `VDDARRAY!` unconnected (PSM-0039). The walkthrough project (`kdp1965/ihp-um-janestreet-prism`, read from its `main` branch on 2026-12-07) does three things that the stock action cannot:
+
+- a copy of `pdn_cfg.tcl` without the macro grid (`PDN_CFG`);
+- a custom step, `Project.ExtendPowerStripes`, substituted after `OpenROAD.GeneratePDN`, which runs the tile stripes across the macro onto its supply columns (plus four more `Project.*` steps for keep-outs, diodes and macro cells);
+- hardening on its own machines with that custom flow, and submitting the GDS through `tt-gds-action/custom_gds`, so CI runs only precheck and GL.
+
+Its real `config.json` also differs from §3's summary: `FP_MACRO_VERTICAL_HALO` 0.48, `RUN_MAGIC_DRC` 0, `ERROR_ON_PDN_VIOLATIONS` 0, `ERROR_ON_ILLEGAL_OVERLAPS` 0 and `RUN_KLAYOUT_DRC` 1 with the CMOS5L deck.
+
+**Fit (run 6: macro placed, supply pins unconnected).** Compared with main at 26fade8, the same 3/32 chip without the macro:
+
+| | Main, no SRAM | With SRAM, unpowered |
+| --- | --- | --- |
+| Utilisation (cells and macro over the core) | 41.45% | 48.53% |
+| Standard-cell area | 500,769 µm² | 506,611 µm² |
+| Setup worst slack, typical / fast / slow | +2.05 / +6.96 / −6.70 ns | +2.43 / +7.41 / −6.08 ns |
+| Hold worst slack, fast corner | +0.08 ns | −0.14 ns |
+| Max slew violations, typical / slow | 0 / 51 | 27 / 127 |
+| Max cap violations | 0 | 17 |
+| Magic DRC errors | 0 | 115,357 |
+| LVS errors | 0 | 4 (the unconnected supply pins) |
+
+The macro fits: utilisation stays under the 55% gate, and routing finishes with no routing DRC errors. Setup moves within the run-to-run spread. It would still need work: a hold violation at the fast corner (hold was report-only in this run), new slew and cap violations, and the Magic DRC count (the walkthrough turns Magic DRC off and relies on KLayout; this run did not run KLayout DRC, and precheck was not reached).
+
+**Call: drop the SRAM** (ruling 8 in `docs/ai-usage.md`). The shipped chip keeps the 4 + 4 register FIFOs. Bringing the macro back needs a custom LibreLane flow with a stripe-extension step, hardened locally and submitted as a custom GDS, and it would compete for the routing that the 64-word IMEM and the LCUs need.
 Sources are pinned by commit. The walkthrough details in §3 came through a summarising fetch and
 still need checking against the page before any config is used.
 
@@ -189,6 +227,8 @@ let sram ~clock ~enable ~write ~read ~addr ~wdata ~wmask =
   `ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram` (symlink), `ihp-sg13cmos5l/libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc`.
 - IHP-Open-PDK at 2bbec755dc67ca3db0261c3d6163e15735d66710: `sg13cmos5l_sram` symlink and the 512x32 LEF.
 - Walkthrough: https://kdp1965.github.io/ihp-um-janestreet-prism/ihp_sram_macro.html (summarised, not checked line by line).
+- Walkthrough project, read directly on 2026-12-07: https://github.com/kdp1965/ihp-um-janestreet-prism (`src/config.json`, `src/pdn_cfg.tcl`, `.github/workflows/gds.yaml`).
+- LibreLane 3.1.0.dev4 `librelane/scripts/openroad/common/pdn_cfg.tcl` (the macro grid at its end).
 - `~/.cache/polyglot/tt-support-tools/tech.py` (`IHPCmos5lTech`, `tt_corner`), and `.github/workflows/test-harden.yaml`.
 - DESIGN.md §12, §13, §15, Appendix A and B; docs/chip.md §8.4, §13.
 - Hardcaml `instantiation.mli` from `~/.opam/polyglot`.

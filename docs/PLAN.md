@@ -175,7 +175,7 @@ Put the four engines, host link, instruction memory and pins together, and harde
 
 **Ends with: Area, timing and SRAM gate, Dec 9** (gate). Go ahead if utilisation is at most 55% and slow-corner slack is at least 0 at 60 MHz. If not, in this order: drop the SRAM, pipeline the IMEM read, cut to 3 SMs. You also decide whether the elastic FIFOs stay.
 
-**Gate outcome (2026-12-01):** routing, not area, was the limit (DESIGN §15). The owner chose 3 SMs and a 32-word IMEM for the shipped chip. Wire reductions to bring back 64 words (for USB LS) are added to block 4. Timing (2026-12-05): 60 MHz signed off at the typical corner with 2 ns of slack after physical timing optimisation; the slow corner reaches about 43 MHz and is carried to week 7 (DESIGN §15). The SRAM trial is still to be hardened.
+**Gate outcome (2026-12-01):** routing, not area, was the limit (DESIGN §15). The owner chose 3 SMs and a 32-word IMEM for the shipped chip. Wire reductions to bring back 64 words (for USB LS) are added to block 4. Timing (2026-12-05): 60 MHz signed off at the typical corner with 2 ns of slack after physical timing optimisation; the slow corner reaches about 43 MHz and is carried to week 7 (DESIGN §15). SRAM (2026-12-08): dropped. It fits (48.5% utilisation), but the stock flow cannot power it on this tile's Metal4-only grid (DESIGN §15, `flow/SRAM.md` §0). The register FIFOs stay at 4 + 4.
 
 ### Block 4: Tier 0 protocols
 
@@ -230,7 +230,7 @@ The LCU in RTL and in the model, with every CRC setting checked against publishe
 
 - CRC LFSR up to 32 bits, bit stuffing, NRZ, NRZI, Manchester, differential pair
 - DPLL receive and virtual pins 24–27
-- Elastic FIFO streamer, if the SRAM gate passed
+- Elastic FIFO streamer: not built (the SRAM was dropped at the block 3 gate)
 
 **Model & tests**
 
@@ -246,7 +246,7 @@ The LCU in RTL and in the model, with every CRC setting checked against publishe
 **Flow & proofs**
 
 - LCU properties: stuffing run bound, decode(encode(x)) = x, serial CRC equals combinational CRC
-- Re-harden with the LCU, and the SRAM if kept
+- Re-harden with the LCU
 
 **You**
 

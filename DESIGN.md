@@ -7,7 +7,7 @@
 | **Process**      | IHP 130nm CMOS5L (Tiny Tapeout March 2027 shuttle)                    |
 | **Area**         | 8x4 tiles = 1724.16 × 710.64 µm (1.225 mm²)                           |
 | **Clock**        | 60 MHz target. 50 MHz fallback, which loses 10BASE-T (see §13).       |
-| **Status**       | Design baseline v0.5, 2026-12-01 (week-3 area gate: the chip ships 3 SMs and a 32-word IMEM, §15). This is the reference for the RTL, the model, the toolchain and the tests. |
+| **Status**       | Design baseline v0.5, 2026-12-01 (week-3 gate: the chip ships 3 SMs, a 32-word IMEM and no SRAM, §15). This is the reference for the RTL, the model, the toolchain and the tests. |
 | **Built with**   | Hardcaml (OCaml) for the RTL, OCaml for the tools and tests, MicroPython on the host. AI tools write all the code under human direction (§17.1). |
 
 The document has two parts:
@@ -167,7 +167,7 @@ Ideas borrowed from the other options:
    │  ┌─────────────────┐   ┌──────────────────────────────────────────────┐      │
    │  │ Elastic FIFO     │◄─►│ SM0: PIO core + clkdiv + FIFOs ── LCU0       │      │
    │  │ SRAM 512x32      │   │ SM1: ...                       ── LCU1       │      │
-   │  │ (Tier 1, gated)  │   │ SM2: ...                       ── LCU2       │      │
+   │  │ (dropped, §15)   │   │ SM2: ...                       ── LCU2       │      │
    │  └─────────────────┘   │ SM3: ...                       ── LCU3       │      │
    │                         └───────────────▲─────────┬───────────────────┘      │
    │                        8 IRQ flags ──► HOST_IRQ   │ out/oe per pin (priority)│
@@ -185,7 +185,7 @@ Ideas borrowed from the other options:
 | --- | --- |
 | Engines (state machines, "SMs") | 3, identical, in the shipped chip. The RTL is parameterised from 1 to 4; 4 did not route (§15). |
 | Instruction memory | 32 × 16 bits, shared, in the shipped chip. 64 × 16 in 2 pages of 32 is the goal if wire reductions let it route (§15). |
-| FIFOs | Per SM: 4 TX and 4 RX words of 32 bits, joinable to 8 in one direction. Optional SRAM elastic depth. |
+| FIFOs | Per SM: 4 TX and 4 RX words of 32 bits, joinable to 8 in one direction. (The SRAM elastic depth of §12 was dropped at the block 3 gate.) |
 | IRQ flags | 8 shared. Any of them can drive the `HOST_IRQ` pin. |
 | Pins seen by programs | 24 physical (0–23) and 8 virtual (24–31) |
 | Line Coding Unit | One per SM |
@@ -265,10 +265,10 @@ All registers are 32 bits. Registers marked "PIO layout" use the same bitfields 
 | 0x040–0x04C | `TXF0–3` | W | TX FIFO push |
 | 0x050–0x05C | `RXF0–3` | R | RX FIFO pop |
 | 0x060 | `DBG_CTRL` | RW | `[3:0]` HALT. `[7:4]` STEP (write 1: run one instruction on a halted SM). Block 4; reads 0 until then. |
-| 0x080–0x0FF | `EFIFO_*` | RW | Elastic FIFO base and size per FIFO (Tier 1, §12) |
+| 0x080–0x0FF | `EFIFO_*` | RW | Elastic FIFO base and size per FIFO (§12; dropped at the block 3 gate, reads 0) |
 | 0x100–0x1FC | `IMEM[0..63]` | W | One instruction in bits [15:0] of each word. Write-only, as RP2040 `INSTR_MEM` is: a host read port would cost a fifth 64-to-1 multiplexer for no PIO-compatible use. |
 | 0x200 + 0x40·n | SMn block | | Per-engine registers, listed below |
-| 0x400–0xBFC | `SRAM` | RW | Elastic FIFO SRAM window (Tier 1) |
+| 0x400–0xBFC | `SRAM` | RW | Elastic FIFO SRAM window (§12; dropped at the block 3 gate, unmapped) |
 
 Per-SM block, with offsets from 0x200 + 0x40·n:
 
@@ -473,7 +473,9 @@ Each SM sees its own LCU's status on pins 24–31:
 - **Inputs:** a 2-FF synchronizer per pad, which `INPUT_SYNC_BYPASS` can skip (PIO feature). The 32-bit input vector is `{virtual[7:0], ui_in, uo_out readback, uio_in}`.
 - **Host pins:** `uo_out[7]` is always MISO. `uo_out[6]` is HOST_IRQ while `HOSTIRQ_EN≠0`.
 
-### 12. Elastic FIFOs with SRAM (Tier 1, behind a decision gate)
+### 12. Elastic FIFOs with SRAM (dropped at the block 3 gate)
+
+**Dropped (2026-12-08, §15).** The shipped chip has no SRAM and keeps the 4 + 4 register FIFOs (8 when joined). This section is the design as planned, kept in case a later revision revisits it.
 
 One `RM_IHPSG13_1P_512x32` macro (Verilog module `RM_IHPSG13_1P_512x32_c2_bm_bist`; 2 KB, 416.64 × 191.34 µm, 3.85 ns typical and 6.45 ns worst-case access) backs the 8 FIFOs as ring buffers. `ihp-sg13cmos5l` uses the same macro files as `ihp-sg13g2` (see `flow/SRAM.md`). Each ring's base and size are set in `EFIFO_*`.
 
@@ -591,6 +593,8 @@ The owner chose **3 SMs and 32 words** as the shipped chip. Next, RTL wire reduc
 
 The chip is signed off for setup at the typical and fast corners (hold at all three), and the slow corner is reported in every run but not fatal. A 50 MHz clock does not close the slow corner either (−6.7 ns at 20 ns), so the gap needs RTL work on the critical paths, which is scheduled for week 7. The owner delegated this call; the reasoning is in [docs/ai-usage.md](docs/ai-usage.md).
 
+**SRAM result (2026-12-08): dropped.** The trial (`flow/SRAM.md` §0) placed the macro and routed the 3/32 chip around it at 48.5% utilisation (41.5% without it), with setup within the run-to-run spread of the signed-off chip. But the stock Tiny Tapeout flow cannot power it: this tile's power grid is Metal4 stripes only, so LibreLane's macro grid has nothing to connect, and the one known working integration adds custom flow steps and hardens off CI. The fit run also showed a −0.14 ns hold violation at the fast corner and 115,357 Magic DRC errors around the macro. Under the fallback order above the SRAM goes first: the chip keeps the 4 + 4 register FIFOs, and the Metal2–4 area the macro would block stays free for the 64-word IMEM and the LCUs. The reasoning is ruling 8 in [docs/ai-usage.md](docs/ai-usage.md).
+
 ### 16. Implementation languages and toolchain
 
 Everything except the host library and the Tiny Tapeout CI tests is written in OCaml.
@@ -627,7 +631,7 @@ The write-up is weighted heavily, so verification is designed in from the start 
 | **V2. RTL against model, in lockstep** | <ul><li>Hardcaml's Cyclesim and `pgsim` run in one OCaml process. On every cycle they compare each SM's PC, X, Y, ISR, OSR, shift counts, FIFO levels and stall reason, and each pad's value and output-enable.</li><li>Quickcheck generates constrained-random legal programs, configurations, and FIFO and pin stimulus. It shrinks any failure to a minimal program.</li><li>Short runs go in CI. Long runs use Verilator on the generated Verilog.</li><li>Expect tests hold waveforms printed by hardcaml_waveterm, so any change in behaviour shows up as a diff in review.</li></ul> | RTL equals the model, and therefore real PIO, for the base ISA. Extensions are covered by the model's spec. |
 | **V3. Formal** | <ul><li>Block-level properties, listed below.</li><li>hardcaml_verify (SAT-based) checks combinational equivalence, for example the RTL decoder against `isa/decode`, and the serial CRC against a combinational reference.</li><li>SymbiYosys checks sequential properties on the generated Verilog.</li></ul> | Properties that hold for all inputs, not just sampled ones |
 | **V4. Protocol level** | <ul><li>cocotbext-uart, cocotbext-spi and cocotbext-i2c act as link partners on the generated Verilog.</li><li>sigrok protocol decoders (`sigrok-cli` on simulation VCDs) cover UART, SPI, I2C, USB, CAN, 1-Wire, JTAG, SWD and PS/2.</li><li>`zlib.crc32` and a frame parser cover Ethernet.</li></ul> | Each program interoperates with code somebody else wrote |
-| **V5. Gate level** | The TT `gl_test`, plus a regression subset on the post-PnR netlist (sg13cmos5l cell models and the SRAM behavioural model) | Synthesis and PnR didn't change behaviour. Reset reaches a known state. |
+| **V5. Gate level** | The TT `gl_test`, plus a regression subset on the post-PnR netlist (sg13cmos5l cell models) | Synthesis and PnR didn't change behaviour. Reset reaches a known state. |
 | **V6. Coverage** | Functional coverage bins collected in the OCaml testbench (opcode × field × stall reason × configuration), plus Verilator line and toggle coverage on the generated Verilog. Targets: 100% of opcode and field bins, ≥95% toggle coverage in the SM and LCU. | Tests exercise the design space |
 | **V7. Mutation testing** | Single faults are injected into the generated Verilog (flipped conditions, off-by-one counters, swapped muxes; YosysHQ's mcy can generate them), then the suite is rerun. Report the kill rate. This is Tier 0 because the tests are written by AI. | The tests are sensitive, not just passing |
 | **V8. Post-silicon** | microcotb hardware-in-the-loop tests on the demo board. Differential runs: the same program on the RP2350's PIO and on Polyglot, with traces compared. | The chip matches its reference on real hardware |
@@ -693,7 +697,7 @@ hw/                       # Hardcaml RTL
 src/
   project.v               # hand-written tt_um_* wrapper: pad mapping only
   polyglot.v              # GENERATED from hw/; never edited by hand
-  config.json             # CLOCK_PERIOD, density, SRAM MACROS (Tier 1)
+  config.json             # CLOCK_PERIOD, density, timing repair
 test/                     # cocotb (template layout; GL via GATES=yes) + cocotbext protocol tests
 formal/                   # *.sby + properties, hardcaml_verify checks
 sw/pgasm/  sw/pgsim/      # OCaml assembler and golden model
@@ -708,8 +712,8 @@ docs/                     # PLAN.md, info.md, architecture, ISA, verification wr
 | Tier | Scope | Rule |
 | --- | --- | --- |
 | **0 (must ship)** | 3 SMs (4 did not route, §15), a 32-word IMEM, base ISA, host link, pins with open-drain, debug. UART, SPI and I2C (controller and target), WS2812 and logic-analyser programs. V1–V7. GDS, precheck and GL passing at ≥50 MHz (signed off at the typical corner: 60 MHz with 2 ns to spare; the slow corner reaches about 43 MHz, §15). | Never at risk |
-| **1 (should)** | 64-word IMEM through wire reductions. Slow-corner closure at 50 MHz or better. LCU, plus USB LS device and 10BASE-T TX in simulation. SRAM elastic FIFOs. 60 MHz closure. | Behind gates |
-| **2 (could)** | CAN, 10BASE-T RX, FPGA demo video, formal miter against a separate spec engine | Only with slack |
+| **1 (should)** | 64-word IMEM through wire reductions. Slow-corner closure at 50 MHz or better. LCU, plus USB LS device and 10BASE-T TX in simulation. 60 MHz closure. | Behind gates |
+| **2 (could)** | CAN, 10BASE-T RX, FPGA demo video, formal miter against a separate spec engine. SRAM elastic FIFOs (dropped at the block 3 gate, §15; only with a custom PDN flow and spare routing). | Only with slack |
 
 | Week | Dates | Deliverables |
 | --- | --- | --- |
@@ -717,7 +721,7 @@ docs/                     # PLAN.md, info.md, architecture, ISA, verification wr
 | 2 | Nov 26–Dec 2 | SM in Hardcaml, integrated with the FIFOs and clkdiv. Lockstep harness against `pgsim` and the Quickcheck program generator. V1 passing on pico-examples. Formal on FIFO and clkdiv. |
 | 3 | Dec 3–9 | Host link, registers, IMEM, pins, 4-SM top. **First full hardening: area and timing gate. SRAM gate.** |
 | 4 | Dec 10–16 | UART, SPI and I2C programs passing against cocotbext models. Formal on the host link, with all proofs running in CI. GL regression in CI. First mutation-testing run. |
-| 5 | Dec 17–23 | LCU RTL, model and formal properties. Elastic FIFO if it passed the gate. |
+| 5 | Dec 17–23 | LCU RTL, model and formal properties. (The elastic FIFOs were dropped at the block 3 gate.) |
 | 6 | Dec 24–30 | USB LS and 10BASE-T TX programs in simulation. Coverage push. (Holiday buffer.) |
 | 7 | Dec 31–Jan 6 | **Feature freeze.** Timing closure at all corners. Mutation testing. Full GL regression. |
 | 8 | Jan 7–13 | Docs: architecture, ISA, verification write-up, `docs/info.md`. Final hardening. Optional demo video. |
@@ -735,10 +739,10 @@ docs/                     # PLAN.md, info.md, architecture, ISA, verification wr
 | Risk | Mitigation |
 | --- | --- |
 | Timing closure at the slow corner for 60 MHz | Constrain at 15 ns from week 2. Can pipeline the IMEM read. 50 MHz fallback (Tier 0 still fully works). |
-| SRAM macro integration or precheck problems | Tier 1 only, with a gate in week 3. Follow the known-good walkthrough. Floorplan space is reserved either way. |
+| SRAM macro integration or precheck problems | **Settled: dropped at the week 3 gate (§15).** Powering the macro needs a custom flow step that the stock Tiny Tapeout action cannot run. |
 | Corner cases in PIO compatibility (autopull/autopush timing, stall plus side-set, EXEC) | V1 checks the model against real silicon, and V2 checks the RTL against the model. Differences are documented. |
 | USB and Ethernet electrical margins | USB LS: 3.3 V GPIO with series resistors and a switchable 1.5k pull-up. 10BASE-T TX: resistor network plus magnetics, as in Pico-10BASE-T. RX needs a comparator Pmod (Tier 2). |
-| Host-link bandwidth for line-rate TX | Elastic FIFOs, or SCK ≥ 12 MHz streaming from an RP2350 PIO with DMA |
+| Host-link bandwidth for line-rate TX | SCK ≥ 12 MHz streaming from an RP2350 PIO with DMA. The elastic FIFOs were dropped (§15), so a 10BASE-T frame is streamed, not preloaded. |
 | Perceived as "another PIO clone" | Lead with binary compatibility, verification against silicon, and the LCU's generic, composable primitives (§3). Demo third-party programs we never looked at. |
 | Licences | ISA reimplemented from public documentation. No Raspberry Pi RTL used. Keep upstream licences on bundled example programs (pico-examples is BSD-3). Hardcaml is MIT-licensed. |
 | AI tools write Hardcaml less fluently than Verilog and may invent APIs | Pin one Hardcaml release and keep its source locally as the reference. The OCaml compiler rejects invented APIs immediately. Hardcaml gate at the end of week 1 (§19). |
