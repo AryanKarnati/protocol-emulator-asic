@@ -175,6 +175,22 @@ def compact_path(rpt):
     return out[:120]
 
 
+def last_state_metrics(run_dir):
+    """(path, metrics) from the latest <n>-step/state_out.json that carries metrics, or None."""
+    def step_no(path):
+        m = re.match(r"^(\d+)-", os.path.basename(os.path.dirname(path)))
+        return int(m.group(1)) if m else -1
+    for path in sorted(glob.glob(os.path.join(run_dir, "*", "state_out.json")), key=step_no, reverse=True):
+        try:
+            with open(path) as fh:
+                metrics = json.load(fh).get("metrics") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        if metrics:
+            return path, {k: str(v) for k, v in metrics.items()}
+    return None
+
+
 def main():
     final_dir = os.path.join(ROOT, "runs", "wokwi", "final")
     metrics_path = os.path.join(final_dir, "metrics.csv")
@@ -187,10 +203,16 @@ def main():
                   if os.path.isdir(os.path.join(ROOT, "runs")) else "runs/ does not exist."])
             diagnose(os.path.join(ROOT, "runs", "wokwi"))
             synthesis_report(os.path.join(ROOT, "runs", "wokwi"))
-            return
-        metrics_path = found[0]
-
-    metrics = load_metrics(metrics_path)
+            # The flow stopped early: report the metrics of the last step that has any.
+            last = last_state_metrics(os.path.join(ROOT, "runs", "wokwi"))
+            if last is None:
+                return
+            metrics_path, metrics = last
+        else:
+            metrics_path = found[0]
+            metrics = load_metrics(metrics_path)
+    else:
+        metrics = load_metrics(metrics_path)
     run_dir = os.path.join(ROOT, "runs", "wokwi")
 
     def get(*names):

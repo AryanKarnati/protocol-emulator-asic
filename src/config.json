@@ -76,6 +76,7 @@
   "ERROR_ON_LVS_ERROR": false,
   "ERROR_ON_PDN_VIOLATIONS": false,
   "ERROR_ON_DISCONNECTED_PINS": false,
+  "RUN_IRDROP_REPORT": false,
   "ROUTING_OBSTRUCTIONS": [["Metal2", 93.28, 102.06, 509.92, 293.4], ["Metal3", 93.28, 102.06, 509.92, 293.4], ["Metal4", 93.28, 102.06, 509.92, 293.4]],
 
   "//": "Timing (block 3 gate, 2026-12-05, DESIGN 15): physical timing optimisation. Without it the",
