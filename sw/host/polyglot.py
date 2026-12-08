@@ -741,6 +741,9 @@ class Chip(object):
         self._require_v2("step_instruction")
         if not self.is_halted(sm):
             raise ChipError("SM %d is not halted: call halt(%d) first" % (sm, sm))
+        if not (self._ctrl_enable >> sm) & 1:
+            # A disabled SM takes no ticks (engine.md 10), so the loop below could only spin to max_ticks.
+            raise ChipError("SM %d is not enabled: call active(1) first" % sm)
         n = 0
         delay, _ = self._sm_delay_and_stall(sm)
         while delay > 0:

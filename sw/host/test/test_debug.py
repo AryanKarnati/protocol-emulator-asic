@@ -125,6 +125,7 @@ def test_step_instruction_takes_one_plus_delay_ticks():
     fake, chip = make()
     fake.step_script[0] = [(2, 0), (1, 0), (0, 0)]  # attempt executes with delay 2
     chip.halt(0)
+    chip.sm(0).active(1)
     assert chip.sm(0).step_instruction() == 3
 
 
@@ -132,6 +133,7 @@ def test_step_instruction_keeps_stepping_a_stalled_attempt():
     fake, chip = make()
     fake.step_script[0] = [(0, 1), (0, 1), (0, 0)]  # TX empty twice, then the attempt succeeds
     chip.halt(0)
+    chip.sm(0).active(1)
     assert chip.step_instruction(0) == 3
 
 
@@ -140,6 +142,7 @@ def test_step_instruction_finishes_the_previous_delay_first():
     fake.dbg_cnt[0] = (2, 0)  # the previous instruction still has 2 ticks of delay
     fake.step_script[0] = [(1, 0), (0, 0), (0, 0)]
     chip.halt(0)
+    chip.sm(0).active(1)
     # Two ticks drain the old delay, then one tick is the new instruction with no delay.
     assert chip.step_instruction(0) == 3
 
@@ -148,9 +151,19 @@ def test_step_instruction_gives_up_after_max_ticks():
     fake, chip = make()
     fake.step_script[0] = [(0, 4)] * 10  # stalled forever (IRQ wait, say)
     chip.halt(0)
+    chip.sm(0).active(1)
     with pytest.raises(pg.ChipError, match="did not complete"):
         chip.step_instruction(0, max_ticks=5)
 
+
+
+def test_step_instruction_refuses_a_disabled_sm_without_stepping():
+    fake, chip = make()
+    chip.halt(0)  # halted but not enabled: no ticks, so the loop must not start
+    before = len(fake.steps)
+    with pytest.raises(pg.ChipError, match="not enabled"):
+        chip.sm(0).step_instruction()
+    assert len(fake.steps) == before
 
 # -- PAD_INV --------------------------------------------------------------------
 
