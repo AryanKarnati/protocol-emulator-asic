@@ -35,6 +35,10 @@ jobs:
           # make will return success even if the tests fail, so check results.xml for failed tests
           python -m cocotb_tools.check_results results.xml
 
+      - name: Install sigrok-cli
+        shell: bash
+        run: sudo apt-get install -y sigrok-cli
+
       # The sigrok-checked protocol tests (test/ target proto-sigrok): each runs alone, its VCD is
       # decoded by sigrok-cli, and REQUIRE_SIGROK=1 makes a missing sigrok-cli a failure. The guard
       # keeps this step a no-op on a branch whose test/Makefile has no such target yet.
