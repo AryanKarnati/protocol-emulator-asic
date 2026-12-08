@@ -7,6 +7,8 @@ This contract fixes what block 3 builds: the host link, the register block, the 
 - The **Flow & proofs lane** writes the host-link properties from §6 and §7, and hardens the top.
 - The **ISA & tools lane** builds the MicroPython host library from §6, §8 and §12.
 
+**Block 4 changes** ([protocols.md](protocols.md) §2): `DBG_CTRL` HALT and STEP (§8.1, engine.md §10), the new `PAD_INV` register (§8.1, §9.2), and `HWCFG` version 2. Everything else here is unchanged.
+
 ## 1. Sources, in order
 
 1. This document, then [engine.md](engine.md) for everything inside `pio_block`.
@@ -27,7 +29,7 @@ If this document seems to contradict the datasheet or DESIGN.md, stop and report
 
 **Not in block 3:**
 
-- `DBG_CTRL` HALT and STEP. They are block 4 work. In block 3 `DBG_CTRL` reads 0 and ignores writes.
+- `DBG_CTRL` HALT and STEP. They were block 4 work: in block 3 `DBG_CTRL` read 0 and ignored writes. Block 4 adds them (§8.1).
 - The LCU. Its registers read 0 and ignore writes, virtual pins 24 to 31 read 0, and its three instruction encodings stay reserved (engine.md R12).
 - The elastic FIFOs and `EFIFO_*` (dropped at the block 3 gate, DESIGN §15). Those addresses read 0 and ignore writes.
 - `INLINE_OUT_EN` and `OUT_EN_SEL`. They are stored and read back, but have no effect (engine.md §2).
@@ -222,9 +224,10 @@ All addresses are byte addresses. Anything not listed reads 0 and ignores writes
 | 0x030 | `PAD_OUT` | R | | `pio_block.pins_out` |
 | 0x034 | `PAD_OE` | R | | `pio_block.pins_oe` |
 | 0x038 | `SCRATCH` | RW | 0 | [31:0] |
+| 0x03C | `PAD_INV` | RW | 0 | Mask `0x00FF7FFF`. [14:0] OUT_INV: invert the level of program pin i at its pad (pins 0 to 7 are `uio`, 8 to 14 are `uo_out[6:0]`). [23:16] OE_INV: invert the direction of `uio[i]`. RP2040 `GPIOx_CTRL` OUTOVER and OEOVER = INVERT. §9.2. (Block 4.) |
 | 0x040 + 4n | `TXFn` | W | | Push to TX FIFO n. Reads 0. |
 | 0x050 + 4n | `RXFn` | R | | Pop RX FIFO n (§8.3) |
-| 0x060 | `DBG_CTRL` | | | Block 4. Reads 0, ignores writes. |
+| 0x060 | `DBG_CTRL` | RW | 0 | [3:0] HALT: level, `pio_block.halt`. [7:4] STEP: write 1 for a `pio_block.step` pulse in the write cycle; reads 0. engine.md §10. (Block 4.) |
 | 0x100 + 4k | `IMEM[k]` | W | not reset | [15:0]. Write-only, as RP2040 `INSTR_MEM`. Reads 0. A write with k ≥ IMEM depth has no effect. |
 | 0x200 + 0x40n | SMn block | | | Below |
 | 0x400 to 0xBFC | `SRAM` | RW | not reset | §8.4. Unmapped when SRAM is absent. |
@@ -247,9 +250,9 @@ Per-SM block, offsets from 0x200 + 0x40n:
 | +0x38 | `DBG_OSR` | R | | `dbg_osr`n |
 | +0x3C | `DBG_CNT` | R | | `dbg_cnt`n |
 
-`HWCFG` = [5:0] FIFO depth 4, [11:8] number of SMs, [22:16] IMEM depth, [24] LCU present (0), [25] SRAM present, [31:28] version 1. Every other bit is 0.
+`HWCFG` = [5:0] FIFO depth 4, [11:8] number of SMs, [22:16] IMEM depth, [24] LCU present (0), [25] SRAM present, [31:28] version 2. Every other bit is 0. (Version 1 was block 3; version 2 adds `DBG_CTRL` and `PAD_INV`.)
 
-**Absent SMs** (n ≥ number of SMs): the SMn block reads 0 and ignores writes. So do their bits in `CTRL`, `TXFn` and `RXFn`. Their bits in `FSTAT`, `FLEVEL`, `FDEBUG`, STATUS and the `HOST_IRQ` sources are 0.
+**Absent SMs** (n ≥ number of SMs): the SMn block reads 0 and ignores writes. So do their bits in `CTRL`, `DBG_CTRL`, `TXFn` and `RXFn`. Their bits in `FSTAT`, `FLEVEL`, `FDEBUG`, STATUS and the `HOST_IRQ` sources are 0.
 
 ### 8.2 Writes
 
@@ -301,15 +304,19 @@ An absent SM's `RXFn` reads 0 and sets nothing.
 
 ### 9.2 Outputs
 
+With `lvl[i] = pins_out[i] ^ PAD_INV[i]` for pins 0 to 14, and `oe[i] = pins_oe[i] ^ PAD_INV[16 + i]` for pins 0 to 7 (block 4):
+
 | Pad | Value |
 | --- | --- |
-| `uio_out[i]` | `PAD_OD[i] ? 0 : pins_out[i]` |
-| `uio_oe[i]` | `pins_oe[i] & ~(PAD_OD[i] & pins_out[i])` |
-| `uo_out[5:0]` | `pins_out[13:8]` |
-| `uo_out[6]` | `HOST_IRQ` while `HOSTIRQ_EN` ≠ 0, otherwise `pins_out[14]` |
+| `uio_out[i]` | `PAD_OD[i] ? 0 : lvl[i]` |
+| `uio_oe[i]` | `oe[i] & ~(PAD_OD[i] & lvl[i])` |
+| `uo_out[5:0]` | `lvl[13:8]` |
+| `uo_out[6]` | `HOST_IRQ` while `HOSTIRQ_EN` ≠ 0, otherwise `lvl[14]` |
 | `uo_out[7]` | MISO (§6.5) |
 
-`pins_out[15]` and `pins_oe[15:8]` reach no pad. With open-drain, a program writes 0 to pull low and 1 to release.
+`pins_out[15]` and `pins_oe[15:8]` reach no pad. With open-drain, a program writes 0 to pull low and 1 to release. Inversion applies before open-drain, so with `PAD_INV` OUT_INV set on an open-drain pin, a program writes 1 to pull low. With `PAD_INV` all 0 the pads are exactly as in block 3.
+
+`PAD_INV` exists so pico-examples programs that rely on RP2040 pad overrides run unmodified: `spi.pio` sets CPOL = 1 with an inverted SCK output, and `i2c.pio` expects an inverted output enable (protocols.md §2.2). Setting an OE_INV bit while the pin's direction is 0 turns the pad into an output at once, so the host sets the pin's direction first, as `i2c_program_init` does.
 
 The lockstep testbench drives each `uio_in[i]` as `uio_oe[i] ? uio_out[i] : external[i]`, which is the pad rule of engine.md R1 at the chip level.
 

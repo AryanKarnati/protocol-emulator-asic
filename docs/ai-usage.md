@@ -129,3 +129,18 @@ The owner's 2026-11-21 delegation still applies: the orchestrator makes spec cal
 | Repair the failing `formal` CI jobs (stale host-link mutant anchors, slice mutants missing from the runner) | Haiku 5.5 (Flow & proofs lane) | Sonnet checker: diffed every mutant against the netlist, checked old intent against new anchors, planted an inert and a no-op mutant in the runner | **Pass.** All 19 host-link mutants plant the intended one-net bug; 52 killed, 0 survived; the two retirements are a byte-identical duplicate and an equivalent step-8 slice mutant. A no-op mutant now fails CI. Left for block 4: the preflight does not check that a mutant hits the intended net, and slice kills do not name the failing assertion. |
 | Timing closure trials for the 3/32 chip | Orchestrator, through CI | The Tiny Tapeout GDS flow, precheck and GL | The IHP PDK makes setup at every corner fatal. Baseline: typical −1.8 ns, slow −12.8 ns, 588 slew violations: weak cells on long wires. Four trials: timing-driven placement with wire and post-route repair passed GDS, precheck and GL for the first time (typical +2.05 ns, slow −6.70 ns); the same at 20 ns still misses slow by 6.7 ns; DELAY 0 synthesis was worse; resizing only at the typical corner broke hold at the fast corner. Signoff ruling 7 above. |
 | SRAM trial (`b3-trial-sram`, six runs) | Orchestrator, through CI | The Tiny Tapeout GDS flow | Runs 1 to 3 stopped on configuration: the linter had no Verilog view of the macro, flattening renamed the instance to `u_polyglot.i_sram`, and the power-grid halo was too wide. Run 4: the stock flow cannot power the macro on a Metal4-only grid (PDN-0233); the walkthrough project uses custom flow steps and hardens off CI. Fit-only runs with the macro unpowered: 48.5% utilisation against 41.5% without it, routed with no routing DRC errors, setup within the run-to-run spread, hold −0.14 ns at the fast corner, 115,357 Magic DRC errors. **Dropped**, ruling 8 above; details in `flow/SRAM.md` §0. |
+
+## Block 4 rulings (delegated)
+
+The owner's delegation still applies. On 2026-12-08 the owner also said to start each block without asking. These rulings are in the block 4 contract ([protocols.md](protocols.md)), engine.md §10 and chip.md §8.1 and §9.2.
+
+1. **`PAD_INV`, a per-pad inversion register** (0x03C). pico-examples `spi.pio` gets CPOL = 1 by inverting SCK at the pad, and `i2c.pio` needs its output enables inverted. Without inversion neither runs unmodified, and DESIGN §3 leads with running third-party programs unmodified. The register covers only the RP2040 OUTOVER and OEOVER INVERT settings those programs use: 23 flops and a gate per pad. `HWCFG` goes to version 2.
+2. **STEP is one tick, not one instruction.** DESIGN said "run one instruction". A tick is the engine's own unit, and so is easy to define exactly for delays, stalls and forced instructions (engine.md R16). The host library builds "step one instruction" from ticks.
+3. **SPI and I2C targets are our own programs.** pico-examples has neither. They are tested against `cocotbext-spi` and `cocotbext-i2c` controllers, so the check stays independent.
+
+## Block 4 log
+
+| Task | Worker | What checked it | What the check found |
+| --- | --- | --- | --- |
+| Block 4 contract (`docs/protocols.md`), HALT and STEP (engine.md §10), `DBG_CTRL`, `PAD_INV` and `HWCFG` v2 (chip.md), DESIGN v0.6 | Orchestrator (Opus 5.5), under the owner's delegation | The workers who build from it | (in progress) |
+

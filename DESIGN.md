@@ -7,7 +7,7 @@
 | **Process**      | IHP 130nm CMOS5L (Tiny Tapeout March 2027 shuttle)                    |
 | **Area**         | 8x4 tiles = 1724.16 × 710.64 µm (1.225 mm²)                           |
 | **Clock**        | 60 MHz target. 50 MHz fallback, which loses 10BASE-T (see §13).       |
-| **Status**       | Design baseline v0.5, 2026-12-01 (week-3 gate: the chip ships 3 SMs, a 32-word IMEM and no SRAM, §15). This is the reference for the RTL, the model, the toolchain and the tests. |
+| **Status**       | Design baseline v0.6, 2026-12-08 (block 4 adds `DBG_CTRL` HALT/STEP and `PAD_INV`, [docs/protocols.md](docs/protocols.md); week-3 gate: the chip ships 3 SMs, a 32-word IMEM and no SRAM, §15). This is the reference for the RTL, the model, the toolchain and the tests. |
 | **Built with**   | Hardcaml (OCaml) for the RTL, OCaml for the tools and tests, MicroPython on the host. AI tools write all the code under human direction (§17.1). |
 
 The document has two parts:
@@ -262,9 +262,10 @@ All registers are 32 bits. Registers marked "PIO layout" use the same bitfields 
 | 0x028 | `INPUT_SYNC_BYPASS` | RW | Per-pin synchronizer bypass for pins 0–23 |
 | 0x02C | `PAD_IN` / `PAD_OUT` / `PAD_OE` | R | For debug, three consecutive registers. `PAD_IN` is the raw input vector `{0, ui_in, uo_out, uio_in}`. `PAD_OUT` and `PAD_OE` are the 32 pin level and direction registers. |
 | 0x038 | `SCRATCH` | RW | Host writes a nonce after loading. A changed value means the design was deselected or reset, so reload. |
+| 0x03C | `PAD_INV` | RW | Per-pad inversion: `[14:0]` output level of pins 0–14, `[23:16]` output enable of `uio[7:0]` (RP2040 OUTOVER and OEOVER = INVERT). Lets pico-examples SPI with CPOL = 1 and I2C run unmodified (§11). |
 | 0x040–0x04C | `TXF0–3` | W | TX FIFO push |
 | 0x050–0x05C | `RXF0–3` | R | RX FIFO pop |
-| 0x060 | `DBG_CTRL` | RW | `[3:0]` HALT. `[7:4]` STEP (write 1: run one instruction on a halted SM). Block 4; reads 0 until then. |
+| 0x060 | `DBG_CTRL` | RW | `[3:0]` HALT. `[7:4]` STEP (write 1: one tick on a halted SM; engine.md R16). |
 | 0x080–0x0FF | `EFIFO_*` | RW | Elastic FIFO base and size per FIFO (§12; dropped at the block 3 gate, reads 0) |
 | 0x100–0x1FC | `IMEM[0..63]` | W | One instruction in bits [15:0] of each word. Write-only, as RP2040 `INSTR_MEM` is: a host read port would cost a fifth 64-to-1 multiplexer for no PIO-compatible use. |
 | 0x200 + 0x40·n | SMn block | | Per-engine registers, listed below |
@@ -470,6 +471,7 @@ Each SM sees its own LCU's status on pins 24–31:
 
 - **Per pad:** one output-value flop and one output-enable flop, shared by all SMs. Writes follow PIO priority. Reset values are value 0 and enable 0, so every `uio` starts as an input.
 - **Open-drain** (`PAD_OD[i]`, `uio` only): `uio_out[i]=0` and `uio_oe[i] = oe & ~value`. A program sets PINDIRS once and then writes 0 to pull low or 1 to release. Pico-examples-style PINDIRS open-drain also works with `PAD_OD=0`.
+- **Inversion** (`PAD_INV`, block 4): per-pad inversion of the output level (pins 0–14) and of the `uio` output enable, applied before open-drain. It is the part of RP2040's pad overrides that pico-examples uses: `spi.pio` gets CPOL = 1 by inverting SCK, and `i2c.pio` expects inverted output enables.
 - **Inputs:** a 2-FF synchronizer per pad, which `INPUT_SYNC_BYPASS` can skip (PIO feature). The 32-bit input vector is `{virtual[7:0], ui_in, uo_out readback, uio_in}`.
 - **Host pins:** `uo_out[7]` is always MISO. `uo_out[6]` is HOST_IRQ while `HOSTIRQ_EN≠0`.
 
@@ -501,9 +503,9 @@ One `RM_IHPSG13_1P_512x32` macro (Verilog module `RM_IHPSG13_1P_512x32_c2_bm_bis
 | Protocol | SMs | LCU | Instructions (estimate) | Pins | Notes |
 | --- | --- | --- | --- | --- | --- |
 | UART TX / RX | 1 / 1 | — | 4 / 8 | 1 out / 1 in | pico-examples programs, unmodified |
-| SPI controller, modes 0–3 | 1 | — | 3–4 | SCK, MOSI out, MISO in | pico-examples `spi_cpha0/1`, unmodified |
+| SPI controller, modes 0–3 | 1 | — | 3–4 | SCK, MOSI out, MISO in | pico-examples `spi_cpha0/1`, unmodified (CPOL = 1 through `PAD_INV`) |
 | SPI target | 1–2 | — | about 8 | SCK, CS, MOSI in, MISO out | SCK ≤ 7.5 MHz synced, about 15 MHz with sync bypass |
-| I2C controller | 1 | — | about 30 | SDA, SCL on `uio` | pico-examples `i2c.pio` with the host using EXEC, or a simpler open-drain version |
+| I2C controller | 1 | — | about 30 | SDA, SCL on `uio` | pico-examples `i2c.pio`, unmodified, with the host using EXEC and `PAD_INV` inverting the output enables |
 | I2C target | 1–2 | — | about 20 | SDA, SCL on `uio` | START/STOP through `WAIT`. **Clock-stretches while the host prepares data**, which hides host-link latency inside the protocol rules. |
 | WS2812 | 1 | — | 4 | 1 out | pico-examples, unmodified |
 | Logic analyser / replay | 1 | — | 2 | any | `in pins, n` with autopush: capture and replay any protocol |

@@ -183,11 +183,14 @@ Put the four engines, host link, instruction memory and pins together, and harde
 
 Every Tier 0 protocol works against code that nobody on this project wrote.
 
+Contract: [protocols.md](protocols.md) (2026-12-08).
+
 **RTL**
 
 - Work the fix queue from the other lanes
-- Timing fixes from the first hardening
-- Debug path: halt, single step, register read-back
+- Debug path: halt and single step (register read-back is in since block 3)
+- `PAD_INV`, so pico-examples SPI with CPOL = 1 and I2C run unmodified
+- Wire reductions toward the 64-word IMEM (DESIGN §15). Slow-corner timing moved to week 7.
 
 **Model & tests**
 

@@ -1,0 +1,166 @@
+# Block 4 contract: Tier 0 protocols, debug and wire reductions
+
+This contract fixes what block 4 builds (PLAN block 4, Dec 10–16). Every Tier 0 protocol runs as a PIO program on the chip and is checked against code that nobody on this project wrote. It plays the role for block 4 that [chip.md](chip.md) played for block 3.
+
+| Lane | Builds |
+| --- | --- |
+| RTL | HALT and STEP, `PAD_INV`, `HWCFG` version 2 (§2.1 to §2.3). Wire reductions toward a 64-word IMEM (§2.4). Fixes from the other lanes. |
+| Model & tests | The same chip changes in `pgsim` and the lockstep. The cocotb protocol tests and sigrok decodes (§5). |
+| ISA & tools | The protocol programs, their expected traces and host scripts (§3). The host library additions (§4). |
+| Flow & proofs | Proofs and the gate-level subset in CI, the first mutation run, and the formal runner fixes (§6). |
+
+## 1. Sources, in order
+
+1. This document; [engine.md](engine.md) §10 for HALT and STEP; [chip.md](chip.md) §8.1 and §9.2 for `DBG_CTRL`, `PAD_INV` and `HWCFG`.
+2. The pico-examples sources at tag `sdk-2.3.1` (`~/.cache/polyglot/pico-examples`), including each program's C init and helper code. "What the host does" for a pico-examples program means what that C code does.
+3. The protocol standards: NXP UM10204 for I2C, the WS2812B datasheet's timing table, the usual 8n1 UART framing, and SPI modes 0 to 3 as defined by CPOL and CPHA.
+4. The RP2040 datasheet (`~/.cache/polyglot/rp2040.txt`): §3 for PIO, §2.19 `GPIOx_CTRL` for what OUTOVER and OEOVER = INVERT mean.
+
+If two sources disagree, or a source is silent, stop that part and report it. Do not guess.
+
+## 2. Chip changes
+
+### 2.1 HALT and STEP
+
+`DBG_CTRL` (chip.md §8.1): [3:0] HALT is a level, [7:4] STEP is a write-1 pulse. The engine rule is engine.md §10, R16. In short, while HALT is set an SM's ticks come only from STEP writes, one tick per STEP. Forced instructions still run.
+
+### 2.2 `PAD_INV`
+
+`PAD_INV` at 0x03C (chip.md §8.1, §9.2) inverts the output level of program pins 0 to 14 at their pads, and the output enable of `uio[7:0]`. It is the subset of RP2040 `GPIOx_CTRL` OUTOVER and OEOVER that pico-examples programs use:
+
+- `spi.pio` gets CPOL = 1 from `gpio_set_outover(pin_sck, GPIO_OVERRIDE_INVERT)`;
+- `i2c.pio` needs `gpio_set_oeover(pin, GPIO_OVERRIDE_INVERT)` on SDA and SCL ("The OE outputs should be inverted in the system IO controls!").
+
+Without `PAD_INV` neither program runs unmodified, and running third-party programs unmodified is the chip's main claim (DESIGN §3, §20). The orchestrator's ruling is in [ai-usage.md](ai-usage.md), block 4 rulings.
+
+### 2.3 `HWCFG` version 2
+
+`HWCFG[31:28]` = 2. For the shipped chip `HWCFG` = `0x20200304`. The host library accepts version 2 and uses `DBG_CTRL` and `PAD_INV` only when the version is at least 2.
+
+### 2.4 Wire reductions (RTL lane, second worker)
+
+The 3-SM chip with a 64-word IMEM did not route: Metal3, the only horizontal layer, was at 92% with a global-route overflow of 15,898; the shipped 3-SM, 32-word chip is at 70% (DESIGN §15). USB LS needs the 64 words. This work restructures the RTL to use fewer long wires.
+
+**Rules:**
+
+- **No behaviour change.** No port, register, reset value or cycle timing changes. Every `chip` output and `dbg_*` port is identical in every cycle. Both lockstep harnesses must pass unchanged at 3 SMs with 32 words, 3 with 64 and 4 with 64.
+- **One idea per commit**, each with yosys numbers (`flow/estimate.sh`: cell area, flops, the longest path), so each can be measured on its own. The orchestrator measures routing through CI: fail-fast global routing of the 3-SM, 64-word top at 50% density, as in block 3.
+- **Goal:** the 3-SM, 64-word top routes with no global-route overflow, and then hardens with the block 3 timing configuration.
+
+**Candidates, in this order:**
+
+1. **A per-SM register read multiplexer.** Today every readable per-SM register (`CLKDIV`, `EXECCTRL`, `SHIFTCTRL`, `ADDR`, `INSTR`, `PINCTRL`, `EXT`, `DBG_X`, `DBG_Y`, `DBG_ISR`, `DBG_OSR`, `DBG_CNT`) is a 32-bit input to one central read multiplexer: about 12 × 32 wires from each SM. Select each SM's word next to that SM from the address bits [5:2], so only one 32-bit word per SM reaches the central multiplexer.
+2. **Shared shifting logic inside each SM.** One instruction is never both an `OUT` and a `SET`, and never both an `IN` and an `OUT`. So one pin rotator can serve `OUT`, `SET` and `MOV` pin writes (side-set still needs its own), and one shifter can serve the ISR and the OSR.
+3. **Your own findings,** from synthesis numbers. Report them before building anything large. A latch-based IMEM changes timing behaviour, so it needs a contract change first: report, do not build.
+
+## 3. Protocol programs (ISA & tools lane)
+
+Each program has a directory in `programs/` with the block 2 layout (`programs/README.md`): `<name>.pio`, `<name>.pioasm.json`, `<name>.json`, `<name>.config.json`, `<name>.trace`, `NOTES.md` and `dune`. Block 4 adds a MicroPython host script, `host.py`, for each (§4).
+
+Programs from pico-examples are copied **unmodified**, with their licence headers. The configuration and the host script do what the program's C init and helpers do, on this chip's pins. Programs written for this project (marked "own") are documented in `NOTES.md`: the algorithm, the FIFO word formats, the limits, and what happens outside them. A program's FIFO word format is part of its interface: the host script and the cocotb tests take it from `NOTES.md`.
+
+| Program | Source | Pins: program pin (pad) | Clock divider at 60 MHz | Rates to test |
+| --- | --- | --- | --- | --- |
+| `uart_tx` | pico-examples `uart_tx.pio` (in `programs/` already) | TX 12 (`uo_out[4]`) | 60 MHz / (8 × baud): 65 + 26/256 at 115,200; 7 + 128/256 at 1,000,000 | 115,200 and 1,000,000 baud |
+| `uart_rx` | pico-examples `uart_rx.pio`, program `uart_rx` (framing errors raise `irq 4 rel`) | RX 19 (`ui_in[3]`) | as `uart_tx` | as `uart_tx` |
+| `spi` | pico-examples `spi.pio`, programs `spi_cpha0` and `spi_cpha1`; CPOL = 1 through `PAD_INV` | SCK 8 (`uo_out[0]`), MOSI 9 (`uo_out[1]`), MISO 16 (`ui_in[0]`) | 60 MHz / (4 × f_SCK): 15 at 1 MHz, 3 at 5 MHz | modes 0 to 3, 8-bit frames, at 1 and 5 MHz |
+| `spi_target` | own | SCK 16 (`ui_in[0]`), MOSI 17 (`ui_in[1]`), CS_N 18 (`ui_in[2]`), MISO 10 (`uo_out[2]`) | 1 | mode 0, 8-bit frames, SCK at 1 and 5 MHz |
+| `i2c` | pico-examples `i2c.pio`, program `i2c`; the `set_scl_sda` program is an instruction table the host sends through the FIFO, not loaded into IMEM | SDA 0 (`uio[0]`), SCL 1 (`uio[1]`) | 60 MHz / (32 × f_SCL): 18 + 192/256 at 100 kHz, 4 + 176/256 at 400 kHz | 100 and 400 kHz |
+| `i2c_target` | own | SDA 2 (`uio[2]`), SCL 3 (`uio[3]`) | the program's choice | 100 and 400 kHz |
+| `ws2812` | pico-examples `ws2812.pio` (in `programs/` already) | DATA 13 (`uo_out[5]`) | 60 MHz / (800 kHz × 10) = 7 + 128/256 | 800 kHz, 24-bit GRB |
+| `logic_analyser` | after pico-examples `logic_analyser.c`, which builds the one-instruction program `in pins, n` at run time and arms with a forced `wait gpio` | capture 16 to 19 (`ui_in[3:0]`), trigger 16 | 1 and 4 | 4 pins |
+
+Some pico-examples init code uses RP2040 features this chip does not have. Do the closest thing and write it in `NOTES.md`:
+
+- **8- and 16-bit FIFO accesses.** The RP2040 bus replicates narrow writes across the word and reads narrow lanes. The host link moves 32-bit words, so the host script justifies the data itself (for example a byte at [31:24] for a left-shifting autopull of 8).
+- **Pull-ups** (`gpio_pull_up`). The chip has none. The board or the testbench provides them.
+- **DMA.** The host script reads and writes the FIFOs directly.
+
+**`spi_target` (own).** A mode 0 SPI target: CPOL 0 and CPHA 0, MSB first, 8-bit frames, full duplex.
+
+- While CS_N is high it ignores SCK and MOSI.
+- Each received byte goes to the RX FIFO. Each byte sent comes from the TX FIFO.
+- If the TX FIFO is empty when a byte starts, it sends a fixed filler byte (documented). It never loses a received byte because of that.
+- If the RX FIFO is full, the byte is dropped and RXSTALL is set (engine.md R7).
+- MISO holds the first bit before the first rising edge of SCK after CS_N falls, given at least one SCK half-period from CS_N low to that edge. It changes only after falling edges.
+- Frames in the tests are whole bytes. Document what a partial byte does.
+- The input synchronisers stay on. Give the highest SCK rate the program supports at clock divider 1.
+
+**`i2c_target` (own).** An I2C target with a 7-bit address that the host sets at start-up. It runs on one or two SMs and fits the 32-word IMEM.
+
+- It detects START, repeated START and STOP.
+- It ACKs its own address and ignores every other address (no ACK, no SDA activity) until the next START or STOP.
+- **Writes.** It ACKs every data byte and puts it in the RX FIFO, with enough marking for the host to find transfer boundaries.
+- **Reads.** It sends bytes from the TX FIFO. It holds SCL low, which stretches the clock, while the TX FIFO is empty, and continues when the host pushes a byte. The controller's NACK ends the read.
+- It handles write, then repeated START, then read: the register-read pattern.
+- Open-drain uses PINDIRS, `PAD_OD` or `PAD_INV`, whichever the program needs. Document which.
+
+**Expected traces.** Each program has a `pgsim` trace for a short fixed stimulus, as in block 2. The trace is a regression record, not the correctness check: correctness comes from §5.
+
+## 4. Host library and host scripts (ISA & tools lane)
+
+- `sw/host/polyglot.py` gains:
+  - `halt(sm)`, `resume(sm)` and `step(sm, ticks=1)`;
+  - a `step_instruction(sm)` that steps ticks until the instruction completes, using `ADDR` and `DBG_CNT`;
+  - `set_pad_inv(out_mask, oe_mask)`;
+  - acceptance of `HWCFG` version 2, with version 1 still accepted but without `DBG_CTRL` or `PAD_INV`.
+- `programs/<name>/host.py` loads the program, configures the SM and pins as the C init does, and offers the C helper functions (for example `putc` and `getc`, or `i2c_write_blocking` and `i2c_read_blocking` from `pio_i2c.c`). It runs on MicroPython with `polyglot.py`. It is tested on a PC against the whole-chip model (`pgsim chip-serve`) through the existing test setup.
+
+## 5. Protocol tests (Model & tests lane)
+
+cocotb tests drive the generated Verilog through the block 3 harness. Programs are loaded and configured over the host link by `cocotbext-spi`'s `SpiMaster`. At the far end of each protocol is a model that nobody on this project wrote:
+
+| Program | Far end | Pass when |
+| --- | --- | --- |
+| `uart_tx` | `cocotbext-uart` `UartSink` | the received bytes equal the bytes pushed, at both rates |
+| `uart_rx` | `cocotbext-uart` `UartSource` | the bytes read from the RX FIFO equal the bytes sent; a bad stop bit raises the program's IRQ flag and no byte is pushed |
+| `spi` | an SPI target from `cocotbext-spi` (its target base class if needed) | in all four modes and at both rates, the target receives the bytes pushed, and the bytes read back are the ones the target sent |
+| `spi_target` | a second `cocotbext-spi` `SpiMaster` on the protocol pins | full-duplex bytes in both directions at both rates; the filler byte when TX is empty |
+| `i2c` | `cocotbext-i2c` `I2cMemory` | a write and then a read back of the same bytes at both rates, using the `pio_i2c.c` sequences |
+| `i2c_target` | `cocotbext-i2c` `I2cMaster` | writes reach the RX FIFO; reads return the TX bytes, with SCL stretched while TX is empty; another address gets no ACK; write, repeated START, read works |
+| `ws2812` | sigrok's `rgb_led_ws281x` decoder, and a decoder written from the WS2812B datasheet timing table | colours match; every high and low time is within the datasheet tolerance |
+| `logic_analyser` | the testbench drives a known pattern after the trigger | the captured words equal the pattern |
+
+Also:
+
+- **Directed chip tests** of HALT, STEP and `PAD_INV`, with expected values from chip.md and engine.md §10.
+- **sigrok-cli decodes.** The UART, SPI and I2C tests write a VCD, and sigrok-cli's `uart`, `spi` and `i2c` decoders must decode the same bytes. This is a second decoder no AI wrote. CI installs sigrok-cli with apt. Locally, use an AppImage, extracted if FUSE is missing.
+- **Open-drain lines** in the testbench are a wired AND of every driver with a pull-up.
+- **A gate-level subset.** Mark one short test per protocol family (UART, SPI controller mode 0, I2C controller write, WS2812) for the gate-level run. The marked set must finish in a few minutes with `GATES=yes`.
+- **Firewall.** Expected values come from the far-end models, the protocol standards and the contracts. They never come from `pgsim`, the RTL or the traces. The programs, their `NOTES.md` and the host scripts are what is under test, so you may read them.
+
+The block 3 lockstep work (Model & tests, first worker):
+
+- add HALT, STEP and `PAD_INV` to `pgsim` and the chip model (`HWCFG` version 2);
+- generate HALT and STEP writes and `PAD_INV` settings in both lockstep generators;
+- add a 3-SM, 64-word configuration to the chip lockstep, which is the check for §2.4;
+- fix the block 3 finding that the generator rarely reads a non-empty RX FIFO.
+
+## 6. Flow & proofs
+
+1. **Proofs in CI.** The FIFO, clock-divider and host-link proofs run in the `formal` workflow on every push. Report which properties each runs and how long.
+2. **Gate-level subset in CI.** The `gl_test` job runs the §5 subset on the hardened netlist.
+3. **First mutation run.** Run mcy on `gen_verilog chip` with 3 SMs and 32 words. Use two test benches: the cocotb suite, and the Verilator lockstep (`hw/test`). Record the kill rate for each and overall, and list the survivors by location and kind. The orchestrator decides which survivors need tests.
+4. **Formal runner fixes** (block 3 follow-up):
+   - the preflight checks that each mutant changes the net it is meant to change;
+   - a kill by a slice proof names the assertion that failed.
+
+## 7. Firewalls
+
+- **RTL workers** never read `sw/pgsim/`, `hw/test/` or `test/`.
+- **Model & tests, lockstep worker:** never reads `hw/*.ml`. It may read `hw/*.mli` and run the generated Verilog.
+- **Model & tests, protocol tests worker:** never reads `hw/*.ml`, `src/polyglot.v` or `sw/pgsim/`.
+- **ISA & tools workers** may use `pgsim` and `pgasm`. They never read `hw/*.ml` or `test/`.
+- **Checkers** stay on the same side as the work they check.
+
+Failures go to the owning lane as a test name, a stimulus and the values seen, never as code from the other side.
+
+## 8. Exit checks (Tier 0 complete, Dec 16)
+
+1. Every program in §3 passes its §5 test at the listed rates on RTL in CI. The gate-level subset passes in CI.
+2. sigrok-cli decodes the UART, SPI and I2C VCDs to the same bytes.
+3. Every program: pgasm output equals pioasm output, the `pgsim` trace is committed, and `host.py` passes on a PC.
+4. HALT, STEP and `PAD_INV`: both lockstep harnesses pass with the generators exercising them, with 0 mismatches, and the cocotb directed tests pass.
+5. The FIFO, clock-divider and host-link proofs and the gate-level subset are green in CI.
+6. The first mutation kill rate and the survivor list are in [ai-usage.md](ai-usage.md).
+7. Wire reductions: the lockstep passes, and the 3-SM, 64-word routing result is in DESIGN §15, whether or not 64 words fit.

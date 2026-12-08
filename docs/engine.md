@@ -33,7 +33,7 @@ If this document seems to contradict the datasheet, stop and report it to the or
 - The 64-word IMEM and `EXT.PAGE`. Block 3 adds them (§9).
 - Pad types, open-drain and `HOST_IRQ`.
 - The LCU.
-- `DBG_CTRL` HALT and STEP.
+- `DBG_CTRL` HALT and STEP. Block 4 adds them (§10).
 - `INLINE_OUT_EN` and `OUT_EN_SEL` (EXECCTRL bits 23:18). Both lanes treat them as 0, and the generator never sets them. They are on the compatibility backlog for block 4.
 - The RP2350-only fields.
 
@@ -72,6 +72,8 @@ Ports exist for 4 SMs whatever `num_sms` is. For an SM `i ≥ num_sms` there is 
 | `imem_write`, `imem_addr` [6], `imem_data` [16] | | pulse | Instruction memory write. With IMEM depth 32, bit 5 is ignored. (Block 3: was 5 bits.) |
 | `ext0`…`3` | 32 | level | SMn_EXT. Bit 0 is PAGE. Other bits are ignored. With IMEM depth 32 the whole word is ignored. (Block 3.) |
 | `fdebug_set` | 32 | pulse | Sets FDEBUG flags, in the `fdebug` layout (H8). Bits outside that layout ([7:4], [15:12], [23:20]) and bits of absent SMs are ignored. The register block uses it for RXUNDER (chip.md §8.3). (Block 3.) |
+| `halt` | 4 | level | DBG_CTRL.HALT (§10). (Block 4.) |
+| `step` | 4 | pulse | DBG_CTRL.STEP (§10). (Block 4.) |
 
 **Outputs**
 
@@ -274,3 +276,29 @@ A run fails on the first difference. The report gives the cycle, the port, both 
 - The fetch address is what F7 compares with the write address, and what `dbg_instr` shows.
 - IMEM is not reset (R0). It is write-only from the host (chip.md §8.1), so it needs only the engines' four read ports.
 - With PAGE 0 and the program in words 0 to 31, a depth-64 block behaves exactly like the block 2 block. The block 2 corpus and generator still apply.
+
+## 10. Block 4: HALT and STEP
+
+Two inputs give the host's debugger control of an SM's ticks (DESIGN §7, `DBG_CTRL`). Both are ignored for an SM `i ≥ num_sms`.
+
+**R16. Ticks under HALT.** For SM n in cycle k:
+
+- If `halt[n]` is 0 in cycle k, the SM's tick is the divider's tick (R10), as before.
+- If `halt[n]` is 1 in cycle k, the divider's tick is discarded. The SM's tick is 1 exactly when `step[n]` was presented in cycle k − 1. One flop per SM holds that pulse; it resets to 0.
+- An **enabled tick** is still a tick in a cycle with `sm_enable[n]` = 1. Everything defined on enabled ticks follows from that and is otherwise unchanged: instruction attempts, the delay countdown, EXEC instructions (F2), the autopull refill (R5), and the IMEM stall reason.
+
+Consequences, which both lanes must get right:
+
+- **One STEP is one tick, not one instruction.** An instruction with delay d needs 1 + d steps. A stalled instruction is attempted once per step and stays stalled. Side-set still applies on the first attempt only (R11). The host library builds "step one instruction" out of single ticks.
+- A STEP has no effect if `halt[n]` is 0 in cycle k + 1, or if `sm_enable[n]` is 0 in cycle k + 1.
+- The divider keeps running while the SM is halted (R10), and `dbg_phase` is unaffected. After HALT is released, the next divider tick is an enabled tick again.
+- Forced instructions (F1) still run while the SM is halted, because they ignore ticks. A step tick that falls in a cycle with a forced attempt is used up, as F1 says for a divider tick.
+- OUT_STICKY re-assertion depends on `sm_enable`, not on ticks, so it continues while the SM is halted.
+- HALT is not a stall reason. `DBG_CNT` keeps its value (DESIGN §8.3).
+- SM_RESTART (H3) and CLKDIV_RESTART (H4) do not touch HALT or the stored STEP pulse.
+- F8 is unchanged. A step tick is a tick.
+
+At the chip level a `DBG_CTRL` write in cycle k presents `step` in cycle k and changes `halt` from cycle k + 1 (chip.md §8.1). So one write of HALT = 1 and STEP = 1 to a running SM gives it exactly one tick in cycle k + 1, after any divider tick in cycle k, and the SM is halted from then on.
+
+The lockstep compares nothing new for this. HALT and STEP show in every port §7 already compares.
+
