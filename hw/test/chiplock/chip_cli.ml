@@ -215,6 +215,23 @@ let cmd_rxstats args =
   0
 ;;
 
+(* directed [--sms K] [--imem-depth D]: the directed chip cases (Chip_gen.Directed) against the RTL. *)
+let cmd_directed args =
+  let sms = int_flag args "--sms" 3 in
+  let imem_depth = int_flag args "--imem-depth" 32 in
+  let fails = ref 0 in
+  List.iter
+    (fun (name, mk) ->
+      let c = mk ~num_sms:sms ~imem_depth in
+      match Chip_lockstep.run c with
+      | Chip_lockstep.Pass { cycles } -> Printf.printf "directed %s at %d SMs, IMEM %d: pass, %d cycles\n" name sms imem_depth cycles
+      | Chip_lockstep.Fail f ->
+        incr fails;
+        Printf.printf "directed %s at %d SMs, IMEM %d: %s\n" name sms imem_depth (Chip_lockstep.describe f))
+    Chip_gen.Directed.all;
+  if !fails = 0 then 0 else 1
+;;
+
 let cmd_gen args =
   let seed = int_flag args "--seed" 1 in
   let sms = int_flag args "--sms" 4 in
@@ -227,6 +244,8 @@ let cmd_gen args =
 
 let () =
   let argv = Array.to_list Sys.argv in
+  (* --no-rx-bias: the generator without the RX feed (the before runs of the RX measurement). *)
+  if List.mem "--no-rx-bias" argv then Chip_gen.rx_bias := false;
   let code =
     match argv with
     | _ :: "triage" :: args -> cmd_triage args
@@ -237,6 +256,7 @@ let () =
     | _ :: "mutants" :: args -> cmd_mutants args
     | _ :: "coverage" :: args -> cmd_coverage args
     | _ :: "rxstats" :: args -> cmd_rxstats args
+    | _ :: "directed" :: args -> cmd_directed args
     | _ :: "trace" :: file :: args -> cmd_trace args file
     | _ ->
       prerr_endline "usage: chip_cli (triage|replay FILE|shrink FILE|corpus|gen) [options]";

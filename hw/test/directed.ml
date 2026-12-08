@@ -75,4 +75,33 @@ let halt_steps () : Case.t =
     }
 ;;
 
-let halt_all = [ "halt_steps", halt_steps ]
+(* HALT rises in cycle k+1 with the STEP in cycle k (engine.md 10: the STEP has effect because halt[n]
+   is 1 in k+1). The SM runs freely before it, so the tick at k+1 is a STEP tick, and the next STEP
+   after the release is ignored. *)
+let halt_rise_k1 () : Case.t =
+  let set_pins ?(ds = 0) d = enc (Isa.Set { delay_side = ds; dest = Set_pins; data = d }) in
+  let imem = Array.make 32 0 in
+  imem.(0) <- set_pins 1;
+  imem.(1) <- set_pins ~ds:1 0;
+  imem.(2) <- set_pins 1;
+  imem.(3) <- Isa.encode (Isa.Jmp { delay_side = 0; cond = Isa.Always; addr = 0 });
+  Case.normalise
+    { Case.num_sms = 1
+    ; imem
+    ; initial = Array.make 4 Case.default_cfg
+    ; initial_sync = 0
+    ; cycles = 30
+    ; events =
+        [ 0, Case.Sm_enable 1
+        ; 4, Case.Step 1
+        ; 5, Case.Halt 1
+        ; 6, Case.Step 1
+        ; 9, Case.Halt 0
+        ; 10, Case.Step 1
+        ; 12, Case.Halt 1
+        ; 13, Case.Step 1
+        ]
+    }
+;;
+
+let halt_all = [ "halt_steps", halt_steps; "halt_rise_k1", halt_rise_k1 ]

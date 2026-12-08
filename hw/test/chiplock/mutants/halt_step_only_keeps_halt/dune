@@ -1,0 +1,19 @@
+; Chip mutant: a DBG_CTRL write with HALT bits 0 and STEP set keeps HALT (chip.md 8.1 says it releases it).
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "later (fun () -> t.halt <- h);" "later (fun () -> if h <> 0 || st = 0 then t.halt <- h);")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_halt_step_only_keeps_halt)
+ (modules chip)
+ (flags (:standard -w -69))
+ (libraries polyglot_pgsim))
