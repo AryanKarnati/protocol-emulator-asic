@@ -33,7 +33,7 @@ with `SIDE_PINDIR` (`side 1` = stretch). `set pindirs, 0` at init releases both.
 
 | Register | Value | Fields |
 | --- | --- | --- |
-| CLKDIV | `0x00010000` | 1.0. One PIO tick per sysclk cycle (60 MHz) |
+| CLKDIV | `0x00020000` | 2.0. One PIO tick is 2 sysclk cycles (33 ns at 60 MHz). The same divider at 100 and 400 kHz (see Timing) |
 | PINCTRL | `0x48110C42` | SIDESET_COUNT 2 (enable bit + 1 pin, opt), SET count 2 base 2, OUT count 1 base 2, IN base 2, SIDESET base 3 |
 | SHIFTCTRL | `0x10810000` | PUSH_THRESH 8, PULL_THRESH 8, AUTOPUSH on, AUTOPULL off, IN and OUT shift left (MSB first) |
 | EXECCTRL | `0x63004100` | SIDE_EN 1 (opt), SIDE_PINDIR 1, JMP_PIN 3, WRAP_TOP 4, WRAP_BOTTOM 2 (the JSON has the same wrap) |
@@ -102,54 +102,67 @@ address. A STOP is not announced; the next START's marker covers it.
 
 ## Timing
 
-- Tick: 1 per sysclk. The `poll` loop is 5 ticks.
+- Divider 2 (one PIO tick = 33 ns at 60 MHz). The `poll` loop is 5 ticks (10 sysclk).
+- Bus rate is set by the controller's half period in sysclk, not by the divider. The pgsim runs use a
+  half period of 75 cycles (400 kHz) and 300 cycles (100 kHz). Both rates use divider 2 (the host's
+  `CLKDIV`); the self-test runs both.
+- Divider 1 is not used: at divider 1 the release after a late host word (below) is 150 ns, which is
+  under the 250 ns Standard-mode tSU;DAT of UM10204 Table 10.
+- **Setup after a late host word (by count, not measured).** After the ACK word is pulled, the
+  program drives the ACK bit and holds SCL low for `out pindirs, 1 [7]` plus the `wait 1 gpio 3`
+  instruction: 9 ticks. At divider 2 that is 300 ns, which meets the 250 ns Standard-mode tSU;DAT at
+  100 kHz (and the 100 ns Fast-mode figure at 400 kHz).
 - Target SDA drive: `out pindirs` at SCL low, after a `[7]` delay that follows SCL falling (word 24),
   so the target's SDA changes at least 8 ticks after SCL falls (setup and hold for its own bits).
-- SCL rate: the bit loop takes about 12 ticks per bit, so divider 1 has room at 400 kHz (the pgsim runs
-  use a half period of 75 cycles, 400 kHz at 60 MHz). 100 kHz is the same code with a longer half period;
-  it is not simulated separately.
 - Stretch: SCL is held low from the eighth bit until the host's word is pulled (`side 1`, effective on
-  the first attempt of the stalled `pull`, datasheet side-set rule R11). After the push, SCL rises 10
-  ticks later in the pgsim trace (`read_tx_empty`: push at 1695, SCL high at 1705).
+  the first attempt of the stalled `pull`, datasheet side-set rule R11). In the `read_tx_empty` trace
+  the host's word is pushed at 1695 and SCL is high again at 1714 (19 cycles after the push, at
+  divider 2; 10 at divider 1).
 - Marker stretch: `push block` at START stalls with SCL low while RX is full. That is legal (SCL has
   just fallen); the host must drain RX.
 
 ### Hold requirement: known deviation from UM10204
 
 The START/STOP detector sees SDA changes while SCL is high, so a controller SDA change that comes
-before the SM sees SCL low is taken as a START or STOP. The design requires the controller to hold
-SDA at least **8 SM clocks** (133 ns at divider 1) after SCL falls. That is the requirement, and it is
-**not** what UM10204 gives: UM10204 Table 10 allows tHD;DAT = 0 ns. Its note asks a device to provide
-about 300 ns of internal hold to bridge SCL's falling edge. A fully conformant receiver would need a
-delayed SCL re-check plus an ISR fix-up, about 3 more words. There is no room in the 32-word IMEM, so
-this is a documented deviation, not a fix.
+before the SM sees SCL low is taken as a START or STOP. The analysis asks for the controller to hold
+SDA for about 8 SM clocks after SCL falls. That is **not** what UM10204 gives: Table 10 allows
+tHD;DAT = 0 ns, and its note asks a device to provide about 300 ns of internal hold to bridge SCL's
+falling edge. A fully conformant receiver would need a delayed SCL re-check plus an ISR fix-up, about
+3 more words. There is no room in the 32-word IMEM, so this is a documented deviation, not a fix.
 
-pgsim measurement (controller hold after SCL falls, SCL half period H, on the write-then-STOP path;
-the H values in the table were run on the final layout):
+pgsim measurement at divider 2 (write then STOP; controller hold after SCL falls, in sysclk cycles;
+`i2c_hold_sweep.py`). Every phase of the poll loop is covered (H mod 10 = 0 to 9):
 
-| hold (cycles) | result |
-| --- | --- |
-| 0 | a false START (SM stuck, PC 23) at H = 60, 70, 74 and 75; no failure at H = 66, 73, 76, 78 |
-| 1 and 2 | no failures at H = 60, 66, 70, 73, 74, 75, 76, 78 |
-| 3 to 10 | no failures at H = 75 (only this H was run) |
+| hold (cycles) | 400 kHz, H = 70 to 79 | 100 kHz, H = 296 to 305 |
+| --- | --- | --- |
+| 0 | false START (SM stuck, PC 23) at H = 70, 77, 78, 79 | false START at H = 297, 298, 299, 300 |
+| 1, 2, 4, 8 | no failures | no failures |
 
-So pgsim passes with 1 clock, where the requirement says 8. The 8-clock figure is the margin the
-analysis asks for (3 synchroniser + 5 poll loop, by analysis, not measured). Either way, a controller
-at the UM10204 minimum (0 ns) can fail. The margin depends on the 3-cycle input synchroniser;
-`INPUT_SYNC_BYPASS` would change it (not tested).
+So the minimum measured hold is 1 clock at both rates. A controller with 0 ns hold (the UM10204 minimum)
+can fail at some phases. At divider 1 the earlier sweep also needed 1 clock (hold 0 failed at some
+phases). The 8-clock analysis margin is not measured: it assumes the 3-cycle input synchroniser and a
+5-tick poll, which is now 10 sysclk at divider 2. `INPUT_SYNC_BYPASS` would change the margin (not tested).
 
 cocotbext-i2c (`~/.local/venvs/cocotb`, `i2c_master.py`): its SDA change comes half a bit period after
 SCL falls (`send_bit`, `recv_bit`), so the §5 test's hold is far above the requirement. It supports
 clock stretching: after releasing SCL it waits `while not scl.value` (on the bus), and `send_stop`
-does the same.
+does the same. cocotbext-i2c 0.1.2's I2cMaster samples before SCL rises; see Latency budget.
 
 ### Latency budget (host)
 
-While the SM stretches, the bus waits. The host's budget is the host link's round trip from the RX
-word to the TX word (the SM sits at `pull block`, SCL low). The design has no timeout: pgsim
-(`read_tx_empty`) holds SCL low for as long as the push is late (400 cycles in the trace, rise 10 cycles
-after the push). Recommend the host answers within 1 ms, well under the 25 ms that SMBus-style
-controllers allow. A longer wait only lengthens the transfer.
+The SM holds SCL low at each byte's ACK (`pull block side 1`) until the host's word arrives. There is no
+SM timeout. A UM10204-conforming controller waits through the stretch, so host latency only lengthens
+the transfer. Recommended: answer within 1 ms (well under the 25 ms that SMBus-style controllers allow).
+pgsim (`read_tx_empty`) keeps SCL low for as long as the push is late.
+
+Two cases break this:
+
+- **(a) A controller that samples before SCL rises.** cocotbext-i2c 0.1.2's I2cMaster does this. It reads
+  the target's ACK before the stretch has ended, so a late host word gives it the wrong ACK. The contract
+  §5 note covers this case. Do not test a late word against that controller.
+- **(b) Pre-pushing ACK words is not supported.** If the host pushes the next ACK word before the
+  byte's RX word is drained, RX fills, and the 8th-bit autopush `in` stalls with SCL high. The byte is
+  lost and the stream is misaligned. The host pushes each ACK word after it has read that byte's RX word.
 
 ## FIFO and RX limits
 
@@ -171,10 +184,14 @@ controllers allow. A longer wait only lengthens the transfer.
 - **START or STOP inside a byte** (not at the first-bit window) is not detected; the bit loop carries on.
   This is a bus error (documented, untested).
 - **Hold**: see "Hold requirement" (deviation from UM10204).
+- **Pre-pushed ACK words** are not supported (see Latency budget).
 - **Read: a controller NACK on the last byte** falls to `idle` at word 1. The byte preloaded for that
   slot is discarded and never sent; the host's pointer stays on it (the next unsent register).
 - **Address match** is done by the host. A NACK sends the SM to idle; the rest of that transaction is
   ignored until the next marker.
+
+**What the host sees at a STOP.** No word is sent to the host at STOP. The host sees the end of a
+transfer in one of two ways: the SM PC reaches `idle` (word 2), or the next START marker arrives.
 
 ## Changes from the sketch
 
@@ -213,6 +230,14 @@ once.)
 
 The full write, repeated START, two-byte read (ACK, then NACK) is the host self-test, with RX drained.
 
+## For the cocotb lane
+
+Reads rely on the open-drain wired-AND. The target drives SDA low with its own pin direction, and the
+SM reads the combined bus level back on `uio_in`. So the testbench must feed the target's own SDA drive
+back into `uio_in` as part of the wired-AND (the bus level is low when either device drives low).
+`txchk` reads the controller's ACK this way: after a read byte, the bus ACK is what `in pins` sees. A
+testbench that does not feed the target's drive back takes the wrong branch on every read.
+
 ## Host script
 
 `host.py`: `I2cTarget(chip, addr7=0x28)` loads the program, reads the public labels from the JSON,
@@ -222,5 +247,8 @@ The register file: the first byte after the address is the pointer; later bytes 
 pointer advances; reads return the registers from the pointer. The pointer persists across transactions.
 
 Self-test: `cd programs/i2c_target && PYTHONPATH=../../sw/host python3 host.py --pgsim
-../../_build/default/sw/pgsim/cli/pgsim_cli.exe` prints `i2c_target self-test: 3 transactions OK
-(write, write+repeated START+read, wrong address)`.
+../../_build/default/sw/pgsim/cli/pgsim_cli.exe`. It runs the three transactions (write,
+write+repeated START+read, wrong address) at 400 kHz and at 100 kHz, one line per rate.
+
+`host.py` sets `CLKDIV = 2.0` for both rates. The trace stimulus in the dune file uses the 400 kHz
+half period (75 cycles).
