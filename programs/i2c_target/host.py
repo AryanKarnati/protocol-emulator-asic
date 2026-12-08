@@ -5,16 +5,18 @@ Runs on MicroPython with sw/host/polyglot.py (the board), and on CPython for the
 bit-bangs an I2C controller on the protocol pins (SDA = pin 2 = uio[2], SCL = pin 3 = uio[3]).
 
 Protocol (NOTES.md has the formats and the limits):
-  - Every byte the SM completes (received, or sent as a loopback on reads) arrives as one RX
-    word, byte in bits 7:0. The host answers each one with exactly one TX word:
+  - RX words come in two kinds:
+      START marker 0xFFFFFFFF: pushed at every START and repeated START. The next byte is an address.
+      byte 0..0xFF: every byte the SM completes (received, or a loopback of a byte the target sent).
+    The host answers each byte with exactly one TX word, which the SM pulls at the ACK slot:
       [ack drive][next PC][8 drive bits for the next byte]
-    so the SM stretches SCL until the host has answered.
+    The SM stretches SCL until that word is there. A marker needs no TX word.
   - Register file: the first byte after the address is the register pointer; later bytes are
     stored at the pointer, which then advances. Reads return the registers from the pointer.
-  - A STOP or a NACK returns the SM to idle. The host sees it by reading the SM's PC (idle is
-    PC 0 to 4) and goes back to waiting for an address. A repeated START is not visible to the
-    host (NOTES.md, limits).
+  - The PCs of the dispatch labels come from the assembled JSON (publicLabels), plus the load offset.
 """
+
+import json
 
 import polyglot as pg
 
@@ -23,14 +25,10 @@ PROGRAM = "i2c_target.json"  # the pgasm JSON that the dune test checks
 SDA = 2
 SCL = 3
 
-PC_IDLE = 1
-PC_BYTE = 7  # `byte`: the first bit window, and the next data byte
-PC_TXCHK = 30  # `txchk`: a read byte is ACKed by the controller -> send the next byte
-IDLE_PCS = (0, 1, 2, 3, 4)  # edge, idle, wait 0 gpio 2 (the idle loop)
+MARKER = 0xFFFFFFFF  # RX word the SM pushes at START and repeated START
 
 SET_PINS_0 = 0xE000  # set pins, 0: both pads drive 0 when their direction is 1
 SET_PINDIRS_0 = 0xE080  # set pindirs, 0: release both
-JMP_1 = 0x0001  # jmp idle (entry)
 
 
 def word(ack, pc, drive=0):
@@ -44,6 +42,10 @@ def _program_text(path=None):
         return f.read()
 
 
+def _public_labels(text):
+    return json.loads(text)["programs"][0]["publicLabels"]
+
+
 class I2cTarget(object):
     """One 7-bit I2C target on SM `sm` (default 0)."""
 
@@ -51,7 +53,14 @@ class I2cTarget(object):
         self.chip = chip
         self.sm = chip.sm(sm)
         self.addr7 = addr7 & 0x7F
-        self.loaded = chip.load(_program_text(path))
+        text = _program_text(path)
+        labels = _public_labels(text)
+        self.loaded = chip.load(text)
+        off = self.loaded.offset
+        self.pc_byte = off + labels["byte"]
+        self.pc_txchk = off + labels["txchk"]
+        self.pc_idle = off + labels["idle"]
+        self.entry = off + labels["idle"]
         self.sm.init(
             prog=self.loaded,
             clkdiv=1.0,
@@ -71,20 +80,17 @@ class I2cTarget(object):
         )
         self.sm.exec(SET_PINS_0)
         self.sm.exec(SET_PINDIRS_0)
-        self.sm.exec(JMP_1)  # enter at idle
+        self.sm.exec(0x0000 | self.entry)  # jmp to idle (entry)
         self.regs = [0] * 256
         self.ptr = 0  # register pointer; it persists across transactions
         self.mode = "addr"  # addr, wfirst, wdata, read, ignore
-        self.received = []  # data bytes written, as (register, value)
+        self.written = []  # (register, value) written, in order
 
     def start(self):
         self.sm.active(1)
 
     def stop(self):
         self.sm.active(0)
-
-    def _pc(self):
-        return self.sm.regs()["addr"] & 31
 
     def _tx(self, w):
         if self.sm.tx_fifo() >= pg.FIFO_DEPTH:
@@ -94,41 +100,43 @@ class I2cTarget(object):
     def _drive(self, p):
         return (~self.regs[p]) & 0xFF
 
-    def _byte(self, b):
+    def _rx(self, w):
+        if w == MARKER:
+            self.mode = "addr"  # START or repeated START: an address byte comes next
+            return
+        b = w & 0xFF
         if self.mode == "addr":
             a, rw = b >> 1, b & 1
             if a != self.addr7:
-                self._tx(word(0, PC_IDLE))  # NACK: not ours, the SM goes idle
+                self._tx(word(0, self.pc_idle))  # NACK: not ours, the SM goes idle
                 self.mode = "ignore"
             elif rw == 0:
                 self.mode = "wfirst"
-                self._tx(word(1, PC_BYTE))  # ACK, next byte is the pointer (or data)
+                self._tx(word(1, self.pc_byte))  # ACK, next byte is the pointer (or data)
             else:
                 self.mode = "read"
-                self._tx(word(1, PC_TXCHK, self._drive(self.ptr)))  # ACK, send register ptr
+                self._tx(word(1, self.pc_txchk, self._drive(self.ptr)))  # ACK, send register ptr
         elif self.mode == "wfirst":
             self.ptr = b
             self.mode = "wdata"
-            self._tx(word(1, PC_BYTE))
+            self._tx(word(1, self.pc_byte))
         elif self.mode == "wdata":
             self.regs[self.ptr] = b
-            self.received.append((self.ptr, b))
+            self.written.append((self.ptr, b))
             self.ptr = (self.ptr + 1) & 0xFF
-            self._tx(word(1, PC_BYTE))
+            self._tx(word(1, self.pc_byte))
         elif self.mode == "read":
             # The loopback of the byte just sent: it was ACKed, so the controller takes the next
             # byte. The word preloads the register after it. If the controller NACKs, the
             # preloaded byte is discarded and the pointer stays on the next unsent register.
             self.ptr = (self.ptr + 1) & 0xFF
-            self._tx(word(0, PC_TXCHK, self._drive(self.ptr)))
-        # mode "ignore": no RX words come (the SM is idle until the next START)
+            self._tx(word(0, self.pc_txchk, self._drive(self.ptr)))
+        # mode "ignore": no RX words come until the next START marker
 
     def service(self):
-        """Answer every byte the SM has completed, then notice STOP or NACK (the SM is idle)."""
+        """Answer every RX word the SM has pushed (drains RX, so it never fills at depth 4)."""
         while self.sm.rx_fifo() > 0:
-            self._byte(self.sm.get() & 0xFF)
-        if self._pc() in IDLE_PCS and self.mode != "addr":
-            self.mode = "addr"
+            self._rx(self.sm.get())
 
 
 def _selftest(pgsim_path):
@@ -152,38 +160,33 @@ def _selftest(pgsim_path):
         tgt.service()
         assert tgt.regs[2] == 0xAB and tgt.regs[3] == 0xCD, (tgt.regs[2], tgt.regs[3])
 
-        # 2. Pointer only: address W, pointer 2, STOP.
+        # 2. Write the pointer, repeated START, read 2 bytes (ACK, then NACK), STOP.
         ctl.start()
         assert ctl.write_byte(0x50) == 0
         assert ctl.write_byte(0x02) == 0
-        ctl.stop()
-        tgt.service()
-        assert tgt.ptr == 2
-
-        # 3. Read: address R, two bytes (ACK, then NACK), STOP.
-        ctl.start()
-        assert ctl.write_byte(0x51) == 0, "address R not ACKed"
+        ctl.rstart()
+        assert ctl.write_byte(0x51) == 0, "address R not ACKed after repeated START"
         got = [ctl.read_byte(ack=True), ctl.read_byte(ack=False)]
         ctl.stop()
         tgt.service()
         assert got == [0xAB, 0xCD], got
 
-        # 4. Wrong address: NACK, then STOP. Nothing is written.
+        # 3. Wrong address: NACK, then STOP. Nothing is written.
         before = list(tgt.regs[:8])
+        n_written = len(tgt.written)
         ctl.start()
         assert ctl.write_byte(0x52) == 1, "wrong address was ACKed"
         ctl.stop()
         tgt.service()
-        assert tgt.regs[:8] == before
-        print("i2c_target self-test: 4 transactions OK")
+        assert tgt.regs[:8] == before and len(tgt.written) == n_written
+        print("i2c_target self-test: 3 transactions OK (write, write+repeated START+read, wrong address)")
     finally:
         t.close()
 
 
 class _Controller(object):
-    """I2C controller on uio[2:3]: one SCL half period is H cycles. SCL is stretched by the target
-    when the bus SCL is low while the controller wants it high; the host service loop runs during
-    each stretch."""
+    """I2C controller on uio[2:3]: one SCL half period is H cycles. The target stretches SCL when
+    the bus SCL is low while the controller wants it high; the host service runs during each step."""
 
     H = 40
 
@@ -216,7 +219,7 @@ class _Controller(object):
 
     def _wait_scl_high(self):
         for _ in range(400):
-            sda, scl = self._bus()
+            _, scl = self._bus()
             if scl:
                 return
             self._run(5)
@@ -237,6 +240,22 @@ class _Controller(object):
     def start(self):
         self.sda, self.scl = 1, 1
         self._drive()
+        self._run(self.H)
+        self.sda = 0
+        self._drive()
+        self._run(self.H)
+        self.scl = 0
+        self._drive()
+        self._run(self.H)
+
+    def rstart(self):
+        """Repeated START: SDA released while SCL is low, SCL high, SDA falls, SCL low."""
+        self.sda = 1
+        self._drive()
+        self._run(self.H)
+        self.scl = 1
+        self._drive()
+        self._wait_scl_high()
         self._run(self.H)
         self.sda = 0
         self._drive()
