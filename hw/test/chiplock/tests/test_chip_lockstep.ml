@@ -41,6 +41,17 @@ let () =
                (Chip_lockstep.describe f))
       done)
     configs;
+  (* The directed chip cases (block 4), at each configuration. *)
+  List.iter
+    (fun (num_sms, imem_depth) ->
+      List.iter
+        (fun (name, mk) ->
+          match Chip_lockstep.run (mk ~num_sms ~imem_depth) with
+          | Chip_lockstep.Pass _ -> ()
+          | Chip_lockstep.Fail f ->
+            failwith (Printf.sprintf "directed chip case %s at %d SMs, IMEM %d: %s" name num_sms imem_depth (Chip_lockstep.describe f)))
+        Chip_gen.Directed.all)
+    configs;
   List.iter
     (fun (name, model) ->
       let caught = ref false in
