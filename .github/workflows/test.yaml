@@ -9,9 +9,11 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install iverilog
+      # iverilog runs the cocotb tests. sigrok-cli decodes the VCDs the protocol tests write
+      # (docs/protocols.md section 5). REQUIRE_SIGROK=1 below makes a missing decoder a failure.
+      - name: Install iverilog and sigrok-cli
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y iverilog
+        run: sudo apt-get update && sudo apt-get install -y iverilog sigrok-cli
 
       # Set Python up and install cocotb
       - name: Setup python
@@ -24,6 +26,8 @@ jobs:
         run: pip install -r test/requirements.txt
 
       - name: Run tests
+        env:
+          REQUIRE_SIGROK: "1"
         run: |
           cd test
           make clean

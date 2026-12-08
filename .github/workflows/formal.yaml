@@ -1,13 +1,9 @@
 name: formal
 
 on:
+  # Every push runs the proofs (docs/protocols.md section 6, item 1). Pull requests run them
+  # when a file they depend on changes.
   push:
-    paths:
-      - 'hw/**'
-      - 'isa/**'
-      - 'formal/**'
-      - 'flow/**'
-      - '.github/workflows/formal.yaml'
   pull_request:
     paths:
       - 'hw/**'
