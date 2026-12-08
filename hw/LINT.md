@@ -58,3 +58,32 @@ The top `polyglot` (`src/polyglot.v`, the committed file) gives 46 warnings: 28 
 DECLFILENAME and 17 UNUSEDSIGNAL. That is the chip's list plus one unused bit at the top
 level, a Hardcaml constant. The top adds no logic of its own beyond the reset
 synchroniser, and its ports match `src/project.v`.
+
+# Verilator lint, chip and top (block 4)
+
+Commands: `verilator --lint-only -Wall --top-module chip chip.v`, with `chip.v` from
+`gen_verilog.exe chip` (4 SMs, IMEM 64, debug ports), and `verilator --lint-only -Wall
+--top-module polyglot src/polyglot.v`. Verilator 5.055, the same flags as above.
+
+| File | Result |
+| --- | --- |
+| `chip` | 45 warnings, 0 errors (28 COMBDLY, 1 DECLFILENAME, 16 UNUSEDSIGNAL). Same counts as block 3. |
+| `polyglot` (`src/polyglot.v`) | 45 warnings, 0 errors (26 COMBDLY, 1 DECLFILENAME, 18 UNUSEDSIGNAL). The block 3 gate top, `a642729`, gives the same counts. |
+
+Block 4 adds `halt` and `step` to `pio_block`, the step flop and the tick select in `sm`, and
+`PAD_INV` in `regs` and `pins`. None of them leaves a new unused signal in `chip`. The absent
+engines' `halt` and `step` bits are sunk into the same zero term as the other absent-engine
+inputs (`pio_block.ml`), so they stay in the Cyclesim circuit. The 16 UNUSEDSIGNAL warnings are
+the list above, with no new entries.
+
+Area (`flow/estimate.sh`, slow corner, pre-layout, synthesis only), block 3 to block 4:
+
+| Target | Block 3 | Block 4 | Change | Flops |
+| --- | --- | --- | --- | --- |
+| `pio_block1` | 182546.6 um2 | 182488.5 um2 | -58 um2 | 1743 to 1744 |
+| `pio_block` | 491538.3 um2 | 491449.6 um2 | -89 um2 | 3396 to 3400 |
+| `tt_top` (3 SMs, 32 words) | 380009.3 um2 | 381664.3 um2 | +1655 um2 (+0.44%) | 2779 to 2808 |
+| `chip` (4 SMs, 64 words) | 542680.3 um2 | 544566.8 um2 | +1887 um2 (+0.35%) | 3949 to 3980 |
+
+The flop increases are the new registers: `PAD_INV` (23 bits, since bit 15 is not stored),
+`DBG_CTRL` HALT (one per present SM), and one step flop per SM.
