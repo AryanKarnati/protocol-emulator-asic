@@ -9,67 +9,69 @@
 - `uart_tx.pioasm.json`: official pioasm 2.3.1 output, `pioasm -o json uart_tx.pio uart_tx.pioasm.json`
   (oracle built from pico-sdk tag `2.3.1`).
 - `uart_tx.json`: pgasm output, `pgasm uart_tx.pio > uart_tx.json`. Must equal `uart_tx.pioasm.json`.
+- `host.py`: the host side (block 4), mirrors `uart_tx_program_init`, `uart_tx_program_putc` and
+  `uart_tx_program_puts` from `pio/uart_tx/uart_tx.pio`'s C block. See "Host script" below.
+
+## Pins and divider (protocols.md 3)
+
+TX is program pin 12 (`uo_out[4]`). The divider is 60 MHz / (8 × baud). The trace uses 1,000,000 baud
+(7 + 128/256). The host runs 115,200 (65 + 26/256) and 1,000,000 as well.
 
 ## Fixed configuration (`uart_tx.config.json`)
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| Clock divider | 2.0 (`clkdiv` 0x00020000) | Shows the divider: one PIO tick is two sysclk cycles |
-| PINCTRL | 0x44100000 | SIDESET_COUNT 2 (one data pin plus the enable bit), SET_COUNT 1, OUT_COUNT 1, all bases 0 |
-| SHIFTCTRL | reset (0x000c0000) | OUT shifts right, no autopull. Matches the C SDK's `sm_config_set_out_shift(&c, true, false, 32)`. **Not a full SDK match:** the SDK also sets `sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX)` (8-deep TX FIFO). This config leaves the FIFO unjoined (4 deep), which is enough for the two bytes here. |
+| Clock divider | 7.5 (`clkdiv` 0x00078000) | 1,000,000 baud: 8 ticks per bit at 7.5 sysclk per tick = 60 cycles per bit |
+| PINCTRL | 0x4410318C | SIDESET_COUNT 2 (one pin plus the enable bit), SET_COUNT 1, OUT_COUNT 1, and SIDESET, SET and OUT bases all 12 |
+| SHIFTCTRL | reset (0x000C0000) | OUT shifts right, no autopull. The C code also sets FJOIN_TX (8 deep). The trace does not join, which is enough for two bytes. |
 | EXECCTRL | from the JSON | Wrap, and SIDE_EN from `optional` |
-| Output pin | GPIO 0 | OUT pin and side-set pin, as in the C SDK init |
 
 Stimulus, as passed to `pgsim_cli`:
 
 - `--init-instr e001` (`set pins, 1`): line high before the run, as the C SDK does.
-- `--init-instr e081` (`set pindirs, 1`): pin 0 is an output.
+- `--init-instr e081` (`set pindirs, 1`): pin 12 is an output.
 - `--tx 0xa5 --tx 0x5a`: two bytes in the TX FIFO before enable.
-- `--cycles 400`, `--trace`: one line per sysclk cycle, `cycle pad` (pads in hex), and a summary.
+- `--cycles 1400 --trace`: one line per sysclk cycle, `cycle pad` (pads in hex), and a summary.
 
-## What the trace should show
+## What the trace shows
 
-One frame is 10 bits = 10 x 8 PIO ticks = 160 sysclk cycles at divider 2. A bit is 8 ticks = 16 cycles.
-A frame is: start bit (low), eight data bits LSB first, then the stop bit (high). The stop bit of
-frame N is the `pull` of frame N+1, so it is driven by the instruction `pull side 1 [7]`.
+A frame is 10 bits of 60 cycles, so 600 cycles. The first frame's start bit falls at cycle 68 and the
+second at cycle 668. The trace was decoded with an independent 8n1 decoder (not committed; the same
+method as `decode_uart` in `sw/host/test/progtest.py`): the data bits, sampled at their centres, read
+back as `0xa5` and `0x5a`, LSB first, with the stop bits high.
 
-Expected edges, read from `uart_tx.trace` (pin 0 level, cycle ranges inclusive):
+**Changed in this block.** The previous trace (block 2) used pin 0 and the divider 2.0 with 400
+cycles. Pin 12 and the §3 divider are the block 4 settings, so the trace was regenerated deliberately
+for them. The block 2 edge table (cycles 18 to 322 at divider 2) no longer applies.
 
-| Frame | Bit | Cycles | Level | Value of bit |
-| --- | --- | --- | --- | --- |
-| 0xa5 | start | 18-33 | 0 | |
-| | b0 | 34-49 | 1 | 1 |
-| | b1 | 50-65 | 0 | 0 |
-| | b2 | 66-81 | 1 | 1 |
-| | b3 | 82-97 | 0 | 0 |
-| | b4 | 98-113 | 0 | 0 |
-| | b5 | 114-129 | 1 | 1 |
-| | b6 | 130-145 | 0 | 0 |
-| | b7 | 146-161 | 1 | 1 |
-| | stop | 162-177 | 1 | |
-| 0x5a | start | 178-193 | 0 | |
-| | b0 | 194-209 | 0 | 0 |
-| | b1 | 210-225 | 1 | 1 |
-| | b2 | 226-241 | 0 | 0 |
-| | b3 | 242-257 | 1 | 1 |
-| | b4 | 258-273 | 1 | 1 |
-| | b5 | 274-289 | 0 | 0 |
-| | b6 | 290-305 | 1 | 1 |
-| | b7 | 306-321 | 0 | 0 |
-| | stop | 322-end | 1 | stalls: TX empty, pin stays high |
+**Depends on the model, not only the frame.** The first PIO tick depends on pgsim's divider phase.
+The bit length does not.
 
-Read-back: 0xa5 is 1010 0101, so LSB first is 1,0,1,0,0,1,0,1. 0x5a is 0101 1010, so LSB first is
-0,1,0,1,1,0,1,0. Both match the table. Frame starts are 160 cycles apart (18 and 178).
+## Host script (`host.py`)
 
-Checked by hand against `uart_tx.trace`: the transitions at 18, 34, 50, 66, 82, 114, 130, 146, 178,
-210, 226, 242, 274, 290, 306 and 322 are the only ones, and no bit is shorter than 16 cycles.
+- **FIFO word.** The byte is in bits 7:0 of a 32-bit word. OUT shifts right, so the LSB goes out first.
+  The C code's `pio_sm_put_blocking(pio, sm, c)` is a 32-bit store of the byte, and the host does the
+  same. `putc` masks to the low byte, so an int above 0xFF sends its low byte.
+- **Pins.** `pio_sm_set_pins_with_mask64` and `pio_sm_set_pindirs_with_mask64` are the library's
+  forced SETs (`set_pins_with_mask`, `set_pindirs_with_mask`), so the line idles high and is an output.
+  `pio_gpio_init` is a no-op: the chip's pads are always connected to the PIO.
+- **Divider.** `freq = 8 × baud`, which is `clk_sys / (8 × baud)` at the chip's 60 MHz. The library rounds
+  to 1/256 as pico-sdk does.
+- **FIFO join.** `PIO_FIFO_JOIN_TX` (8 deep), as the C code sets.
+- **Deviations.** The C code's `float` divider is replaced by the integer-fraction rounding of the
+  library (identical result). There is no `sm_config` object: each setting is an `init` argument.
+  The order of `pio_sm_set_pins_with_mask64` relative to `pio_sm_init` is swapped (pins set after
+  init). The SM is disabled for both, so the pin levels are the same.
 
-**Depends on the model, not only the frame.** The first PIO tick is at cycle 2 in pgsim's divider
-phase (the first `pull` runs at cycles 2-17, the start bit begins at 18). The 16-cycle bit length and
-the bit values do not depend on that phase. The absolute cycle of the first tick does, and it is
-V1 item g. The silicon run settles it.
+Tests: `sw/host/test/test_prog_uart.py`. Against `pgsim chip-serve` (the whole-chip model), at
+115,200 and 1,000,000 baud: the pad waveform is sampled every 4 cycles and decoded, and must give the
+bytes pushed. Also: the line idles high after init, and `putc` masks to a byte.
 
-## Host script
+## Regenerate the trace
 
-TODO(block 3): the MicroPython host script that sends these bytes to a real board waits for the
-block 3 host library (`sw/host/`). There is no script here yet.
+```
+cd programs/uart_tx
+pgsim --program uart_tx.json --config uart_tx.config.json --init-instr e001 --init-instr e081 \
+      --tx 0xa5 --tx 0x5a --cycles 1400 --trace > uart_tx.trace
+```
+(`pgsim` is `_build/default/sw/pgsim/cli/pgsim_cli.exe`.)
