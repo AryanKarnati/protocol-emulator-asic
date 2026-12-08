@@ -21,6 +21,7 @@ One directory per protocol (DESIGN.md §16, §18). Each holds:
 | `uart_tx/` | `pico-examples/pio/uart_tx/uart_tx.pio`, tag `sdk-2.3.1` | 8n1 transmit, two bytes |
 | `ws2812/` | `pico-examples/pio/ws2812/ws2812.pio`, tag `sdk-2.3.1` | LED bit stream, two pixels. The file's second program, `ws2812_parallel`, is not tested yet |
 | `spi_target/` | own (not from pico-examples) | SPI mode 0 target, one SM, 16 words. Has `host.py` (self-test on `pgsim chip-serve`). See its NOTES.md for the one-byte TX prefetch and the 5 MHz limit |
+| `i2c_target/` | own (not from pico-examples) | I2C 7-bit target, one SM, 32 words (the full IMEM). The host decides each byte's ACK and next state by a word per byte. Has `host.py` (register-file target; self-test on `pgsim chip-serve`). See its NOTES.md for the word format, the repeated-START limit and the hold requirement |
 
 The upstream commit is `0d62f75bafc2c8120d3276c3343d1a9195e909e9` (see `sw/pgasm/test/corpus/MANIFEST.md`).
 
