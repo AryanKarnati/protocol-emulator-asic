@@ -162,6 +162,7 @@ let create ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.t) =
       ; pins_out = pio_o.pins_out
       ; pins_oe = pio_o.pins_oe
       ; pad_od = regs.pad_od
+      ; pad_inv = regs.pad_inv
       ; sync_bypass = regs.sync_bypass
       ; hostirq_en = regs.hostirq_en
       ; irq = pio_o.irq
@@ -258,6 +259,8 @@ let create ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.t) =
       ; ext2 = uresize regs.ext2 32
       ; ext3 = uresize regs.ext3 32
       ; fdebug_set = regs.fdebug_set
+      ; halt = regs.halt
+      ; step = regs.step
       }
   in
   ignore (Pio_block.O.map2 pio_o pio ~f:(fun w s -> w <== s));

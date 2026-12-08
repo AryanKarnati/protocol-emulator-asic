@@ -8,17 +8,19 @@
 open Chip_case
 
 let st_of seed = Random.State.make [| seed; 0x9E37 |]
+module Isa = Polyglot_isa.Isa
+let enc = Isa.encode
 
 (* The RW registers of chip.md 8.1, for write-then-read-back. *)
 let rw_regs =
-  [ 0x008; 0x020; 0x024; 0x028; 0x038 ]
+  [ 0x008; 0x020; 0x024; 0x028; 0x038; 0x03C; 0x060 ]
 
 let sm_rw_offsets = [ 0x00; 0x04; 0x08; 0x14; 0x18 ]
 
 (* Register addresses the host touches (chip.md 8.1). *)
 let reg_addrs =
   [ 0x000; 0x004; 0x008; 0x00C; 0x010; 0x014; 0x018; 0x01C; 0x020; 0x024; 0x028; 0x02C; 0x030
-  ; 0x034; 0x038 ]
+  ; 0x034; 0x038; 0x03C; 0x060 ]
 ;;
 
 let sm_offsets = [ 0x00; 0x04; 0x08; 0x0C; 0x10; 0x14; 0x18; 0x2C; 0x30; 0x34; 0x38; 0x3C ]
@@ -199,6 +201,18 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
       else Polyglot_lockstep.Gen.generate_raw ~seed:seed' (rint 1000)
     in
     Array.iteri (fun k w -> if w <> 0 then write_op (0x100 + (4 * k)) w) c.Polyglot_lockstep.Case.imem;
+    (* RX bias (block 3 finding): most programs push a word per loop, IN X,32 then PUSH then
+       MOV X, ~X, so the host's RXF reads find data (chip.md 8.3) instead of an empty FIFO. *)
+    if chance 0.7
+    then (
+      let push_loop =
+        [| enc (Isa.In { delay_side = 0; source = In_x; bit_count = 32 })
+         ; enc (Isa.Push { delay_side = 0; if_full = false; block = true })
+         ; enc (Isa.Mov { delay_side = 0; dest = Mov_x; op = Op_invert; source = Ms_x })
+         ; enc (Isa.Jmp { delay_side = 0; cond = Always; addr = 0 })
+        |]
+      in
+      Array.iteri (fun k w -> write_op (0x100 + (4 * k)) w) push_loop);
     for sm = 0 to num_sms - 1 do
       let s = c.Polyglot_lockstep.Case.initial.(sm) in
       let base = 0x200 + (0x40 * sm) in
@@ -269,6 +283,33 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
     write_op (0x218 + (0x40 * sm)) (rint 2)
   in
   let status_poll () = frame (Array.init 8 (fun _ -> rint 2)) in
+  (* DBG_CTRL (chip.md 8.1, engine.md 10): HALT on a random set of SMs (bits of absent SMs are
+     ignored), then STEP writes, forced instructions written to the halted SM's INSTR, and plain
+     writes that keep HALT. A write of HALT with STEP steps each halted SM once. *)
+  let debug_episode () =
+    let hm = 1 + rint 15 in
+    write_op 0x060 hm;
+    for _ = 1 to 1 + rint 8 do
+      match rint 10 with
+      | r when r < 6 -> write_op 0x060 (hm lor ((1 + rint 15) lsl 4))
+      | r when r < 8 -> write_op (0x210 + (0x40 * sm_pick ())) (rint 0x10000)
+      | _ -> write_op 0x060 hm
+    done;
+    if chance 0.5 then write_op 0x060 0
+  in
+  (* PAD_INV (chip.md 8.1, 9.2): an OUT_INV or OE_INV bit, a whole random mask, or none, with PAD_OD
+     set or not, then a read back. *)
+  let pad_inv_op () =
+    let v =
+      match rint 4 with
+      | 0 -> 0
+      | 1 -> 1 lsl (if chance 0.5 then rint 15 else 16 + rint 8)
+      | _ -> r32 () land 0x00FF_7FFF
+    in
+    write_op 0x03C v;
+    if chance 0.5 then write_op 0x024 (if chance 0.5 then 0 else 1 lsl rint 8);
+    read_op ~fixed:false 0x03C 1
+  in
   (* EXT at depth 32 (chip.md 8.1): write with bit 0 set, then read it back, which must be 0. *)
   let ext_check () =
     let addr = 0x218 + (0x40 * sm_pick ()) in
@@ -326,6 +367,7 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
     ext_check ();
     alias_seq ());
   if chance 0.8 then pad_test ();
+  if chance 0.3 then debug_episode ();
   if chance 0.4 then walk_sweep ();
   (* Random operations, until the target length after the prefix. *)
   let loop_start = len () in
@@ -375,6 +417,10 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
     then pin14_op ()
     else if r < 76
     then irq_op ()
+    else if r < 84
+    then debug_episode ()
+    else if r < 86
+    then pad_inv_op ()
     else status_poll ()
   done;
   let cycles = Array.of_list (List.rev !buf) in
@@ -463,6 +509,12 @@ let chip_scenario_names =
   ; "external ui_in[4:0] nonzero"
   ; "bus write to IMEM at or above the IMEM depth"
   ; "bus write to an SM's EXT (PAGE)"
+  ; "HALT on while an SM is enabled (DBG_CTRL, engine.md 10)"
+  ; "STEP taken by a halted, enabled SM"
+  ; "STEP ignored (SM not halted, or not enabled)"
+  ; "forced instruction written to a halted SM"
+  ; "PAD_INV non-zero with PAD_OD clear"
+  ; "PAD_INV non-zero with PAD_OD set"
   ]
 ;;
 
@@ -472,11 +524,21 @@ let chip_scenarios (c : Chip_case.t) : (string * bool) list =
   let m = Chip.create ~num_sms:c.Chip_case.num_sms ~imem_depth:c.Chip_case.imem_depth () in
   let cyc = c.Chip_case.cycles in
   let reads_in_frame = ref 0 in
+  (* DBG_CTRL, CTRL and PAD_INV state as the replay sees it (applied at the end of each write cycle,
+     chip.md 8.2), and the STEP pulse presented in the previous cycle (engine.md 10). *)
+  let present = (1 lsl c.Chip_case.num_sms) - 1 in
+  let halt_l = ref 0 and en_l = ref 0 and step_prev = ref 0 in
+  let pad_inv = ref 0 and pad_od = ref 0 in
   Array.iteri
     (fun k (y : Chip_case.cyc) ->
       if y.Chip_case.rst
       then (
         set 10;
+        halt_l := 0;
+        en_l := 0;
+        step_prev := 0;
+        pad_inv := 0;
+        pad_od := 0;
         Chip.reset m)
       else (
         let obs = Chip.observe m in
@@ -509,6 +571,28 @@ let chip_scenarios (c : Chip_case.t) : (string * bool) list =
         (* HOST_IRQ: uo_out[6] high while pins_out[14] is low, so the pad is the flag (9.2). *)
         if (List.assoc "uo_out" obs lsr 6) land 1 = 1 && (List.assoc "dbg_pins_out" obs lsr 14) land 1 = 0
         then set 9;
+        let running = !halt_l land !en_l land present in
+        let st = !step_prev land present in
+        if running <> 0 then set 18;
+        if st land running <> 0 then set 19;
+        if st land lnot running <> 0 then set 20;
+        if !pad_inv <> 0 && !pad_od = 0 then set 22;
+        if !pad_inv <> 0 && !pad_od <> 0 then set 23;
+        step_prev := 0;
+        if b.Chip.write
+        then (
+          let a = b.Chip.addr and d = b.Chip.wdata in
+          if a = 0x008 then en_l := d land 0xF land present
+          else if a = 0x060
+          then (
+            halt_l := d land 0xF land present;
+            step_prev := (d lsr 4) land 0xF land present)
+          else if a = 0x03C then pad_inv := d land 0x00FF_7FFF
+          else if a = 0x024 then pad_od := d land 0xFF
+          else if a >= 0x200 && a < 0x300 && (a - 0x200) mod 0x40 = 0x10
+          then (
+            let n = (a - 0x200) / 0x40 in
+            if n < c.Chip_case.num_sms && (!halt_l lsr n) land 1 = 1 then set 21));
         ignore k))
     cyc;
   (* Frames and SCK phases from the pin trace. *)
@@ -548,4 +632,27 @@ let chip_scenarios (c : Chip_case.t) : (string * bool) list =
       if v = 0 && len = 1 then set 14)
     sck_runs;
   List.mapi (fun k name -> name, flag.(k)) chip_scenario_names
+;;
+
+(* RX reads of a case (chip.md 8.3): every bus read of an RXFn of a present SM, and how many of them
+   found a word in the FIFO (the reads that pop). For the coverage report. *)
+let rx_read_stats (c : Chip_case.t) : int * int =
+  let m = Chip.create ~num_sms:c.Chip_case.num_sms ~imem_depth:c.Chip_case.imem_depth () in
+  let reads = ref 0 and found = ref 0 in
+  Array.iter
+    (fun (y : Chip_case.cyc) ->
+      if y.Chip_case.rst then Chip.reset m
+      else (
+        let obs = Chip.observe m in
+        let o = Chip.step m ~ui_in:y.Chip_case.ui ~uio_ext:y.Chip_case.uio in
+        let b = o.Chip.bus in
+        if b.Chip.read && b.Chip.addr >= 0x050 && b.Chip.addr < 0x060
+        then (
+          let n = (b.Chip.addr - 0x50) / 4 in
+          if n < c.Chip_case.num_sms
+          then (
+            incr reads;
+            if (List.assoc "dbg_flevel" obs lsr ((8 * n) + 4)) land 0xF > 0 then incr found))))
+    c.Chip_case.cycles;
+  !reads, !found
 ;;

@@ -45,7 +45,7 @@
     --tx
     0x5a
     --cycles
-    400
+    1400
     --trace))))
 
 (rule

@@ -245,9 +245,49 @@ let event_g ~len ~cycles (cycle : int) : (int * Case.event) list G.t =
           [ cycle, Case.Sm_ext (sm, p); cycle, Case.Imem_write ((p * 32) + k, d) ])
     ; G.map sm_g ~f:(fun s -> [ cycle, Case.Rxf_sel s ])
     ; single Case.Reset_low
+    ; (* a HALT level, and a STEP pulse on its own (engine.md 10) *)
+      G.map (int_g 0 15) ~f:(fun m -> [ cycle, Case.Halt m ])
+    ; G.map (int_g 1 15) ~f:(fun m -> [ cycle, Case.Step m ])
     ]
   in
   G.union kinds
+;;
+
+(* One step of a debug episode at [cy]: mostly a STEP, sometimes a forced instruction (which runs
+   while halted, engine.md 10), a PAGE change, a HALT change, or nothing. *)
+let episode_event_g ~len ~cy : (int * Case.event) list G.t =
+  weighted
+    [ 0.6, G.map (int_g 1 15) ~f:(fun m -> [ cy, Case.Step m ])
+    ; 0.15, G.map (G.both sm_g (word_g ~len)) ~f:(fun (s, d) -> [ cy, Case.Instr_write (s, d) ])
+    ; 0.08, G.map (int_g 0 15) ~f:(fun m -> [ cy, Case.Halt m ])
+    ; 0.07, G.map (G.both sm_g (int_g 0 1)) ~f:(fun (sm, p) -> [ cy, Case.Sm_ext (sm, p) ])
+    ; 0.1, ret []
+    ]
+;;
+
+(* A debug episode: HALT on a random set of SMs, then a run of STEPs with gaps of 1 to 5 cycles,
+   so that the halted programs step (one tick per STEP), with forced instructions and PAGE changes
+   in between. Half of the episodes release HALT after the last STEP. *)
+let episode_g ~len ~cycles : (int * Case.event) list G.t =
+  let ( let* ) x f = bind x f in
+  let* c0 = int_g 0 (max 0 (cycles - 2)) in
+  let* hm = int_g 1 15 in
+  let* n = int_g 1 12 in
+  let* gaps = G.all (List.init n (fun _ -> int_g 1 5)) in
+  let times =
+    List.rev
+      (snd
+         (List.fold_left
+            (fun (cur, acc) g ->
+              let cur = cur + g in
+              cur, cur :: acc)
+            (c0, [])
+            gaps))
+  in
+  let* evs = G.all (List.map (fun cy -> episode_event_g ~len ~cy) times) in
+  let last = List.fold_left max c0 times in
+  let* release = weighted [ 0.5, ret []; 0.5, ret [ last + 1, Case.Halt 0 ] ] in
+  ret (((c0, Case.Halt hm) :: List.concat evs) @ release)
 ;;
 
 let events_g ~len ~cycles : (int * Case.event) list G.t =
@@ -286,6 +326,10 @@ let case_g : Case.t G.t =
   let* resets =
     weighted [ 0.85, ret []; 0.15, G.map (int_g 1 (max 1 (cycles - 2))) ~f:(fun c -> [ c, Case.Reset_low ]) ]
   in
+  (* Zero to two debug episodes per case (HALT and STEP, engine.md 10). *)
+  let* episodes =
+    bind (int_g 0 2) (fun k -> G.map (G.all (List.init k (fun _ -> episode_g ~len ~cycles))) ~f:List.concat)
+  in
   let+ events = events_g ~len ~cycles in
   let imem = Array.make Case.imem_words 0 in
   List.iteri (fun i w -> imem.(i) <- w) prog;
@@ -296,7 +340,7 @@ let case_g : Case.t G.t =
     ; initial = Array.of_list initial
     ; initial_sync = sync
     ; cycles
-    ; events = enable0 @ page0 @ resets @ events
+    ; events = enable0 @ page0 @ resets @ events @ episodes
     }
 ;;
 
@@ -327,6 +371,7 @@ let event_bits (ev : Case.event) =
   | Rxf_sel sm -> sm
   | Fdebug_set m -> popcount m
   | Reset_low -> 0
+  | Halt m | Step m -> popcount m
 ;;
 
 let nondefault_regs (c : Case.t) =
@@ -369,6 +414,8 @@ let shrink_event (ev : Case.event) : Case.event list =
   | Case.Fdebug_set m when m <> 0 -> [ Case.Fdebug_set 0 ]
   | Case.Sm_ext (sm, p) when p <> 0 -> [ Case.Sm_ext (sm, 0) ]
   | Case.Rxf_sel s when s <> 0 -> [ Case.Rxf_sel 0 ]
+  | Case.Halt m when m <> 0 -> [ Case.Halt 0 ]
+  | Case.Step m when m <> 0 -> [ Case.Step 0 ]
   | Case.Sm_config (sm, c) ->
     let d = Case.default_cfg in
     (* whole config to default, then one register at a time *)
@@ -634,4 +681,77 @@ let search_all ?(seed = 1) ?sms ~check ~count () =
     | Lockstep.Fail f -> fails := (i, c, f) :: !fails
   done;
   !passed, List.rev !fails, !total_cycles, Sys.time () -. t0
+;;
+
+(* ------------------------------------------------------------------------------------ *)
+(* HALT and STEP coverage (engine.md 10), counted from the inputs of each run cycle. A STEP
+   presented in cycle k-1 is taken in cycle k when the SM is halted and enabled in k, and ignored
+   otherwise (R16). *)
+
+type debug_cov =
+  { cases : int
+  ; cases_halt_running : int (** a case where some SM is halted and enabled in a cycle *)
+  ; steps_presented : int (** STEP bits presented, to a present SM *)
+  ; steps_taken : int (** ticks given to a halted, enabled SM by a STEP *)
+  ; steps_ignored : int (** STEP bits presented while the SM was not halted and enabled *)
+  ; cases_steps_taken : int
+  ; forced_while_halted : int (** forced instructions written to a halted SM *)
+  ; cases_forced_while_halted : int
+  }
+
+let debug_cov_zero =
+  { cases = 0
+  ; cases_halt_running = 0
+  ; steps_presented = 0
+  ; steps_taken = 0
+  ; steps_ignored = 0
+  ; cases_steps_taken = 0
+  ; forced_while_halted = 0
+  ; cases_forced_while_halted = 0
+  }
+;;
+
+let debug_cov_of_case (c : Case.t) : debug_cov =
+  let dense = Case.dense c in
+  let prev_step = ref 0 in
+  let halt_running = ref false and taken = ref 0 and ignored = ref 0 and presented = ref 0 in
+  let forced = ref 0 in
+  for n = Case.load_cycles to Array.length dense - 1 do
+    let i = dense.(n) in
+    if i.Ports.rst_n
+    then (
+      let present = (1 lsl c.Case.num_sms) - 1 in
+      let running = i.Ports.halt land i.Ports.sm_enable land present in
+      if running <> 0 then halt_running := true;
+      let st = !prev_step land present in
+      presented := !presented + popcount st;
+      taken := !taken + popcount (st land running);
+      ignored := !ignored + popcount (st land lnot running);
+      (match i.Ports.instr_write with
+       | Some (sm, _) when sm < c.Case.num_sms && (i.Ports.halt lsr sm) land 1 = 1 -> incr forced
+       | _ -> ());
+      prev_step := i.Ports.step)
+    else prev_step := 0
+  done;
+  { cases = 1
+  ; cases_halt_running = (if !halt_running then 1 else 0)
+  ; steps_presented = !presented
+  ; steps_taken = !taken
+  ; steps_ignored = !ignored
+  ; cases_steps_taken = (if !taken > 0 then 1 else 0)
+  ; forced_while_halted = !forced
+  ; cases_forced_while_halted = (if !forced > 0 then 1 else 0)
+  }
+;;
+
+let debug_cov_add a b =
+  { cases = a.cases + b.cases
+  ; cases_halt_running = a.cases_halt_running + b.cases_halt_running
+  ; steps_presented = a.steps_presented + b.steps_presented
+  ; steps_taken = a.steps_taken + b.steps_taken
+  ; steps_ignored = a.steps_ignored + b.steps_ignored
+  ; cases_steps_taken = a.cases_steps_taken + b.cases_steps_taken
+  ; forced_while_halted = a.forced_while_halted + b.forced_while_halted
+  ; cases_forced_while_halted = a.cases_forced_while_halted + b.cases_forced_while_halted
+  }
 ;;

@@ -6,7 +6,11 @@
 
     The instruction memory has depth 32 or 64. With depth 64, engine [n] fetches
     [IMEM[{PAGE, PC}]], where PAGE is bit 0 of [ext n]. With depth 32 it fetches [IMEM[PC]]
-    and ignores [ext] and [imem_addr[5]]. *)
+    and ignores [ext] and [imem_addr[5]].
+
+    Block 4 (engine.md R16): [halt] is a 4-bit level and [step] a 4-bit pulse, one bit per
+    engine. While halt bit n is 1, engine n's divider tick is replaced by the step pulse of
+    the previous cycle. *)
 
 open Hardcaml
 
@@ -55,6 +59,8 @@ module I : sig
     ; ext2 : 'a
     ; ext3 : 'a
     ; fdebug_set : 'a
+    ; halt : 'a
+    ; step : 'a
     }
   [@@deriving hardcaml]
 end
