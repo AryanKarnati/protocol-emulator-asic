@@ -317,9 +317,23 @@ let create (scope : Scope.t) (i : _ I.t) =
   let in_src_val = mux in_src [ bus; x; y; zero32; zero32; zero32; isr; osr ] in
   let in_n = bit_count in
   let in_data = (in_src_val &: thermo32 in_n) -- "in_data" in
-  let isr_right = (shr_var isr in_n |: shl_var in_data (c6 32 -: in_n)) in
-  let isr_left = (shl_var isr in_n |: in_data) in
-  let isr_new_in = mux2 in_right isr_right isr_left -- "isr_new_in" in
+  (* Shared shifters (no instruction is both IN and OUT, so ISR and OSR never shift in the
+     same cycle). Shifter A moves the ISR (IN) or the OSR (OUT) by the count, in the
+     direction of that instruction: a left shift reverses the operand and the result around
+     one right shift. Shifter B is the data placement of IN with a right ISR shift
+     (in_data moved up by 32 - count), and for OUT with a left shift it is the bits shifted
+     out of the OSR (shr by 32 - count). *)
+  let shift_a_left = mux2 is_in (~:in_right) (~:out_right) -- "shift_a_left" in
+  let shift_a_src = mux2 is_in isr osr in
+  let shift_a_pre = mux2 shift_a_left (reverse shift_a_src) shift_a_src in
+  let shift_a_raw = shr_var shift_a_pre in_n in
+  let shift_a_out = mux2 shift_a_left (reverse shift_a_raw) shift_a_raw -- "shift_a_out" in
+  let shift_b_src = mux2 is_in (reverse in_data) osr in
+  let shift_b_raw = shr_var shift_b_src (c6 32 -: in_n) in
+  let shift_b_out = mux2 is_in (reverse shift_b_raw) shift_b_raw -- "shift_b_out" in
+  let isr_new_in =
+    (shift_a_out |: mux2 in_right shift_b_out in_data) -- "isr_new_in"
+  in
   let isr_cnt_new = sat_add isr_cnt in_n -- "isr_cnt_new" in
   let in_thr_hit = (autopush &: (isr_cnt_new >=: push_thr)) -- "in_thr_hit" in
   let in_stall = (in_now &: in_thr_hit &: i.I.rx_full) -- "in_stall" in
@@ -355,16 +369,8 @@ let create (scope : Scope.t) (i : _ I.t) =
   let out_refill_stall = (out_hit &: ~:(i.I.tx_empty)) -- "out_refill_stall" in
   let out_empty_stall = (out_hit &: i.I.tx_empty) -- "out_empty_stall" in
   let out_run = (out_now &: ~:autopull_hit) -- "out_run" in
-  let out_data =
-    mux2
-      out_right
-      (osr &: thermo32 out_n)
-      (shr_var osr (c6 32 -: out_n))
-    -- "out_data"
-  in
-  let osr_shifted =
-    mux2 out_right (shr_var osr out_n) (shl_var osr out_n) -- "osr_shifted"
-  in
+  let out_data = mux2 out_right (osr &: thermo32 out_n) shift_b_out -- "out_data" in
+  let osr_shifted = shift_a_out -- "osr_shifted" in
   let osr_cnt_after = sat_add osr_cnt out_n -- "osr_cnt_after" in
   let out_refill_after =
     (out_run &: autopull &: (osr_cnt_after >=: pull_thr) &: ~:(i.I.tx_empty))
