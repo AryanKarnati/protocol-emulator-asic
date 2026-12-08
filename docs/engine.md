@@ -74,6 +74,7 @@ Ports exist for 4 SMs whatever `num_sms` is. For an SM `i ≥ num_sms` there is 
 | `fdebug_set` | 32 | pulse | Sets FDEBUG flags, in the `fdebug` layout (H8). Bits outside that layout ([7:4], [15:12], [23:20]) and bits of absent SMs are ignored. The register block uses it for RXUNDER (chip.md §8.3). (Block 3.) |
 | `halt` | 4 | level | DBG_CTRL.HALT (§10). (Block 4.) |
 | `step` | 4 | pulse | DBG_CTRL.STEP (§10). (Block 4.) |
+| `dbg_sel` | 4 | level | Bus address bits [5:2] (chip.md §8.1). Selects the word that `dbg_word`i shows. (Block 4.) |
 
 **Outputs**
 
@@ -92,6 +93,18 @@ Ports exist for 4 SMs whatever `num_sms` is. For an SM `i ≥ num_sms` there is 
 | `dbg_exec_stalled0`…`3` | 1 | EXECCTRL.EXEC_STALLED (§6, F4) |
 | `dbg_phase0`…`3` | 25 | Clock divider phase register, in units of 1/256 cycle (§6, R10) |
 | `dbg_instr0`…`3` | 16 | Combinational. The IMEM word at the SM's fetch address (§9) in this cycle, whatever the SM is doing. `SMn_INSTR` reads it. (Block 3.) |
+| `dbg_word0`…`3` | 32 | Combinational in `dbg_sel`, same cycle. The readable word of SM i at SM offset 4 × `dbg_sel` (below). 0 for i ≥ num_sms. (Block 4.) |
+
+`dbg_word`i by `dbg_sel` (chip.md §8.1 offsets from the SM block):
+
+- 0 (+0x00 CLKDIV), 2 (+0x08 SHIFTCTRL), 5 (+0x14 PINCTRL), 6 (+0x18 EXT): 0. The register block supplies these from its own registers.
+- 1 (+0x04 EXECCTRL): `dbg_exec_stalled`i in bit 31, the other bits 0. The register block supplies bits 30:0.
+- 3 (+0x0C ADDR): `dbg_pc`i, zero-extended.
+- 4 (+0x10 INSTR): `dbg_instr`i, zero-extended.
+- 7 to 10 (+0x1C to +0x28, LCU): 0.
+- 11 to 15 (+0x2C to +0x3C): `dbg_x`i, `dbg_y`i, `dbg_isr`i, `dbg_osr`i, `dbg_cnt`i.
+
+The register block's word for SM i is the configuration value OR `dbg_word`i, and its central multiplexer picks among the four SM words.
 
 A FIFO that is disabled because the other one is joined (datasheet §3.7 FJOIN) has capacity 0. It reads as both full and empty, with level 0. Capacity is always a function of the FJOIN inputs in the current cycle. It is not state, and reset does not change it.
 

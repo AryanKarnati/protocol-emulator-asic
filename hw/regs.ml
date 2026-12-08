@@ -29,38 +29,10 @@ module I = struct
     ; fdebug : 'a [@bits 32]
     ; rxf_data : 'a [@bits 32]
     ; sram_dout : 'a [@bits 32]
-    ; dbg_pc0 : 'a [@bits 5]
-    ; dbg_pc1 : 'a [@bits 5]
-    ; dbg_pc2 : 'a [@bits 5]
-    ; dbg_pc3 : 'a [@bits 5]
-    ; dbg_x0 : 'a [@bits 32]
-    ; dbg_x1 : 'a [@bits 32]
-    ; dbg_x2 : 'a [@bits 32]
-    ; dbg_x3 : 'a [@bits 32]
-    ; dbg_y0 : 'a [@bits 32]
-    ; dbg_y1 : 'a [@bits 32]
-    ; dbg_y2 : 'a [@bits 32]
-    ; dbg_y3 : 'a [@bits 32]
-    ; dbg_isr0 : 'a [@bits 32]
-    ; dbg_isr1 : 'a [@bits 32]
-    ; dbg_isr2 : 'a [@bits 32]
-    ; dbg_isr3 : 'a [@bits 32]
-    ; dbg_osr0 : 'a [@bits 32]
-    ; dbg_osr1 : 'a [@bits 32]
-    ; dbg_osr2 : 'a [@bits 32]
-    ; dbg_osr3 : 'a [@bits 32]
-    ; dbg_cnt0 : 'a [@bits 32]
-    ; dbg_cnt1 : 'a [@bits 32]
-    ; dbg_cnt2 : 'a [@bits 32]
-    ; dbg_cnt3 : 'a [@bits 32]
-    ; dbg_exec_stalled0 : 'a
-    ; dbg_exec_stalled1 : 'a
-    ; dbg_exec_stalled2 : 'a
-    ; dbg_exec_stalled3 : 'a
-    ; dbg_instr0 : 'a [@bits 16]
-    ; dbg_instr1 : 'a [@bits 16]
-    ; dbg_instr2 : 'a [@bits 16]
-    ; dbg_instr3 : 'a [@bits 16]
+    ; dbg_word0 : 'a [@bits 32]
+    ; dbg_word1 : 'a [@bits 32]
+    ; dbg_word2 : 'a [@bits 32]
+    ; dbg_word3 : 'a [@bits 32]
     }
   [@@deriving hardcaml]
 end
@@ -315,34 +287,22 @@ let create ~num_sms ~imem_depth ~sram (i : _ I.t) =
     set (20 + k) i.rxf_data
   done;
   let low_val = mux w (Array.to_list low_entries) in
-  let dbg_pc = [| i.dbg_pc0; i.dbg_pc1; i.dbg_pc2; i.dbg_pc3 |] in
-  let dbg_x = [| i.dbg_x0; i.dbg_x1; i.dbg_x2; i.dbg_x3 |] in
-  let dbg_y = [| i.dbg_y0; i.dbg_y1; i.dbg_y2; i.dbg_y3 |] in
-  let dbg_isr = [| i.dbg_isr0; i.dbg_isr1; i.dbg_isr2; i.dbg_isr3 |] in
-  let dbg_osr = [| i.dbg_osr0; i.dbg_osr1; i.dbg_osr2; i.dbg_osr3 |] in
-  let dbg_cnt = [| i.dbg_cnt0; i.dbg_cnt1; i.dbg_cnt2; i.dbg_cnt3 |] in
-  let dbg_stall = [| i.dbg_exec_stalled0; i.dbg_exec_stalled1; i.dbg_exec_stalled2; i.dbg_exec_stalled3 |] in
-  let dbg_instr = [| i.dbg_instr0; i.dbg_instr1; i.dbg_instr2; i.dbg_instr3 |] in
-  let sm_block k =
-    if k >= n
-    then zero32
-    else (
-      let e = Array.make 16 zero32 in
-      e.(0) <- uresize (clkdiv_q k) 32;
-      e.(1) <- concat_msb [ dbg_stall.(k); select (execctrl_q k) 30 0 ];
-      e.(2) <- uresize (shiftctrl_q k) 32;
-      e.(3) <- uresize dbg_pc.(k) 32;
-      e.(4) <- uresize dbg_instr.(k) 32;
-      e.(5) <- uresize (pinctrl_q k) 32;
-      e.(6) <- uresize (ext_q k) 32;
-      e.(11) <- dbg_x.(k);
-      e.(12) <- dbg_y.(k);
-      e.(13) <- dbg_isr.(k);
-      e.(14) <- dbg_osr.(k);
-      e.(15) <- dbg_cnt.(k);
-      mux off (Array.to_list e))
+  (* The configuration offsets of an SM (chip.md 8.3) come from this block's registers. The
+     engine's word (dbg_word, from pio_block) carries the debug offsets and EXEC_STALLED. The
+     two are zero at each other's offsets, so OR-ing them gives the SM's word. *)
+  let dbg_word = [| i.dbg_word0; i.dbg_word1; i.dbg_word2; i.dbg_word3 |] in
+  let sm_cfg k =
+    let e = Array.make 16 zero32 in
+    e.(0) <- uresize (clkdiv_q k) 32;
+    e.(1) <- concat_msb [ zero 1; select (execctrl_q k) 30 0 ];
+    e.(2) <- uresize (shiftctrl_q k) 32;
+    e.(5) <- uresize (pinctrl_q k) 32;
+    e.(6) <- uresize (ext_q k) 32;
+    mux off (Array.to_list e)
   in
-  let sm_val = mux smn (List.init 4 sm_block) in
+  let sm_val =
+    mux smn (List.init 4 (fun k -> if k >= n then zero32 else sm_cfg k |: dbg_word.(k)))
+  in
   (* Regions are disjoint. IMEM reads 0. *)
   let rdata = mux2 sram_r i.sram_dout (mux2 low low_val (mux2 sm_r sm_val zero32)) in
   { O.rdata

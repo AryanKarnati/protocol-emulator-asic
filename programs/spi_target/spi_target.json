@@ -1,0 +1,50 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "spi_target",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 15,
+			"origin": -1,
+			"usedGPIORanges": 2,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "A0C3", "instruction": "mov    isr, null"},
+				{"hex": "A02B", "instruction": "mov    x, ~null"},
+				{"hex": "8080", "instruction": "pull   noblock"},
+				{"hex": "A037", "instruction": "mov    x, ::osr"},
+				{"hex": "00C4", "instruction": "jmp    pin, 4"},
+				{"hex": "A001", "instruction": "mov    pins, x"},
+				{"hex": "A02B", "instruction": "mov    x, ~null"},
+				{"hex": "6061", "instruction": "out    null, 1"},
+				{"hex": "2090", "instruction": "wait   1 gpio, 16"},
+				{"hex": "00C0", "instruction": "jmp    pin, 0"},
+				{"hex": "4001", "instruction": "in     pins, 1"},
+				{"hex": "8040", "instruction": "push   iffull noblock"},
+				{"hex": "2010", "instruction": "wait   0 gpio, 16"},
+				{"hex": "6001", "instruction": "out    pins, 1"},
+				{"hex": "80C0", "instruction": "pull   ifempty noblock"},
+				{"hex": "0008", "instruction": "jmp    8"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}
