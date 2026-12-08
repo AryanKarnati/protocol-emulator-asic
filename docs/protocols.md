@@ -119,9 +119,13 @@ cocotb tests drive the generated Verilog through the block 3 harness. Programs a
 | `spi` | an SPI target from `cocotbext-spi` (its target base class if needed) | in all four modes and at both rates, the target receives the bytes pushed, and the bytes read back are the ones the target sent |
 | `spi_target` | a second `cocotbext-spi` `SpiMaster` on the protocol pins | full-duplex bytes in both directions at both rates; the filler byte when TX is empty |
 | `i2c` | `cocotbext-i2c` `I2cMemory` | a write and then a read back of the same bytes at both rates, using the `pio_i2c.c` sequences |
-| `i2c_target` | `cocotbext-i2c` `I2cMaster` | writes reach the RX FIFO; reads return the TX bytes, with SCL stretched while TX is empty; another address gets no ACK; write, repeated START, read works |
+| `i2c_target` | `cocotbext-i2c` `I2cMaster`, with the two fixes below | writes reach the RX FIFO; reads return the TX bytes, with SCL stretched while TX is empty; another address gets no ACK; write, repeated START, read works |
 | `ws2812` | sigrok's `rgb_led_ws281x` decoder, and a decoder written from the WS2812B datasheet timing table | colours match; every high and low time is within the datasheet tolerance |
 | `logic_analyser` | the testbench drives a known pattern after the trigger | the captured words equal the pattern |
+
+**`I2cMaster` fixes for `i2c_target` (ruling, 2026-12-08).** cocotbext-i2c 0.1.2's `I2cMaster.recv_bit` reads SDA before it raises SCL, so it samples a target's ACK while SCL is still low, and clock stretching cannot delay that sample. UM10204 §3.1.3 says data is valid while SCL is high, and §3.1.9 says a controller waits while a target stretches SCL. A conforming controller therefore samples after SCL is high. Its bit timing (half bit, then `_bit_t` with SCL high, then half bit) also makes the real SCL period twice the nominal one.
+
+The `i2c_target` tests use a subclass in `test/` that (1) samples SDA after SCL is seen high, and (2) sets its bit time so SCL really runs at 100 and 400 kHz. The subclass is written from UM10204, and the deviation from upstream is stated in its docstring. `i2c` (the chip as controller) still uses the upstream `I2cMemory`.
 
 Also:
 
