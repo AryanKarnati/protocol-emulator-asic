@@ -69,6 +69,8 @@ let create ~num_sms : Dut.port_dut =
     set "irq_force" 8 i.Ports.irq_force;
     set "fdebug_clear" 32 i.Ports.fdebug_clear;
     set "fdebug_set" 32 i.Ports.fdebug_set;
+    set "halt" 4 i.Ports.halt;
+    set "step" 4 i.Ports.step;
     for k = 0 to 3 do
       set (Printf.sprintf "ext%d" k) 32 i.Ports.sm_ext.(k)
     done;

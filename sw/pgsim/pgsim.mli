@@ -121,6 +121,8 @@ type sm =
   ; mutable sticky : pinw
   ; mutable page : int (** SMn_EXT.PAGE, bit 0 (engine.md 9) *)
   ; mutable prev_page : int (** PAGE of the previous cycle (engine.md F8) *)
+  ; mutable halted : bool (** DBG_CTRL.HALT level (engine.md R16) *)
+  ; mutable step_flop : bool (** a STEP was presented in the previous cycle (engine.md R16) *)
   }
 
 type t =
@@ -173,6 +175,9 @@ module Host_op : sig
         { addr : int
         ; data : int
         } (** H9, usable from the next cycle. The address is 6 bits (engine.md 9). *)
+    | Step of int
+      (** R16: one STEP pulse for the SMs in the mask (engine.md 10). It ticks a halted SM in the
+          next cycle, if that SM is halted and enabled then, and is otherwise ignored. *)
 end
 
 type step_result =
@@ -230,6 +235,10 @@ val write_imem : t -> int -> int -> unit
 (** SMn_EXT.PAGE of SM [i] (bit 0 of the level). It applies from the next {!step} and
     {!debug}, because the fetch address is {PAGE, PC} (engine.md 9). *)
 val set_page : t -> int -> int -> unit
+
+(** DBG_CTRL.HALT (engine.md R16): the halt level of each SM in the mask, 0 for the others. It
+    applies from the next {!step}. While halted, an SM's ticks come only from {!Host_op.Step}. *)
+val set_halt : t -> int -> unit
 
 (** Block-level views, for the lockstep harness. Register layouts are in engine.md section 3.
     [fstat] and [flevel] are RP2040 FSTAT and FLEVEL. [fdebug] is RP2040 FDEBUG with the

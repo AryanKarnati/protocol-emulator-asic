@@ -254,6 +254,9 @@ type sm =
   ; mutable sticky : pinw (* OUT_STICKY: last OUT/SET/MOV pin write *)
   ; mutable page : int (* SMn_EXT.PAGE, bit 0 (engine.md 9) *)
   ; mutable prev_page : int (* PAGE of the previous cycle (engine.md F8) *)
+  ; mutable halted : bool (* DBG_CTRL.HALT level for this SM (engine.md R16) *)
+  ; mutable step_flop : bool
+    (* a STEP was presented in the previous cycle (engine.md R16): the tick of a halted SM *)
   }
 
 type t =
@@ -311,6 +314,8 @@ let create () =
       ; sticky = pinw_create ()
       ; page = 0
       ; prev_page = 0
+      ; halted = false
+      ; step_flop = false
       })
   in
   { sms
@@ -855,6 +860,7 @@ module Host_op = struct
         { addr : int
         ; data : int
         }
+    | Step of int (* SM mask: one STEP pulse, engine.md R16 *)
 end
 
 type step_result =
@@ -976,6 +982,7 @@ let step_ex ?(host = []) t =
   let rx_data = ref [] in
   let instrs = ref [] in
   let imem = ref [] in
+  let step_now = ref 0 in
   let pushed = Array.make 4 false in
   let popped = Array.make 4 false in
   List.iter
@@ -1009,7 +1016,8 @@ let step_ex ?(host = []) t =
       | Fdebug_clear m -> fd_mask := !fd_mask lor m
       | Fdebug_set m -> fd_set := !fd_set lor m
       | Fifo_flush m -> flush := !flush lor (m land 0xF)
-      | Imem_write { addr; data } -> imem := (addr land 63, data land 0xFFFF) :: !imem)
+      | Imem_write { addr; data } -> imem := (addr land 63, data land 0xFFFF) :: !imem
+    | Step m -> step_now := !step_now lor (m land 0xF))
     host;
   (* F8: a change of PAGE since the previous cycle abandons the IMEM instruction in progress. Its
      side-set flag, IRQ wait and IMEM stall reason are ignored, so a fresh attempt starts from
@@ -1028,6 +1036,9 @@ let step_ex ?(host = []) t =
   Array.iteri
     (fun i sm ->
       let tick = divider_tick sm in
+      (* R16: a halted SM's tick is the STEP pulse of the previous cycle; its divider tick is
+         discarded, and the divider itself runs on. *)
+      let tick = if sm.halted then sm.step_flop else tick in
       let bodyw = pinw_create () in
       let sidew = pinw_create () in
       let kind = run_sm t sm ~tick ~synced ~irq_snap ~bodyw ~sidew ~setw ~clrw in
@@ -1112,6 +1123,8 @@ let step_ex ?(host = []) t =
              }))
     t.sms;
   Array.iter (fun sm -> sm.prev_page <- sm.page) t.sms;
+  (* R16: a STEP presented in this cycle ticks the SM in the next one, whatever HALT is then. *)
+  Array.iteri (fun i sm -> sm.step_flop <- bit !step_now i = 1) t.sms;
   t.cycle <- t.cycle + 1;
   { pads = pad; rx_data = List.rev !rx_data }
 ;;
@@ -1228,6 +1241,10 @@ let write_imem t addr data = t.imem.(addr land 63) <- data land 0xFFFF
 (* SMn_EXT.PAGE (bit 0 of EXT) for SM [i]. A level: it applies to the fetch of the next step
    (engine.md 9). *)
 let set_page t i v = (host_sm t i).page <- v land 1
+
+(* DBG_CTRL.HALT (engine.md R16): the level of each SM in the mask. It applies from the next
+   {!step}, and a change takes no tick of its own. *)
+let set_halt t mask = Array.iteri (fun i sm -> sm.halted <- bit mask i = 1) t.sms
 
 (* ------------------------------------------------------------------------------------ *)
 (* Debug view, for the block 2 lockstep harness. *)
