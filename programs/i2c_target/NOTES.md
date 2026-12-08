@@ -131,7 +131,7 @@ falling edge. A fully conformant receiver would need a delayed SCL re-check plus
 3 more words. There is no room in the 32-word IMEM, so this is a documented deviation, not a fix.
 
 pgsim measurement at divider 2 (write then STOP; controller hold after SCL falls, in sysclk cycles;
-the sweep script is not committed: one pgsim run per (H, hold)). Every phase of the poll loop is covered (H mod 10 = 0 to 9):
+`hold_sweep.py`: run it from the repository root, `python3 programs/i2c_target/hold_sweep.py`; it prints one line per (H, hold) and the table below is its output). Every phase of the poll loop is covered (H mod 10 = 0 to 9):
 
 | hold (cycles) | 400 kHz, H = 70 to 79 | 100 kHz, H = 296 to 305 |
 | --- | --- | --- |
