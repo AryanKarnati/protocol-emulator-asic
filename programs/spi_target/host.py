@@ -66,6 +66,12 @@ class SpiTarget(object):
                 raise RuntimeError("TX FIFO full: read the frames first")
             self.sm.put((b & 0xFF) << 24)
 
+    def recover(self):
+        """Resynchronise after a partial byte: force `jmp sync` (word 0 at the load offset) while
+        CS_N is high. That drops the partial byte's bits and the word prefetched in OSR, and loads
+        the next TX word (NOTES.md, frame rules). Call it after every partial frame."""
+        self.sm.exec(0x0000 | self.loaded.offset)
+
     def received(self):
         """Pop every received byte (RX FIFO, oldest first)."""
         out = []
@@ -104,7 +110,22 @@ def _selftest(pgsim_path):
         got = ctl.frame([0x6B])
         assert got == [0x7E], got
         assert spi.received() == [0x6B]
-        print("spi_target self-test: 4 frames OK")
+
+        # Frame 5: a partial byte with CS_N high and SCK low (no abort), then recover(). The next
+        # frame must be aligned: it sends the TX head loaded by recover() and receives its byte.
+        spi.send([0x11, 0x22])
+        ctl.partial([1, 1, 1])
+        spi.recover()
+        ctl.idle(20)
+        got = ctl.frame([0x6B])
+        assert got == [0x11], got
+        assert spi.received() == [0x6B], spi.received()
+        # 0x22 was prefetched by the byte boundary inside frame 5 (the 7th falling edge), so the
+        # next frame sends it.
+        got = ctl.frame([0x00])
+        assert got == [0x22], got
+        assert spi.received() == [0x00]
+        print("spi_target self-test: 6 frames OK (frame 5: partial byte, recover, aligned)")
     finally:
         t.close()
 
