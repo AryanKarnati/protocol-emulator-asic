@@ -43,6 +43,11 @@ while read -r idx mut; do
     elif [ $rc -eq 124 ]; then
       verdict=FAIL
       echo "TIMEOUT on $(basename "$c")" > "$job/first_mismatch.txt"
+    elif grep -q '%Error' "$job/vlock.out"; then
+      # The DUT aborted mid-run (a Verilator assertion, e.g. a violated synthesis parallel_case):
+      # a visible difference from the model, not a bench fault.
+      verdict=FAIL
+      cp "$job/vlock.out" "$job/first_mismatch.txt"
     else
       verdict=ERROR
     fi

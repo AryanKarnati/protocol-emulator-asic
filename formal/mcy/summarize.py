@@ -64,20 +64,21 @@ def main():
     killed = [e for e in mutants if any(e["v"].get(b) == "FAIL" for b in BENCHES)]
     both = [e for e in mutants if all(e["v"].get(b) == "FAIL" for b in BENCHES)]
     surv = [e for e in mutants if all(e["v"].get(b) == "PASS" for b in BENCHES)]
-    errs = [e for e in mutants if "ERROR" in e["v"].values() or "MISSING" in
-            [e["v"].get(b, "MISSING") for b in BENCHES]]
-    print("overall   killed %d of %d (%.1f%%); survived %d; errors or missing %d" % (
+    # Partition: killed (some bench FAIL), survived (both PASS), undecided (the rest: an ERROR or
+    # MISSING with no FAIL). A mutant killed by one bench is never also counted as undecided.
+    errs = [e for e in mutants if e not in killed and e not in surv]
+    print("overall   killed %d of %d (%.1f%%); survived %d; undecided %d" % (
         len(killed), n, 100.0 * len(killed) / n if n else 0.0, len(surv), len(errs)))
     print("killed by both benches: %d; only cocotb: %d; only lockstep: %d" % (
         len(both),
-        sum(1 for e in mutants if e["v"].get("cocotb") == "FAIL" and e["v"].get("lockstep") != "FAIL"),
-        sum(1 for e in mutants if e["v"].get("lockstep") == "FAIL" and e["v"].get("cocotb") != "FAIL")))
+        sum(1 for e in mutants if e["v"].get("cocotb") == "FAIL" and e["v"].get("lockstep") == "PASS"),
+        sum(1 for e in mutants if e["v"].get("lockstep") == "FAIL" and e["v"].get("cocotb") == "PASS")))
     print("")
     print("survivors (both benches pass): %d" % len(surv))
     for e in surv:
         print(line_for(e))
     print("")
-    print("errors or missing (not counted as kills): %d" % len(errs))
+    print("undecided (not killed, not both PASS; an ERROR or MISSING verdict): %d" % len(errs))
     for e in errs:
         print("  %s  %s  %s" % (e["id"], e["v"], e["mut"]))
 
