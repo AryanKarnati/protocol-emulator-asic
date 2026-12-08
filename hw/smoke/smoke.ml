@@ -1014,7 +1014,8 @@ let section3_inputs =
     ; "irq_clear", 8; "irq_force", 8; "fdebug_clear", 32; "txf_push", 1; "txf_sm", 2
     ; "txf_data", 32; "rxf_pop", 1; "rxf_sm", 2; "instr_write", 1; "instr_sm", 2
     ; "instr_data", 16; "imem_write", 1; "imem_addr", 6; "imem_data", 16
-    ; "ext0", 32; "ext1", 32; "ext2", 32; "ext3", 32; "fdebug_set", 32 ]
+    ; "ext0", 32; "ext1", 32; "ext2", 32; "ext3", 32; "fdebug_set", 32
+    ; "halt", 4; "step", 4 ]
 ;;
 
 let section3_outputs =

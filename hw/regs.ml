@@ -112,6 +112,9 @@ module O = struct
     ; imem_data : 'a [@bits 16]
     ; sram_wr : 'a
     ; sram_addr : 'a [@bits 9]
+    ; halt : 'a [@bits 4]
+    ; step : 'a [@bits 4]
+    ; pad_inv : 'a [@bits 24]
     }
   [@@deriving hardcaml]
 end
@@ -126,10 +129,13 @@ let shiftctrl_mask = 0xFFFF0000
 let shiftctrl_reset = 0x000C0000
 let pinctrl_reset = 0x14000000
 
+(* PAD_INV write mask (chip.md 8.1): OUT_INV [14:0] and OE_INV [23:16]. Bit 15 is 0. *)
+let pad_inv_mask = 0xFF7FFF
+
 (* HWCFG: [5:0] FIFO depth 4, [11:8] SMs, [22:16] IMEM depth, [24] LCU (0),
-   [25] SRAM (0), [31:28] version 1. *)
+   [25] SRAM (0), [31:28] version 2 (block 4: DBG_CTRL and PAD_INV). *)
 let hwcfg_value ~num_sms ~imem_depth ~sram =
-  4 lor (num_sms lsl 8) lor (imem_depth lsl 16) lor (if sram then 1 lsl 25 else 0) lor (1 lsl 28)
+  4 lor (num_sms lsl 8) lor (imem_depth lsl 16) lor (if sram then 1 lsl 25 else 0) lor (2 lsl 28)
 ;;
 
 let bitof x k = select x k k
@@ -187,6 +193,18 @@ let create ~num_sms ~imem_depth ~sram (i : _ I.t) =
   let pad_od_q = rreg ~width:8 ~reset:0 ~enable:(wr_low 9) (select wd 7 0) in
   let sync_q = rreg ~width:24 ~reset:0 ~enable:(wr_low 10) (select wd 23 0) in
   let scratch_q = rreg ~width:32 ~reset:0 ~enable:(wr_low 14) wd in
+  let pad_inv_q =
+    rreg ~width:24 ~reset:0 ~enable:(wr_low 15) (select wd 23 0 &: of_int ~width:24 pad_inv_mask)
+  in
+  (* DBG_CTRL (0x060, chip.md 8.1): HALT [3:0] is stored, for present engines only. STEP
+     [7:4] is a write-1 pulse for a present engine, in the write cycle (engine.md R16). *)
+  let halt_present = (1 lsl n) - 1 in
+  let halt_q =
+    rreg ~width:4 ~reset:0 ~enable:(wr_low 24) (select wd 3 0 &: of_int ~width:4 halt_present)
+  in
+  let step_pulse =
+    vec_lsb (List.init 4 (fun k -> if k >= n then gnd else wr_low 24 &: bitof wd (4 + k)))
+  in
   (* Per-SM configuration. Absent SMs get constant zero. *)
   let zero32 = zero 32 in
   let per_sm k =
@@ -291,6 +309,8 @@ let create ~num_sms ~imem_depth ~sram (i : _ I.t) =
   set 12 i.pins_out;
   set 13 i.pins_oe;
   set 14 scratch_q;
+  set 15 (uresize pad_inv_q 32);
+  set 24 (uresize halt_q 32);
   for k = 0 to n - 1 do
     set (20 + k) i.rxf_data
   done;
@@ -370,6 +390,9 @@ let create ~num_sms ~imem_depth ~sram (i : _ I.t) =
   ; imem_data = select wd 15 0
   ; sram_wr = wr &: sram_r
   ; sram_addr = select a 10 2 ^: of_int ~width:9 0x100
+  ; halt = halt_q
+  ; step = step_pulse
+  ; pad_inv = pad_inv_q
   }
 ;;
 

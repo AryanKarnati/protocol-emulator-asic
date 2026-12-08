@@ -55,6 +55,8 @@ module I = struct
     ; ext2 : 'a [@bits 32]
     ; ext3 : 'a [@bits 32]
     ; fdebug_set : 'a [@bits 32]
+    ; halt : 'a [@bits 4]
+    ; step : 'a [@bits 4]
     }
   [@@deriving hardcaml]
 end
@@ -193,6 +195,8 @@ let create ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
         ; irq_q = irq_w
         ; imem_abandon = imem_hit_w
         ; page = (if paged then bitof exts.(k) 0 else gnd)
+        ; halt = bitof i.halt k
+        ; step = bitof i.step k
         }
     in
     (* Fetch address: {PAGE, PC} with depth 64 (PAGE is ext bit 0, this cycle), PC alone
@@ -313,7 +317,15 @@ let create ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
           @ if k >= n || not paged then [ exts.(k) ] else [])
         [ 0; 1; 2; 3 ]
     in
-    List.fold_left (fun acc s -> acc ^: s) (zero 32) absent
+    (* The halt and step bits of an absent engine are sunk here too (engine.md R16, section
+       3). Present engines read theirs. *)
+    let absent_dbg =
+      List.filter_map
+        (fun k ->
+           if k < n then None else Some (uresize (concat_msb [ bitof i.halt k; bitof i.step k ]) 32))
+        [ 0; 1; 2; 3 ]
+    in
+    List.fold_left (fun acc s -> acc ^: s) (zero 32) (absent @ absent_dbg)
   in
   let absent_zero w = (uresize absent_sink w ^: uresize absent_sink w) in
   let pick k w f = if k < n then f (eng k).sm else absent_zero w in

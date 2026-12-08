@@ -43,6 +43,8 @@ module I = struct
     ; irq_q : 'a [@bits 8]
     ; imem_abandon : 'a
     ; page : 'a
+    ; halt : 'a
+    ; step : 'a
     }
   [@@deriving hardcaml]
 end
@@ -201,7 +203,11 @@ let create (scope : Scope.t) (i : _ I.t) =
       ; restart = i.clkdiv_restart
       }
   in
-  let tick = clk_out.tick in
+  (* DBG_CTRL (engine.md R16). While halted, the divider tick is replaced by the step
+     pulse of the previous cycle, held in one flop that resets to 0. The flop is not
+     touched by restart. *)
+  let step_q = reg (mkr ~width:1 ~reset_to:gnd) i.step -- "step_q" in
+  let tick = mux2 i.halt step_q clk_out.tick -- "tick" in
   (* Which attempt, if any, this cycle. *)
   let forced_act = (latch_valid &: latch_forced) -- "forced_act" in
   let tick_en = (i.enable &: tick) -- "tick_en" in
