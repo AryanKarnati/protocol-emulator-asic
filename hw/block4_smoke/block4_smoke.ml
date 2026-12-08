@@ -281,7 +281,18 @@ let test_engine () =
   in
   expect_ints "E8 absent SM bits of HALT and STEP do nothing" (pcs outs 0)
     (List.init 16 (fun c -> c mod 3));
-  expect_int "E8 absent SM 1 reads 0" (pc_of outs.(15) 1) 0
+  expect_int "E8 absent SM 1 reads 0" (pc_of outs.(15) 1) 0;
+  (* E9. SM_RESTART does not touch the stored STEP (engine.md R16). A step and a restart
+     of SM 0 in the same cycle 2 give one tick in cycle 3, so pc becomes 1 from cycle 4. *)
+  let b = pio_make () in
+  pio_load b [ 0xE001; 0xE000; 0x0000 ];
+  level b "halt" 1;
+  level b "sm_enable" 1;
+  let outs =
+    run b 8 ~pulses:(fun c -> if c = 2 then [ "step", 1; "sm_restart", 1 ] else [])
+  in
+  expect_ints "E9 restart in the step cycle does not cancel the step tick"
+    (pcs outs 0) [ 0; 0; 0; 0; 1; 1; 1; 1 ]
 ;;
 
 (* Every num_sms and IMEM depth has the halt and step inputs (engine.md section 3). *)

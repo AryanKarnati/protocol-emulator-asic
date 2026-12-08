@@ -54,9 +54,10 @@ The `chip` warnings are the `pio_block` ones above (COMBDLY, the `vdd` constants
 unused EXECCTRL, SHIFTCTRL and EXT bits), so nothing new comes from the link, the register
 block or the pins.
 
-The top `polyglot` (`src/polyglot.v`, the committed file) gives 46 warnings: 28 COMBDLY, 1
-DECLFILENAME and 17 UNUSEDSIGNAL. That is the chip's list plus one unused bit at the top
-level, a Hardcaml constant. The top adds no logic of its own beyond the reset
+The top `polyglot` (`src/polyglot.v`, the committed file at `a642729`) gives 45 warnings: 26
+COMBDLY, 1 DECLFILENAME and 18 UNUSEDSIGNAL, re-measured in block 4 with Verilator 5.055 and
+the same flags. The block 3 numbers were 46 (28/1/17) and were wrong. The top's unused bits
+are Hardcaml constants at the top level. The top adds no logic of its own beyond the reset
 synchroniser, and its ports match `src/project.v`.
 
 # Verilator lint, chip and top (block 4)
