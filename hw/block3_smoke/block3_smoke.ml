@@ -577,18 +577,19 @@ let test_regs () =
   let o = wr rg 0x21C 0x0 in
   expect_int "R6 LCU write sends no pulse" (out_of o "instr_write") 0;
   (* R7: DBG reads. EXECCTRL was masked to 0x7FFFFF9F above. *)
-  level rg "dbg_x0" 0xDEAD;
-  level rg "dbg_pc0" 0x1F;
-  level rg "dbg_instr0" 0xE0A1;
-  level rg "dbg_exec_stalled0" 1;
-  level rg "dbg_cnt0" 0x01020304;
-  level rg "dbg_isr1" 0x77;
-  expect_int "R7 DBG_X" (rd rg 0x22C) 0xDEAD;
-  expect_int "R7 ADDR is the PC" (rd rg 0x20C) 0x1F;
-  expect_int "R7 INSTR reads the fetch word" (rd rg 0x210) 0xE0A1;
-  expect_int "R7 EXECCTRL bit 31 reads EXEC_STALLED" (rd rg 0x204) 0xFFFFFF9F;
-  expect_int "R7 DBG_CNT" (rd rg 0x23C) 0x01020304;
-  expect_int "R7 SM1 DBG_ISR" (rd rg 0x274) 0x77;
+  (* The engine's dbg_word0..3 (pio_block, selected by the bus address) are set per read,
+     as the chip does. The register block ORs in the configuration bits, which are 0 here. *)
+  let dbg_read k word addr =
+    level rg (Printf.sprintf "dbg_word%d" k) word;
+    rd rg addr
+  in
+  expect_int "R7 DBG_X" (dbg_read 0 0xDEAD 0x22C) 0xDEAD;
+  expect_int "R7 ADDR is the PC" (dbg_read 0 0x1F 0x20C) 0x1F;
+  expect_int "R7 INSTR reads the fetch word" (dbg_read 0 0xE0A1 0x210) 0xE0A1;
+  expect_int "R7 EXECCTRL bit 31 reads EXEC_STALLED" (dbg_read 0 0x80000000 0x204) 0xFFFFFF9F;
+  expect_int "R7 DBG_CNT" (dbg_read 0 0x01020304 0x23C) 0x01020304;
+  expect_int "R7 SM1 DBG_ISR" (dbg_read 1 0x77 0x274) 0x77;
+  List.iter (fun k -> level rg (Printf.sprintf "dbg_word%d" k) 0) [ 0; 1; 2; 3 ];
   level rg "dbg_exec_stalled0" 0;
   expect_int "R7 EXECCTRL bit 31 follows the stall" (rd rg 0x204) 0x7FFFFF9F;
   (* R8: absent SMs, with 2 SMs. *)

@@ -287,8 +287,22 @@ let create ~num_sms ~imem_depth ~sram (i : _ I.t) =
     set (20 + k) i.rxf_data
   done;
   let low_val = mux w (Array.to_list low_entries) in
+  (* The configuration offsets of an SM (chip.md 8.3) come from this block's registers. The
+     engine's word (dbg_word, from pio_block) carries the debug offsets and EXEC_STALLED. The
+     two are zero at each other's offsets, so OR-ing them gives the SM's word. *)
   let dbg_word = [| i.dbg_word0; i.dbg_word1; i.dbg_word2; i.dbg_word3 |] in
-  let sm_val = mux smn (List.init 4 (fun k -> if k >= n then zero32 else dbg_word.(k))) in
+  let sm_cfg k =
+    let e = Array.make 16 zero32 in
+    e.(0) <- uresize (clkdiv_q k) 32;
+    e.(1) <- concat_msb [ zero 1; select (execctrl_q k) 30 0 ];
+    e.(2) <- uresize (shiftctrl_q k) 32;
+    e.(5) <- uresize (pinctrl_q k) 32;
+    e.(6) <- uresize (ext_q k) 32;
+    mux off (Array.to_list e)
+  in
+  let sm_val =
+    mux smn (List.init 4 (fun k -> if k >= n then zero32 else sm_cfg k |: dbg_word.(k)))
+  in
   (* Regions are disjoint. IMEM reads 0. *)
   let rdata = mux2 sram_r i.sram_dout (mux2 low low_val (mux2 sm_r sm_val zero32)) in
   { O.rdata

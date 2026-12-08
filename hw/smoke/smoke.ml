@@ -1015,7 +1015,7 @@ let section3_inputs =
     ; "txf_data", 32; "rxf_pop", 1; "rxf_sm", 2; "instr_write", 1; "instr_sm", 2
     ; "instr_data", 16; "imem_write", 1; "imem_addr", 6; "imem_data", 16
     ; "ext0", 32; "ext1", 32; "ext2", 32; "ext3", 32; "fdebug_set", 32
-    ; "halt", 4; "step", 4 ]
+    ; "halt", 4; "step", 4; "dbg_sel", 4 ]
 ;;
 
 let section3_outputs =
@@ -1027,6 +1027,7 @@ let section3_outputs =
   @ List.init 4 (fun k -> Printf.sprintf "dbg_exec_stalled%d" k, 1)
   @ List.init 4 (fun k -> Printf.sprintf "dbg_phase%d" k, 25)
   @ List.init 4 (fun k -> Printf.sprintf "dbg_instr%d" k, 16)
+  @ List.init 4 (fun k -> Printf.sprintf "dbg_word%d" k, 32)
 ;;
 
 (* engine.md section 3: every port exists in the Cyclesim simulation for every num_sms (1 to
@@ -1053,6 +1054,62 @@ let port_check () =
         in
         check "input" section3_inputs ins;
         check "output" section3_outputs outs
+      done)
+    [ 32; 64 ]
+;;
+
+(* engine.md section 3 (dbg_word): for every dbg_sel value and every present engine,
+   dbg_word_k is the readable word at SM offset 4 * dbg_sel, built from the same engine's
+   inputs and dbg_* outputs. Absent engines read 0. Checked at both IMEM depths, with the
+   engines running so the debug values change. *)
+let dbg_word_expected tb k sel =
+  let go name = get tb name in
+  match sel with
+  | 0 | 2 | 5 | 6 -> 0 (* configuration: supplied by the register block *)
+  | 1 -> go (Printf.sprintf "dbg_exec_stalled%d" k) lsl 31
+  | 3 -> go (Printf.sprintf "dbg_pc%d" k)
+  | 4 -> go (Printf.sprintf "dbg_instr%d" k)
+  | 7 | 8 | 9 | 10 -> 0
+  | 11 -> go (Printf.sprintf "dbg_x%d" k)
+  | 12 -> go (Printf.sprintf "dbg_y%d" k)
+  | 13 -> go (Printf.sprintf "dbg_isr%d" k)
+  | 14 -> go (Printf.sprintf "dbg_osr%d" k)
+  | _ -> go (Printf.sprintf "dbg_cnt%d" k)
+;;
+
+let dbg_word_check () =
+  List.iter
+    (fun imem_depth ->
+      for n = 1 to 4 do
+        let tb = make_depth ~num_sms:n ~imem_depth in
+        for a = 0 to 31 do
+          load_imem tb a (0xE000 lor (a * 0x2B land 0x1FFF))
+        done;
+        for k = 0 to n - 1 do
+          configure tb ~sm:k ~clkdiv:(clkdiv_1 + (k lsl 8)) ~execctrl:execctrl_default
+            ~shiftctrl:shiftctrl_default ~pinctrl_v:(pinctrl ~set_count:(1 + k) ())
+        done;
+        run tb 40
+          ~f:(fun c () ->
+            set tb "sm_enable" ((1 lsl n) - 1);
+            for k = 0 to 3 do
+              set tb (Printf.sprintf "ext%d" k) (c + k)
+            done)
+          ~check:(fun _ () ->
+            for sel = 0 to 15 do
+              set tb "dbg_sel" sel;
+              Cyclesim.cycle_check tb.sim;
+              Cyclesim.cycle_before_clock_edge tb.sim;
+              for k = 0 to 3 do
+                let want = if k >= n then 0 else dbg_word_expected tb k sel in
+                expect
+                  (Printf.sprintf "dbg_word%d sel=%d num_sms=%d depth=%d" k sel n imem_depth)
+                  ~cyc:tb.now
+                  (get tb (Printf.sprintf "dbg_word%d" k))
+                  want
+              done
+            done)
+          ()
       done)
     [ 32; 64 ]
 ;;
@@ -2013,6 +2070,7 @@ let () =
   clkdiv_int0_restart ();
   pin_priority_four ();
   port_check ();
+  dbg_word_check ();
   r11_latch_flag ();
   restart_clears_sticky ();
   flush_with_push ();
