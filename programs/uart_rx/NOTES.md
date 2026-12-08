@@ -43,6 +43,10 @@ at the end reads `rx=2`: two bytes pushed, the framing error's byte not among th
 on the line (`stall=wait_pin`) for the next start bit. The bytes themselves are checked on the chip
 model by the host test (below), because pgsim's trace has no RX data.
 
+## Pin configuration difference (SET)
+
+The config's PINCTRL has SET_BASE 19 and SET_COUNT 1, so the trace's `set pindirs, 0` at init addresses pin 19 alone. `host.py` leaves SET at the default (base 0, count 0), as the C init does: its only SET use is the pin direction, which `pio_sm_set_consecutive_pindirs` and the library's `set_pindirs_with_mask` set by a forced SET with a one-pin SET window and restore afterwards. The trace's init instruction stands for that forced SET. The config is not changed to match `host.py`, because that would change what the trace's `set pindirs` does.
+
 ## Host script (`host.py`)
 
 - **FIFO word.** The RX word is `ISR` with the byte shifted in from the top: the byte is in bits 31:24,
