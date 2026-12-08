@@ -227,7 +227,7 @@ All addresses are byte addresses. Anything not listed reads 0 and ignores writes
 | 0x03C | `PAD_INV` | RW | 0 | Mask `0x00FF7FFF`. [14:0] OUT_INV: invert the level of program pin i at its pad (pins 0 to 7 are `uio`, 8 to 14 are `uo_out[6:0]`). [23:16] OE_INV: invert the direction of `uio[i]`. RP2040 `GPIOx_CTRL` OUTOVER and OEOVER = INVERT. §9.2. (Block 4.) |
 | 0x040 + 4n | `TXFn` | W | | Push to TX FIFO n. Reads 0. |
 | 0x050 + 4n | `RXFn` | R | | Pop RX FIFO n (§8.3) |
-| 0x060 | `DBG_CTRL` | RW | 0 | [3:0] HALT: level, `pio_block.halt`. [7:4] STEP: write 1 for a `pio_block.step` pulse in the write cycle; reads 0. engine.md §10. (Block 4.) |
+| 0x060 | `DBG_CTRL` | RW | 0 | [3:0] HALT: level, `pio_block.halt`. [7:4] STEP: write 1 for a `pio_block.step` pulse in the write cycle; reads 0. Every write stores all four HALT bits, as `CTRL` does SM_ENABLE, so to step a halted SM write its HALT bit and its STEP bit together; a STEP-only write releases it. engine.md §10. (Block 4.) |
 | 0x100 + 4k | `IMEM[k]` | W | not reset | [15:0]. Write-only, as RP2040 `INSTR_MEM`. Reads 0. A write with k ≥ IMEM depth has no effect. |
 | 0x200 + 0x40n | SMn block | | | Below |
 | 0x400 to 0xBFC | `SRAM` | RW | not reset | §8.4. Unmapped when SRAM is absent. |

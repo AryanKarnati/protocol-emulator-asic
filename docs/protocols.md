@@ -81,6 +81,7 @@ Some pico-examples init code uses RP2040 features this chip does not have. Do th
 - While CS_N is high it ignores SCK and MOSI.
 - Each received byte goes to the RX FIFO. Each byte sent comes from the TX FIFO.
 - If the TX FIFO is empty when a byte starts, it sends a fixed filler byte (documented). It never loses a received byte because of that.
+- Each byte is loaded from the TX FIFO at the previous byte boundary (or at enable, or after an abort), because MISO must hold the first bit before the first SCK edge. A word pushed after that boundary is sent from the next byte, so the host pushes a frame's first byte before the frame. (Ruling, 2026-12-08.)
 - If the RX FIFO is full, the byte is dropped and RXSTALL is set (engine.md R7).
 - MISO holds the first bit before the first rising edge of SCK after CS_N falls, given at least one SCK half-period from CS_N low to that edge. It changes only after falling edges.
 - Frames in the tests are whole bytes. Document what a partial byte does.
@@ -88,12 +89,13 @@ Some pico-examples init code uses RP2040 features this chip does not have. Do th
 
 **`i2c_target` (own).** An I2C target with a 7-bit address that the host sets at start-up. It runs on one or two SMs and fits the 32-word IMEM.
 
-- It detects START, repeated START and STOP.
+- It detects START, repeated START and STOP. Repeated START and STOP need only be detected where UM10204 lets a conforming controller send them: during the first SCL-high after a byte's ACK/NACK clock. A START or STOP inside a byte is a bus error; document what the program does then (not tested). (Ruling, 2026-12-08.)
 - It ACKs its own address and ignores every other address (no ACK, no SDA activity) until the next START or STOP.
 - **Writes.** It ACKs every data byte and puts it in the RX FIFO, with enough marking for the host to find transfer boundaries.
 - **Reads.** It sends bytes from the TX FIFO. It holds SCL low, which stretches the clock, while the TX FIFO is empty, and continues when the host pushes a byte. The controller's NACK ends the read.
 - It handles write, then repeated START, then read: the register-read pattern.
 - Open-drain uses PINDIRS, `PAD_OD` or `PAD_INV`, whichever the program needs. Document which.
+- It may stretch SCL to wait for the host, for example to let the host decide ACK or NACK for the address. Document the host's latency budget.
 
 **Expected traces.** Each program has a `pgsim` trace for a short fixed stimulus, as in block 2. The trace is a regression record, not the correctness check: correctness comes from §5.
 
