@@ -84,7 +84,9 @@ Let the SCK rising edge be at cycle r and the falling edge at cycle f = r + 6 (5
 - `pull ifempty` at r + 11, then `jmp bit`. The next `wait 1` enters at r + 13, before the next
   high phase begins at r + 15. It is level-based, so it passes at the rising edge.
 
-**Limit: SCK up to 5 MHz at 60 MHz (period 12 cycles, 50% duty).** At 6 MHz (period 10) the MISO
+**Rates: 1 MHz and 5 MHz. Limit: SCK up to 5 MHz at 60 MHz (period 12 cycles, 50% duty), with the
+input synchronisers on.** The 1 MHz case uses the same code with a longer period; the stimulus in
+this file runs at 5 MHz only. At 6 MHz (period 10) the MISO
 change lands on the rising edge itself (checked with pgsim at 6 MHz: the change for bit 1 is at
 cycle 115, the rising edge is at cycle 115). The rate is set by the input synchronisers. With
 `INPUT_SYNC_BYPASS` set on pins 16 and 18 the input latency is 1, and the same arithmetic gives
@@ -104,8 +106,8 @@ Minimum SCK: none. Slow clocks just take longer; the program has no timeouts.
 
 ## TX loading: one byte ahead (prefetch)
 
-The byte sent in a given position is loaded from TX at the point the previous byte's 7th bit is
-clocked out, that is, one byte ahead. The loads are:
+Each byte is loaded from the TX FIFO at the previous byte boundary, or at enable or abort, and a
+word pushed after that is sent from the next byte. Concretely, the loads are:
 
 - at `sync` (reset or enable, and after a CS_N rise that is seen during a byte): the first byte
   of the next frame.
@@ -113,24 +115,34 @@ clocked out, that is, one byte ahead. The loads are:
 
 So a word pushed after the last byte boundary of a frame is not sent in the next frame's first
 byte. It is sent from the next frame's second byte, or from the first byte after a partial-byte
-abort. Two ways to send a word in the next frame: push it before the last byte of the current
-frame, or send one dummy byte first.
+abort. The cocotb tests push TX before the frame. To send a word in the next frame, push it before
+the last byte of the current frame, or send one dummy byte first.
 
-Why: MISO must be valid one half-period after CS_N falls (the test point is 5 MHz), and the
-program must not pop the FIFO in that window. This is an open question for the orchestrator
-(see the report). The alternative is a slower SCK ceiling.
+Why: MISO must be valid one half-period after CS_N falls, and the program must not pop the FIFO
+in that window. A MISO change at CS_N fall, before the first rising edge, is allowed.
 
 ## Frame rules and what happens outside them
 
 - **CS_N gating.** A rising SCK edge with CS_N high goes to `sync`. MOSI is read only after the
   CS_N check on the same rise. SCK edges while CS_N is high are not sampled. A partial byte is
   dropped (the ISR is cleared) and its TX bits are dropped, so the TX word is reloaded.
-- **Partial byte, CS_N rising between SCK edges (SCK low).** This is the one case the target
-  does not see: it is blocked in `wait 1 gpio 16` and sees no edge. If the controller later
-  starts a new frame with CS_N low, the first rising edge is taken as the next bit of the old
-  byte. The byte boundary then realigns the frame. So a partial byte shifts the next frame by up
-  to 7 bits, and the frame after that is aligned. Partial bytes are not supported; a frame must
-  end after a falling SCK edge that completes a byte.
+- **Partial byte, CS_N rising between SCK edges (SCK low).** The target is blocked in
+  `wait 1 gpio 16` and sees no edge. The next frame's first rising edge (CS_N low) is taken as the
+  next bit of the old byte, so the stream is shifted by the number of bits left in the old byte.
+  The shift does not clear at a byte boundary: the bit counters run on across frames. It persists
+  until the SM is resynchronised, or until a rising SCK edge is seen with CS_N high (which goes to
+  `sync`). Checked in pgsim (`spi_partial.py` stimulus: 3 bits in frame A, a 16-bit frame B from
+  cycle 200). Without recovery, frame B ends with ISR `011` (3 bits, the low bits of `c3`) and RX
+  words `eb` and `58` (hand-derived from the bits; the CLI does not print RX): both bytes are
+  shifted by 3 bits. Partial bytes are not supported; a frame must end after a falling SCK edge
+  that completes a byte.
+- **Host recovery.** The host executes `jmp` to `sync` (word 0, `0x0000`) on the SM with
+  `sm.exec`, while CS_N is high. `sync` then sits in `idle` until CS_N falls, so the host has no
+  timing window. Checked in pgsim (forced `0000` at cycle 160, CS_N high): ISR `0/0` at the end of
+  frame B, RX count 2, aligned. Forcing it at cycle 200 (CS_N low, before the first rising edge)
+  also realigns; the window there is only 6 cycles, so it is not the recommended method. The
+  forced jump also loads the first TX byte (`pull noblock`), so a word for the next frame must be
+  in TX before the host forces `sync`.
 - **Frame ends at a byte boundary.** The program is blocked at `wait 1` with SCK low. The next
   frame's first rising edge is bit 0 of a byte, so framing is correct. MISO shows the prefetched
   byte (see TX loading).
