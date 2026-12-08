@@ -8,6 +8,20 @@ The cocotb testbench for the Tiny Tapeout project. `tb.v` instantiates `tt_um_ar
 
 `pio_block_reset/` is a cocotb test of the generated `pio_block`, run on its own (see `.github/workflows/pio_reset.yaml`).
 
+`test_debug.py` holds the block 4 directed tests of HALT, STEP (`DBG_CTRL`) and `PAD_INV` (engine.md section 10, chip.md 8.1 and 9.2).
+
+`test_proto_*.py` are the protocol tests of [docs/protocols.md](../docs/protocols.md) section 5. Each loads its program over the host link (`proto_common.py`) and checks the protocol at a far end nobody on this project wrote: `cocotbext-uart`, `cocotbext-i2c`, `cocotbext-spi`, and for WS2812 a decoder written from the WS2812B datasheet table. The `uio` I2C lines are open-drain (a wired AND of the chip's pad and the far end, with a pull-up in `tb.v`). `ws2812` also goes to sigrok's `rgb_led_ws281x` decoder.
+
+Protocol tests marked for sigrok are decoded by `sigrok-cli` (`sigrok_check.py`). Each runs alone, with `PROTO=1`, which dumps the testbench's own signals to a VCD. Run them with:
+
+```sh
+make proto-sigrok
+```
+
+Without sigrok-cli the decode is skipped with a message. Set `REQUIRE_SIGROK=1` to make a missing sigrok-cli an error (CI does). `SIGROK_CLI` names a binary, and otherwise `sigrok-cli` on `PATH` or `~/.local/sigrok/sigrok-cli` is used. CI installs it with `apt-get install sigrok-cli`.
+
+The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.py` (one test per family). `GATES=yes make` runs those, and the `GL_SUBSET` of `test.py`.
+
 ## Setup
 
 Install the Python packages:

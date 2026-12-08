@@ -92,7 +92,7 @@ def sm(n, off):
 
 # Reset values (chip.md 8.1, engine.md R0)
 ID_VALUE = 0x504C4754
-HWCFG_VALUE = 0x1020_0304  # FIFO depth 4, 3 SMs, IMEM depth 32, no LCU, no SRAM, version 1
+HWCFG_VALUE = 0x2020_0304  # FIFO depth 4, 3 SMs, IMEM depth 32, no LCU, no SRAM, version 2 (chip.md 8.1)
 # SM3 is absent (chip.md 8.1, 9.3): its bits in STATUS and FSTAT read 0.
 STATUS_RESET = 0x70  # TXNFULL[2:0] = 1 (TX empty), TXNFULL[3] = 0 (absent), RXNEMPTY = 0
 FSTAT_RESET = 0x0700_0700  # TXEMPTY and RXEMPTY for SMs 0 to 2
