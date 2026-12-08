@@ -322,7 +322,9 @@ let create (scope : Scope.t) (i : _ I.t) =
   let in_now = now is_in in
   let in_src_val = mux in_src [ bus; x; y; zero32; zero32; zero32; isr; osr ] in
   let in_n = bit_count in
-  let in_data = (in_src_val &: thermo32 in_n) -- "in_data" in
+  (* IN and OUT both count bit_count, so one mask serves both. *)
+  let bit_mask = thermo32 bit_count in
+  let in_data = (in_src_val &: bit_mask) -- "in_data" in
   (* Shared shifters (no instruction is both IN and OUT, so ISR and OSR never shift in the
      same cycle). Shifter A moves the ISR (IN) or the OSR (OUT) by the count, in the
      direction of that instruction: a left shift reverses the operand and the result around
@@ -375,7 +377,7 @@ let create (scope : Scope.t) (i : _ I.t) =
   let out_refill_stall = (out_hit &: ~:(i.I.tx_empty)) -- "out_refill_stall" in
   let out_empty_stall = (out_hit &: i.I.tx_empty) -- "out_empty_stall" in
   let out_run = (out_now &: ~:autopull_hit) -- "out_run" in
-  let out_data = mux2 out_right (osr &: thermo32 out_n) shift_b_out -- "out_data" in
+  let out_data = mux2 out_right (osr &: bit_mask) shift_b_out -- "out_data" in
   let osr_shifted = shift_a_out -- "osr_shifted" in
   let osr_cnt_after = sat_add osr_cnt out_n -- "osr_cnt_after" in
   let out_refill_after =
