@@ -120,38 +120,10 @@ let create ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.t) =
       ; fdebug = pio_o.fdebug
       ; rxf_data = pio_o.rxf_data
       ; sram_dout = sram_dout_w
-      ; dbg_pc0 = pio_o.dbg_pc0
-      ; dbg_pc1 = pio_o.dbg_pc1
-      ; dbg_pc2 = pio_o.dbg_pc2
-      ; dbg_pc3 = pio_o.dbg_pc3
-      ; dbg_x0 = pio_o.dbg_x0
-      ; dbg_x1 = pio_o.dbg_x1
-      ; dbg_x2 = pio_o.dbg_x2
-      ; dbg_x3 = pio_o.dbg_x3
-      ; dbg_y0 = pio_o.dbg_y0
-      ; dbg_y1 = pio_o.dbg_y1
-      ; dbg_y2 = pio_o.dbg_y2
-      ; dbg_y3 = pio_o.dbg_y3
-      ; dbg_isr0 = pio_o.dbg_isr0
-      ; dbg_isr1 = pio_o.dbg_isr1
-      ; dbg_isr2 = pio_o.dbg_isr2
-      ; dbg_isr3 = pio_o.dbg_isr3
-      ; dbg_osr0 = pio_o.dbg_osr0
-      ; dbg_osr1 = pio_o.dbg_osr1
-      ; dbg_osr2 = pio_o.dbg_osr2
-      ; dbg_osr3 = pio_o.dbg_osr3
-      ; dbg_cnt0 = pio_o.dbg_cnt0
-      ; dbg_cnt1 = pio_o.dbg_cnt1
-      ; dbg_cnt2 = pio_o.dbg_cnt2
-      ; dbg_cnt3 = pio_o.dbg_cnt3
-      ; dbg_exec_stalled0 = pio_o.dbg_exec_stalled0
-      ; dbg_exec_stalled1 = pio_o.dbg_exec_stalled1
-      ; dbg_exec_stalled2 = pio_o.dbg_exec_stalled2
-      ; dbg_exec_stalled3 = pio_o.dbg_exec_stalled3
-      ; dbg_instr0 = pio_o.dbg_instr0
-      ; dbg_instr1 = pio_o.dbg_instr1
-      ; dbg_instr2 = pio_o.dbg_instr2
-      ; dbg_instr3 = pio_o.dbg_instr3
+      ; dbg_word0 = pio_o.dbg_word0
+      ; dbg_word1 = pio_o.dbg_word1
+      ; dbg_word2 = pio_o.dbg_word2
+      ; dbg_word3 = pio_o.dbg_word3
       }
   in
   let pins =
@@ -261,6 +233,7 @@ let create ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.t) =
       ; fdebug_set = regs.fdebug_set
       ; halt = regs.halt
       ; step = regs.step
+      ; dbg_sel = select link.bus_addr 5 2
       }
   in
   ignore (Pio_block.O.map2 pio_o pio ~f:(fun w s -> w <== s));
