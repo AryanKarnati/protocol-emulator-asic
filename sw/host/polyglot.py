@@ -540,7 +540,9 @@ class Chip(object):
             a = addr if fixed else addr + 4 * m
             if a == REG_DBG_CTRL:
                 # Only HALT (bits 3:0) is a level to replay. STEP (bits 7:4) is a pulse: never replayed.
-                self._shadow[a] = words[m] & 0x0F
+                # The HALT bits are also what is_halted() reports, so a raw write keeps that current too.
+                self._halt_bits = words[m] & 0x0F
+                self._shadow[a] = self._halt_bits
             elif a in RW_SHADOW or _is_sm_rw(a):
                 self._shadow[a] = words[m] & 0xFFFFFFFF
 

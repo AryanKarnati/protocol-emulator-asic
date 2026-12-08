@@ -231,3 +231,11 @@ def test_input_sync_bypass_is_a_read_modify_write():
     assert fake.regs[0x028] == (1 << 16) | (1 << 17)
     chip.input_sync_bypass(0, 1 << 16)
     assert fake.regs[0x028] == 1 << 17
+
+
+def test_is_halted_follows_a_direct_dbg_ctrl_write():
+    fake, chip = make()
+    chip.write(pg.REG_DBG_CTRL, [0x1])  # HALT for SM0 written through the raw register
+    assert chip.is_halted(0)
+    chip.write(pg.REG_DBG_CTRL, [0x0])
+    assert not chip.is_halted(0)
