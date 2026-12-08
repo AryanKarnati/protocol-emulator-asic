@@ -57,6 +57,7 @@ module I = struct
     ; fdebug_set : 'a [@bits 32]
     ; halt : 'a [@bits 4]
     ; step : 'a [@bits 4]
+    ; dbg_sel : 'a [@bits 4]
     }
   [@@deriving hardcaml]
 end
@@ -106,6 +107,10 @@ module O = struct
     ; dbg_instr1 : 'a [@bits 16]
     ; dbg_instr2 : 'a [@bits 16]
     ; dbg_instr3 : 'a [@bits 16]
+    ; dbg_word0 : 'a [@bits 32]
+    ; dbg_word1 : 'a [@bits 32]
+    ; dbg_word2 : 'a [@bits 32]
+    ; dbg_word3 : 'a [@bits 32]
     }
   [@@deriving hardcaml]
 end
@@ -330,6 +335,29 @@ let create ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
   let absent_zero w = (uresize absent_sink w ^: uresize absent_sink w) in
   let pick k w f = if k < n then f (eng k).sm else absent_zero w in
   let pick_instr k = if k < n then fetch_words.(k) else absent_zero 16 in
+  (* The readback word of engine k for the bus address bits [5:2] (chip.md 8.3). It holds
+     the engine's own registers (config, ADDR, INSTR, DBG_ registers), so only one 32-bit word per
+     engine leaves this block. The central read multiplexer in regs.ml picks among them. *)
+  let sm_word k =
+    if k >= n
+    then zero 32
+    else (
+      let s = (eng k).sm in
+      let e = Array.make 16 (zero 32) in
+      e.(0) <- uresize clkdivs.(k) 32;
+      e.(1) <- concat_msb [ s.Sm.O.exec_stalled; select execctrls.(k) 30 0 ];
+      e.(2) <- uresize shiftctrls.(k) 32;
+      e.(3) <- uresize s.pc 32;
+      e.(4) <- uresize fetch_words.(k) 32;
+      e.(5) <- uresize pinctrls.(k) 32;
+      e.(6) <- uresize (bitof exts.(k) 0) 32;
+      e.(11) <- s.x;
+      e.(12) <- s.y;
+      e.(13) <- s.isr;
+      e.(14) <- s.osr;
+      e.(15) <- s.dbg_cnt;
+      mux i.dbg_sel (Array.to_list e))
+  in
   { O.pins_out = pins_out_q
   ; pins_oe = pins_oe_q
   ; irq = irq_q |: select (absent_zero 32) 7 0
@@ -373,6 +401,10 @@ let create ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
   ; dbg_instr1 = pick_instr 1
   ; dbg_instr2 = pick_instr 2
   ; dbg_instr3 = pick_instr 3
+  ; dbg_word0 = sm_word 0
+  ; dbg_word1 = sm_word 1
+  ; dbg_word2 = sm_word 2
+  ; dbg_word3 = sm_word 3
   }
 ;;
 

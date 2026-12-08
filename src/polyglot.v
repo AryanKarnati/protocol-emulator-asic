@@ -4452,6 +4452,7 @@ module fifo_join (
 
 endmodule
 module pio_block (
+    dbg_sel,
     fdebug_set,
     fdebug_clear,
     ext3,
@@ -4539,9 +4540,14 @@ module pio_block (
     dbg_instr0,
     dbg_instr1,
     dbg_instr2,
-    dbg_instr3
+    dbg_instr3,
+    dbg_word0,
+    dbg_word1,
+    dbg_word2,
+    dbg_word3
 );
 
+    input [3:0] dbg_sel;
     input [31:0] fdebug_set;
     input [31:0] fdebug_clear;
     input [31:0] ext3;
@@ -4630,1935 +4636,2108 @@ module pio_block (
     output [15:0] dbg_instr1;
     output [15:0] dbg_instr2;
     output [15:0] dbg_instr3;
+    output [31:0] dbg_word0;
+    output [31:0] dbg_word1;
+    output [31:0] dbg_word2;
+    output [31:0] dbg_word3;
 
-    wire [15:0] _175;
-    wire [15:0] _174;
-    wire [15:0] _176;
-    wire [24:0] _178;
-    wire [24:0] _177;
-    wire [24:0] _179;
-    wire [24:0] _333;
-    wire [24:0] _347;
-    wire [24:0] _361;
-    wire _363;
-    wire _362;
-    wire _364;
-    wire _365;
-    wire _366;
-    wire _367;
-    wire [31:0] _368;
-    wire [31:0] _369;
-    wire [31:0] _370;
-    wire [31:0] _371;
-    wire [31:0] _372;
-    wire [31:0] _373;
-    wire [31:0] _374;
-    wire [31:0] _375;
-    wire [31:0] _376;
-    wire [31:0] _377;
-    wire [31:0] _378;
-    wire [31:0] _379;
-    wire [31:0] _380;
-    wire [31:0] _381;
-    wire [31:0] _382;
-    wire [31:0] _383;
-    wire [31:0] _384;
-    wire [31:0] _385;
+    wire [31:0] _165;
+    wire _328;
+    wire [30:0] _327;
+    wire [31:0] _329;
+    wire [15:0] _325;
+    wire [31:0] _326;
+    wire [26:0] _322;
+    wire [31:0] _324;
+    wire [30:0] _320;
+    wire [31:0] _321;
+    reg [31:0] _336;
+    wire _359;
+    wire [31:0] _360;
+    wire [31:0] _357;
+    wire [31:0] _355;
+    wire [30:0] _351;
+    wire [31:0] _352;
+    reg [31:0] _367;
+    wire _390;
+    wire [31:0] _391;
+    wire [31:0] _388;
     wire [31:0] _386;
-    wire [31:0] _387;
-    wire [4:0] _389;
-    wire [4:0] _388;
-    wire [4:0] _390;
-    wire [31:0] _479;
-    wire _475;
-    wire _474;
-    wire _473;
-    wire [4:0] _472;
-    wire _471;
-    wire _470;
-    wire _469;
-    wire _467;
-    wire _466;
-    wire _465;
-    wire _463;
-    wire _462;
-    wire _461;
-    wire _460;
-    wire _459;
-    wire [31:0] _38;
-    wire _458;
-    wire [31:0] _476;
-    wire _455;
-    wire _454;
-    wire _453;
-    wire _451;
-    wire _450;
-    wire _449;
-    wire _447;
-    wire _432;
-    wire _417;
-    wire _401;
-    wire _400;
-    wire _399;
-    wire _398;
-    wire _397;
-    wire _396;
-    wire [31:0] _456;
-    wire [31:0] _40;
-    wire [31:0] _394;
-    wire [31:0] _41;
+    wire [30:0] _382;
+    wire [31:0] _383;
+    wire [3:0] _5;
+    reg [31:0] _398;
+    wire [15:0] _415;
+    wire [15:0] _414;
+    wire [15:0] _416;
+    wire [24:0] _418;
+    wire [24:0] _417;
+    wire [24:0] _419;
+    wire [24:0] _420;
+    wire [24:0] _421;
+    wire [24:0] _422;
+    wire _424;
+    wire _423;
+    wire _425;
+    wire _319;
+    wire _350;
+    wire _381;
+    wire [31:0] _426;
+    wire [31:0] _335;
+    wire [31:0] _366;
+    wire [31:0] _397;
+    wire [31:0] _427;
+    wire [31:0] _334;
+    wire [31:0] _365;
+    wire [31:0] _396;
+    wire [31:0] _428;
+    wire [31:0] _333;
+    wire [31:0] _364;
     wire [31:0] _395;
-    wire [31:0] _457;
-    wire [31:0] _477;
-    reg [31:0] fdebug_q;
+    wire [31:0] _429;
+    wire [31:0] _332;
+    wire [31:0] _363;
+    wire [31:0] _394;
+    wire [31:0] _430;
+    wire [31:0] _331;
+    wire [31:0] _362;
+    wire [31:0] _393;
+    wire [4:0] _432;
+    wire [4:0] _431;
+    wire [4:0] _433;
+    wire _515;
+    wire _514;
+    wire _513;
+    wire [4:0] _512;
     wire _511;
     wire _510;
     wire _509;
-    wire _508;
+    wire _507;
     wire _506;
     wire _505;
-    wire _504;
     wire _503;
+    wire _502;
     wire _501;
     wire _500;
     wire _499;
+    wire [31:0] _44;
     wire _498;
-    wire _496;
+    wire [31:0] _516;
     wire _495;
     wire _494;
     wire _493;
     wire _491;
     wire _490;
     wire _489;
-    wire _488;
-    wire _486;
-    wire _485;
-    wire _484;
-    wire _483;
-    wire [7:0] _481;
-    wire [31:0] _512;
-    wire _520;
-    wire _519;
-    wire _518;
-    wire [31:0] _529;
-    wire [31:0] _536;
-    wire _522;
-    wire [31:0] _538;
-    wire [31:0] _533;
-    wire _523;
-    wire [31:0] _535;
-    wire [31:0] _530;
-    wire _524;
-    wire [31:0] _532;
-    reg [31:0] rxf_data_0;
-    wire _170;
-    wire _169;
-    wire [1:0] _171;
-    wire [29:0] _168;
-    wire [31:0] _172;
+    wire _487;
+    wire _472;
+    wire _457;
+    wire _441;
+    wire _440;
+    wire _439;
+    wire _438;
+    wire _437;
+    wire _436;
+    wire [31:0] _496;
+    wire [31:0] _46;
+    wire [31:0] _434;
     wire [31:0] _47;
-    wire [31:0] _49;
-    wire [31:0] _51;
+    wire [31:0] _435;
+    wire [31:0] _497;
+    wire [31:0] _517;
+    reg [31:0] fdebug_q;
+    wire _551;
+    wire _550;
+    wire _549;
+    wire _548;
+    wire _546;
+    wire _545;
+    wire _544;
+    wire _543;
+    wire _541;
+    wire _540;
+    wire _539;
+    wire _538;
+    wire _536;
+    wire _535;
+    wire _534;
+    wire _533;
+    wire _531;
+    wire _530;
+    wire _529;
+    wire _528;
+    wire _526;
+    wire _525;
+    wire _524;
+    wire _523;
+    wire [7:0] _521;
+    wire [31:0] _552;
+    wire _560;
+    wire _559;
+    wire _558;
+    wire [31:0] _569;
+    wire [31:0] _576;
+    wire _562;
+    wire [31:0] _578;
+    wire [31:0] _573;
+    wire _563;
+    wire [31:0] _575;
+    wire [31:0] _570;
+    wire _564;
+    wire [31:0] _572;
+    reg [31:0] rxf_data_0;
+    wire _410;
+    wire _409;
+    wire [1:0] _411;
+    wire [29:0] _408;
+    wire [31:0] _412;
     wire [31:0] _53;
     wire [31:0] _55;
     wire [31:0] _57;
     wire [31:0] _59;
     wire [31:0] _61;
-    wire [31:0] _160;
-    wire [31:0] _161;
-    wire [31:0] _162;
-    wire [31:0] _163;
-    wire [31:0] _164;
-    wire [31:0] _165;
-    wire [31:0] _166;
-    wire [31:0] _167;
-    wire [31:0] _173;
-    wire [31:0] _559;
-    wire [7:0] _560;
-    wire [7:0] _561;
     wire [31:0] _63;
-    wire [31:0] _573;
-    wire [31:0] _574;
-    wire [31:0] _571;
-    wire [31:0] _570;
-    wire [31:0] _572;
-    wire [31:0] _575;
-    wire [31:0] _569;
-    wire [31:0] _576;
-    wire [31:0] _567;
-    wire [31:0] _566;
-    wire [31:0] _568;
-    wire [31:0] _577;
-    wire [31:0] _565;
-    wire [31:0] _578;
-    wire [31:0] _563;
-    wire [31:0] _562;
-    wire [31:0] _564;
-    wire [31:0] _579;
-    reg [31:0] pins_oe_q;
     wire [31:0] _65;
-    wire [31:0] _594;
-    wire [31:0] _595;
-    wire [31:0] _592;
-    wire [31:0] _591;
-    wire [31:0] _593;
-    wire [31:0] _596;
-    wire [31:0] _590;
-    wire [31:0] _597;
-    wire [31:0] _588;
-    wire [31:0] _587;
-    wire [31:0] _589;
-    wire [31:0] _598;
-    wire [31:0] _586;
+    wire [31:0] _67;
+    wire [31:0] _400;
+    wire [31:0] _401;
+    wire [31:0] _402;
+    wire [31:0] _403;
+    wire [31:0] _404;
+    wire [31:0] _405;
+    wire [31:0] _406;
+    wire [31:0] _407;
+    wire [31:0] _413;
     wire [31:0] _599;
-    wire [31:0] _584;
-    wire _330;
-    wire _329;
-    wire _605;
-    wire _606;
-    wire _66;
-    wire [7:0] _68;
-    wire [7:0] _552;
-    wire [7:0] _550;
-    wire [7:0] _549;
-    wire [7:0] _551;
-    wire [7:0] _553;
-    wire [7:0] _70;
-    wire [7:0] _544;
-    wire _344;
-    wire _343;
-    wire _607;
-    wire _608;
-    wire _71;
-    wire [3:0] _492;
-    wire [3:0] _72;
-    wire _527;
-    wire _73;
-    wire [3:0] _497;
-    wire [3:0] _74;
-    wire _515;
-    wire _75;
-    wire [1:0] _427;
-    wire _428;
-    wire _429;
-    wire [31:0] _426;
-    wire _425;
-    wire _424;
-    wire _422;
-    wire _423;
-    wire _420;
-    wire _419;
-    wire _418;
-    wire [77:0] _431;
+    wire [7:0] _600;
+    wire [7:0] _601;
+    wire [31:0] _69;
+    wire [31:0] _613;
+    wire [31:0] _614;
+    wire [31:0] _611;
+    wire [31:0] _610;
+    wire [31:0] _612;
+    wire [31:0] _615;
     wire [31:0] _609;
-    wire [31:0] _76;
-    wire [4:0] _392;
-    reg [15:0] _802;
-    wire [15:0] _77;
-    wire _341;
-    wire _342;
-    wire [31:0] _79;
-    wire [31:0] _81;
-    wire [31:0] _83;
-    wire [7:0] _339;
-    wire [31:0] _85;
-    wire [15:0] _338;
-    wire _337;
-    wire _336;
-    wire _335;
-    wire [371:0] _346;
-    wire [7:0] _542;
-    wire [3:0] _87;
-    wire _358;
-    wire [3:0] _89;
-    wire _357;
-    wire gnd;
-    wire _803;
-    wire _804;
-    wire _90;
-    wire [3:0] _502;
-    wire [3:0] _91;
-    wire _528;
-    wire _92;
-    wire [3:0] _507;
-    wire [3:0] _93;
-    wire _516;
-    wire _94;
-    wire [1:0] _442;
-    wire _443;
-    wire _444;
-    wire [31:0] _441;
-    wire _440;
-    wire _439;
-    wire _437;
-    wire _438;
-    wire _435;
-    wire _434;
-    wire _433;
-    wire [77:0] _446;
-    wire [31:0] _805;
-    wire [31:0] _95;
-    wire [4:0] _393;
-    reg [15:0] _806;
-    wire [15:0] _96;
-    wire _355;
-    wire _356;
-    wire [31:0] _98;
-    wire [31:0] _100;
-    wire [31:0] _102;
-    wire [7:0] _353;
-    wire [31:0] _104;
-    wire [15:0] _352;
-    wire _351;
-    wire _350;
-    wire _349;
-    wire [371:0] _360;
-    wire [7:0] _541;
-    wire [7:0] _543;
-    wire [7:0] _545;
-    wire [7:0] _546;
-    wire [7:0] _547;
-    wire [7:0] _548;
-    wire [7:0] _554;
-    wire [7:0] _555;
-    reg [7:0] irq_q;
-    wire [7:0] _105;
-    wire [3:0] _482;
-    wire [3:0] _106;
-    wire _526;
-    wire _107;
-    wire [3:0] _487;
-    wire [3:0] _108;
-    wire _514;
-    wire _109;
-    wire [1:0] _412;
-    wire [1:0] _111;
-    wire _413;
-    wire _113;
-    wire _414;
-    wire [31:0] _411;
-    wire _410;
-    wire _409;
-    wire [31:0] _115;
-    wire [1:0] _117;
-    wire _407;
-    wire _119;
-    wire _408;
-    wire [3:0] _121;
-    wire _405;
-    wire _404;
-    wire _403;
-    wire [77:0] _416;
-    wire [31:0] _807;
-    wire [31:0] _122;
-    wire _325;
-    wire _324;
-    wire _323;
-    wire _326;
-    wire _321;
-    wire _320;
-    wire _319;
-    wire _322;
-    wire _317;
+    wire [31:0] _616;
+    wire [31:0] _607;
+    wire [31:0] _606;
+    wire [31:0] _608;
+    wire [31:0] _617;
+    wire [31:0] _605;
+    wire [31:0] _618;
+    wire [31:0] _603;
+    wire [31:0] _602;
+    wire [31:0] _604;
+    wire [31:0] _619;
+    reg [31:0] pins_oe_q;
+    wire [31:0] _71;
+    wire [31:0] _634;
+    wire [31:0] _635;
+    wire [31:0] _632;
+    wire [31:0] _631;
+    wire [31:0] _633;
+    wire [31:0] _636;
+    wire [31:0] _630;
+    wire [31:0] _637;
+    wire [31:0] _628;
+    wire [31:0] _627;
+    wire [31:0] _629;
+    wire [31:0] _638;
+    wire [31:0] _626;
+    wire [31:0] _639;
+    wire [31:0] _624;
     wire _316;
     wire _315;
-    wire _318;
-    wire _313;
-    wire _312;
+    wire _645;
+    wire _646;
+    wire _72;
+    wire [7:0] _74;
+    wire [7:0] _592;
+    wire [7:0] _590;
+    wire [7:0] _589;
+    wire [7:0] _591;
+    wire [7:0] _593;
+    wire [7:0] _76;
+    wire [7:0] _584;
+    wire _347;
+    wire _346;
+    wire _647;
+    wire _648;
+    wire _77;
+    wire [3:0] _532;
+    wire [3:0] _78;
+    wire _567;
+    wire _79;
+    wire [3:0] _537;
+    wire [3:0] _80;
+    wire _555;
+    wire _81;
+    wire [1:0] _467;
+    wire _468;
+    wire _469;
+    wire [31:0] _466;
+    wire _465;
+    wire _464;
+    wire _462;
+    wire _463;
+    wire _460;
+    wire _459;
+    wire _458;
+    wire [77:0] _471;
+    wire [31:0] _649;
+    wire [31:0] _82;
+    wire [4:0] _354;
+    reg [15:0] _842;
+    wire [15:0] _83;
+    wire _344;
+    wire _345;
+    wire [31:0] _85;
+    wire [31:0] _87;
+    wire [31:0] _89;
+    wire [7:0] _342;
+    wire [31:0] _91;
+    wire [15:0] _341;
+    wire _340;
+    wire _339;
+    wire _338;
+    wire [371:0] _349;
+    wire [7:0] _582;
+    wire [3:0] _93;
+    wire _378;
+    wire [3:0] _95;
+    wire _377;
+    wire gnd;
+    wire _843;
+    wire _844;
+    wire _96;
+    wire [3:0] _542;
+    wire [3:0] _97;
+    wire _568;
+    wire _98;
+    wire [3:0] _547;
+    wire [3:0] _99;
+    wire _556;
+    wire _100;
+    wire [1:0] _482;
+    wire _483;
+    wire _484;
+    wire [31:0] _481;
+    wire _480;
+    wire _479;
+    wire _477;
+    wire _478;
+    wire _475;
+    wire _474;
+    wire _473;
+    wire [77:0] _486;
+    wire [31:0] _845;
+    wire [31:0] _101;
+    wire [4:0] _385;
+    reg [15:0] _846;
+    wire [15:0] _102;
+    wire _375;
+    wire _376;
+    wire [31:0] _104;
+    wire [31:0] _106;
+    wire [31:0] _108;
+    wire [7:0] _373;
+    wire [31:0] _110;
+    wire [15:0] _372;
+    wire _371;
+    wire _370;
+    wire _369;
+    wire [371:0] _380;
+    wire [7:0] _581;
+    wire [7:0] _583;
+    wire [7:0] _585;
+    wire [7:0] _586;
+    wire [7:0] _587;
+    wire [7:0] _588;
+    wire [7:0] _594;
+    wire [7:0] _595;
+    reg [7:0] irq_q;
+    wire [7:0] _111;
+    wire [3:0] _522;
+    wire [3:0] _112;
+    wire _566;
+    wire _113;
+    wire [3:0] _527;
+    wire [3:0] _114;
+    wire _554;
+    wire _115;
+    wire [1:0] _452;
+    wire [1:0] _117;
+    wire _453;
+    wire _119;
+    wire _454;
+    wire [31:0] _451;
+    wire _450;
+    wire _449;
+    wire [31:0] _121;
+    wire [1:0] _123;
+    wire _447;
+    wire _125;
+    wire _448;
+    wire [3:0] _127;
+    wire _445;
+    wire _444;
+    wire _443;
+    wire [77:0] _456;
+    wire [31:0] _847;
+    wire [31:0] _128;
     wire _311;
-    wire _314;
-    wire _309;
-    wire _308;
-    wire _307;
     wire _310;
-    wire _305;
-    wire _304;
-    wire _303;
+    wire _309;
+    wire _312;
+    wire _307;
     wire _306;
-    wire _301;
-    wire _300;
-    wire _299;
+    wire _305;
+    wire _308;
+    wire _303;
     wire _302;
-    wire _297;
-    wire _296;
-    wire _295;
+    wire _301;
+    wire _304;
+    wire _299;
     wire _298;
-    wire _293;
-    wire _292;
-    wire _291;
+    wire _297;
+    wire _300;
+    wire _295;
     wire _294;
-    wire _289;
-    wire _288;
-    wire _287;
+    wire _293;
+    wire _296;
+    wire _291;
     wire _290;
-    wire _285;
-    wire _284;
-    wire _283;
+    wire _289;
+    wire _292;
+    wire _287;
     wire _286;
-    wire _281;
-    wire _280;
-    wire _279;
+    wire _285;
+    wire _288;
+    wire _283;
     wire _282;
-    wire _277;
-    wire _276;
-    wire _275;
+    wire _281;
+    wire _284;
+    wire _279;
     wire _278;
-    wire _273;
-    wire _272;
-    wire _271;
+    wire _277;
+    wire _280;
+    wire _275;
     wire _274;
-    wire _269;
-    wire _268;
-    wire _267;
+    wire _273;
+    wire _276;
+    wire _271;
     wire _270;
-    wire _265;
-    wire _264;
-    wire _263;
+    wire _269;
+    wire _272;
+    wire _267;
     wire _266;
-    wire _261;
-    wire _260;
-    wire _259;
+    wire _265;
+    wire _268;
+    wire _263;
     wire _262;
-    wire _257;
-    wire _256;
-    wire _255;
+    wire _261;
+    wire _264;
+    wire _259;
     wire _258;
-    wire _253;
-    wire _252;
-    wire _251;
+    wire _257;
+    wire _260;
+    wire _255;
     wire _254;
-    wire _249;
-    wire _248;
-    wire _247;
+    wire _253;
+    wire _256;
+    wire _251;
     wire _250;
-    wire _245;
-    wire _244;
-    wire _243;
+    wire _249;
+    wire _252;
+    wire _247;
     wire _246;
-    wire _241;
-    wire _240;
-    wire _239;
+    wire _245;
+    wire _248;
+    wire _243;
     wire _242;
-    wire _237;
-    wire _236;
-    wire _235;
+    wire _241;
+    wire _244;
+    wire _239;
     wire _238;
-    wire _233;
-    wire _232;
-    wire _231;
+    wire _237;
+    wire _240;
+    wire _235;
     wire _234;
-    wire _229;
-    wire _228;
-    wire _227;
+    wire _233;
+    wire _236;
+    wire _231;
     wire _230;
-    wire _225;
-    wire _224;
-    wire _223;
+    wire _229;
+    wire _232;
+    wire _227;
     wire _226;
-    wire _221;
-    wire _220;
-    wire _219;
+    wire _225;
+    wire _228;
+    wire _223;
     wire _222;
-    wire _217;
-    wire _216;
-    wire _215;
+    wire _221;
+    wire _224;
+    wire _219;
     wire _218;
-    wire _213;
-    wire _212;
-    wire _211;
+    wire _217;
+    wire _220;
+    wire _215;
     wire _214;
-    wire _209;
-    wire _208;
-    wire _207;
+    wire _213;
+    wire _216;
+    wire _211;
     wire _210;
-    wire _205;
-    wire _204;
-    wire _203;
+    wire _209;
+    wire _212;
+    wire _207;
     wire _206;
+    wire _205;
+    wire _208;
+    wire _203;
+    wire _202;
     wire _201;
+    wire _204;
+    wire _199;
+    wire _198;
+    wire _197;
+    wire _200;
+    wire _195;
+    wire _194;
+    wire _193;
+    wire _196;
+    wire _191;
+    wire _190;
+    wire _189;
+    wire _192;
+    wire _187;
     wire vdd;
-    wire [31:0] _124;
+    wire [31:0] _130;
     reg [31:0] in_r1;
     reg [31:0] in_r2;
     reg [31:0] in_r3;
-    wire _200;
-    wire [31:0] _126;
-    wire _189;
-    wire _202;
-    wire [31:0] in_sel;
-    wire [4:0] _798;
-    wire _799;
-    wire _800;
-    wire [15:0] _797;
-    reg [15:0] imem_31;
-    wire [4:0] _792;
-    wire _793;
-    wire _794;
-    reg [15:0] imem_30;
-    wire [4:0] _786;
-    wire _787;
-    wire _788;
-    reg [15:0] imem_29;
-    wire [4:0] _780;
-    wire _781;
-    wire _782;
-    reg [15:0] imem_28;
-    wire [4:0] _774;
-    wire _775;
-    wire _776;
-    reg [15:0] imem_27;
-    wire [4:0] _768;
-    wire _769;
-    wire _770;
-    reg [15:0] imem_26;
-    wire [4:0] _762;
-    wire _763;
-    wire _764;
-    reg [15:0] imem_25;
-    wire [4:0] _756;
-    wire _757;
-    wire _758;
-    reg [15:0] imem_24;
-    wire [4:0] _750;
-    wire _751;
-    wire _752;
-    reg [15:0] imem_23;
-    wire [4:0] _744;
-    wire _745;
-    wire _746;
-    reg [15:0] imem_22;
-    wire [4:0] _738;
-    wire _739;
-    wire _740;
-    reg [15:0] imem_21;
-    wire [4:0] _732;
-    wire _733;
-    wire _734;
-    reg [15:0] imem_20;
-    wire [4:0] _726;
-    wire _727;
-    wire _728;
-    reg [15:0] imem_19;
-    wire [4:0] _720;
-    wire _721;
-    wire _722;
-    reg [15:0] imem_18;
-    wire [4:0] _714;
-    wire _715;
-    wire _716;
-    reg [15:0] imem_17;
-    wire [4:0] _708;
-    wire _709;
-    wire _710;
-    reg [15:0] imem_16;
-    wire [4:0] _702;
-    wire _703;
-    wire _704;
-    reg [15:0] imem_15;
-    wire [4:0] _696;
-    wire _697;
-    wire _698;
-    reg [15:0] imem_14;
-    wire [4:0] _690;
-    wire _691;
-    wire _692;
-    reg [15:0] imem_13;
-    wire [4:0] _684;
-    wire _685;
-    wire _686;
-    reg [15:0] imem_12;
-    wire [4:0] _678;
-    wire _679;
-    wire _680;
-    reg [15:0] imem_11;
-    wire [4:0] _672;
-    wire _673;
-    wire _674;
-    reg [15:0] imem_10;
-    wire [4:0] _666;
-    wire _667;
-    wire _668;
-    reg [15:0] imem_9;
-    wire [4:0] _660;
-    wire _661;
-    wire _662;
-    reg [15:0] imem_8;
-    wire [4:0] _654;
-    wire _655;
-    wire _656;
-    reg [15:0] imem_7;
-    wire [4:0] _648;
-    wire _649;
-    wire _650;
-    reg [15:0] imem_6;
-    wire [4:0] _642;
-    wire _643;
-    wire _644;
-    reg [15:0] imem_5;
-    wire [4:0] _636;
-    wire _637;
-    wire _638;
-    reg [15:0] imem_4;
-    wire [4:0] _630;
-    wire _631;
-    wire _632;
-    reg [15:0] imem_3;
-    wire [4:0] _624;
-    wire _625;
-    wire _626;
-    reg [15:0] imem_2;
-    wire [4:0] _618;
-    wire _619;
-    wire _620;
-    reg [15:0] imem_1;
-    wire [5:0] _128;
-    wire [4:0] imem_write_idx;
-    wire _613;
-    wire _130;
-    wire _614;
-    wire [15:0] _132;
-    reg [15:0] imem_0;
-    wire [4:0] _391;
-    reg [15:0] _808;
-    wire [15:0] _133;
-    wire [15:0] _135;
-    wire [1:0] _137;
-    wire _187;
-    wire _139;
+    wire _186;
+    wire [31:0] _132;
+    wire _175;
     wire _188;
-    wire [31:0] _141;
-    wire [31:0] _143;
-    wire [31:0] _145;
-    wire [7:0] _185;
+    wire [31:0] in_sel;
+    wire [4:0] _838;
+    wire _839;
+    wire _840;
+    reg [15:0] imem_31;
+    wire [4:0] _832;
+    wire _833;
+    wire _834;
+    reg [15:0] imem_30;
+    wire [4:0] _826;
+    wire _827;
+    wire _828;
+    reg [15:0] imem_29;
+    wire [4:0] _820;
+    wire _821;
+    wire _822;
+    reg [15:0] imem_28;
+    wire [4:0] _814;
+    wire _815;
+    wire _816;
+    reg [15:0] imem_27;
+    wire [4:0] _808;
+    wire _809;
+    wire _810;
+    reg [15:0] imem_26;
+    wire [4:0] _802;
+    wire _803;
+    wire _804;
+    reg [15:0] imem_25;
+    wire [4:0] _796;
+    wire _797;
+    wire _798;
+    reg [15:0] imem_24;
+    wire [4:0] _790;
+    wire _791;
+    wire _792;
+    reg [15:0] imem_23;
+    wire [4:0] _784;
+    wire _785;
+    wire _786;
+    reg [15:0] imem_22;
+    wire [4:0] _778;
+    wire _779;
+    wire _780;
+    reg [15:0] imem_21;
+    wire [4:0] _772;
+    wire _773;
+    wire _774;
+    reg [15:0] imem_20;
+    wire [4:0] _766;
+    wire _767;
+    wire _768;
+    reg [15:0] imem_19;
+    wire [4:0] _760;
+    wire _761;
+    wire _762;
+    reg [15:0] imem_18;
+    wire [4:0] _754;
+    wire _755;
+    wire _756;
+    reg [15:0] imem_17;
+    wire [4:0] _748;
+    wire _749;
+    wire _750;
+    reg [15:0] imem_16;
+    wire [4:0] _742;
+    wire _743;
+    wire _744;
+    reg [15:0] imem_15;
+    wire [4:0] _736;
+    wire _737;
+    wire _738;
+    reg [15:0] imem_14;
+    wire [4:0] _730;
+    wire _731;
+    wire _732;
+    reg [15:0] imem_13;
+    wire [4:0] _724;
+    wire _725;
+    wire _726;
+    reg [15:0] imem_12;
+    wire [4:0] _718;
+    wire _719;
+    wire _720;
+    reg [15:0] imem_11;
+    wire [4:0] _712;
+    wire _713;
+    wire _714;
+    reg [15:0] imem_10;
+    wire [4:0] _706;
+    wire _707;
+    wire _708;
+    reg [15:0] imem_9;
+    wire [4:0] _700;
+    wire _701;
+    wire _702;
+    reg [15:0] imem_8;
+    wire [4:0] _694;
+    wire _695;
+    wire _696;
+    reg [15:0] imem_7;
+    wire [4:0] _688;
+    wire _689;
+    wire _690;
+    reg [15:0] imem_6;
+    wire [4:0] _682;
+    wire _683;
+    wire _684;
+    reg [15:0] imem_5;
+    wire [4:0] _676;
+    wire _677;
+    wire _678;
+    reg [15:0] imem_4;
+    wire [4:0] _670;
+    wire _671;
+    wire _672;
+    reg [15:0] imem_3;
+    wire [4:0] _664;
+    wire _665;
+    wire _666;
+    reg [15:0] imem_2;
+    wire [4:0] _658;
+    wire _659;
+    wire _660;
+    reg [15:0] imem_1;
+    wire [5:0] _134;
+    wire [4:0] imem_write_idx;
+    wire _653;
+    wire _136;
+    wire _654;
+    wire [15:0] _138;
+    reg [15:0] imem_0;
+    wire [4:0] _323;
+    reg [15:0] _848;
+    wire [15:0] _139;
+    wire [15:0] _141;
+    wire [1:0] _143;
+    wire _173;
+    wire _145;
+    wire _174;
     wire [31:0] _147;
-    wire [15:0] _184;
-    wire [3:0] _149;
-    wire _183;
-    wire [3:0] _151;
-    wire _182;
-    wire [3:0] _153;
-    wire _181;
-    wire _155;
-    wire _157;
-    wire [371:0] _332;
-    wire [31:0] _583;
-    wire [31:0] _585;
-    wire [31:0] _600;
+    wire [31:0] _149;
+    wire [31:0] _151;
+    wire [7:0] _171;
+    wire [31:0] _153;
+    wire [15:0] _170;
+    wire [3:0] _155;
+    wire _169;
+    wire [3:0] _157;
+    wire _168;
+    wire [3:0] _159;
+    wire _167;
+    wire _161;
+    wire _163;
+    wire [371:0] _318;
+    wire [31:0] _623;
+    wire [31:0] _625;
+    wire [31:0] _640;
     reg [31:0] pins_out_q;
-    assign _175 = _173[15:0];
-    assign _174 = _173[15:0];
-    assign _176 = _174 ^ _175;
-    assign _178 = _173[24:0];
-    assign _177 = _173[24:0];
-    assign _179 = _177 ^ _178;
-    assign _333 = _332[371:347];
-    assign _347 = _346[371:347];
-    assign _361 = _360[371:347];
-    assign _363 = _173[0:0];
-    assign _362 = _173[0:0];
-    assign _364 = _362 ^ _363;
-    assign _365 = _332[346:346];
-    assign _366 = _346[346:346];
-    assign _367 = _360[346:346];
-    assign _368 = _173 ^ _173;
-    assign _369 = _332[345:314];
-    assign _370 = _346[345:314];
-    assign _371 = _360[345:314];
-    assign _372 = _173 ^ _173;
-    assign _373 = _332[313:282];
-    assign _374 = _346[313:282];
-    assign _375 = _360[313:282];
-    assign _376 = _173 ^ _173;
-    assign _377 = _332[281:250];
-    assign _378 = _346[281:250];
-    assign _379 = _360[281:250];
-    assign _380 = _173 ^ _173;
-    assign _381 = _332[249:218];
-    assign _382 = _346[249:218];
-    assign _383 = _360[249:218];
-    assign _384 = _173 ^ _173;
-    assign _385 = _332[217:186];
-    assign _386 = _346[217:186];
-    assign _387 = _360[217:186];
-    assign _389 = _173[4:0];
-    assign _388 = _173[4:0];
-    assign _390 = _388 ^ _389;
-    assign _479 = 32'b00000000000000000000000000000000;
-    assign _475 = _38[0:0];
-    assign _474 = _38[1:1];
-    assign _473 = _38[2:2];
-    assign _472 = 5'b00000;
-    assign _471 = _38[8:8];
-    assign _470 = _38[9:9];
-    assign _469 = _38[10:10];
-    assign _467 = _38[16:16];
-    assign _466 = _38[17:17];
-    assign _465 = _38[18:18];
-    assign _463 = _38[24:24];
-    assign _462 = _38[25:25];
-    assign _461 = _38[26:26];
-    assign _460 = _38[28:28];
-    assign _459 = _38[29:29];
-    assign _38 = fdebug_set;
-    assign _458 = _38[30:30];
-    assign _476 = { gnd,
-                    _458,
-                    _459,
-                    _460,
-                    gnd,
-                    _461,
-                    _462,
-                    _463,
-                    _472,
-                    _465,
-                    _466,
-                    _467,
-                    _472,
-                    _469,
-                    _470,
-                    _471,
-                    _472,
-                    _473,
-                    _474,
-                    _475 };
-    assign _455 = _360[184:184];
-    assign _454 = _346[184:184];
-    assign _453 = _332[184:184];
-    assign _451 = _446[77:77];
-    assign _450 = _431[77:77];
-    assign _449 = _416[77:77];
-    assign _447 = _446[38:38];
-    assign _432 = _431[38:38];
-    assign _417 = _416[38:38];
-    assign _401 = _360[183:183];
-    assign _400 = _346[183:183];
-    assign _399 = _332[183:183];
-    assign _398 = _360[185:185];
-    assign _397 = _346[185:185];
-    assign _396 = _332[185:185];
-    assign _456 = { gnd,
-                    _396,
-                    _397,
-                    _398,
-                    gnd,
-                    _399,
-                    _400,
-                    _401,
-                    _472,
-                    _417,
-                    _432,
-                    _447,
-                    _472,
-                    _449,
-                    _450,
-                    _451,
-                    _472,
-                    _453,
-                    _454,
-                    _455 };
-    assign _40 = fdebug_clear;
-    assign _394 = ~ _40;
-    assign _41 = fdebug_q;
-    assign _395 = _41 & _394;
-    assign _457 = _395 | _456;
-    assign _477 = _457 | _476;
-    always @(posedge _157 or negedge _155) begin
-        if (_155 == 0)
-            fdebug_q <= _479;
-        else
-            fdebug_q <= _477;
+    assign _165 = 32'b00000000000000000000000000000000;
+    assign _328 = _63[0:0];
+    assign _327 = 31'b0000000000000000000000000000000;
+    assign _329 = { _327,
+                    _328 };
+    assign _325 = 16'b0000000000000000;
+    assign _326 = { _325,
+                    _139 };
+    assign _322 = 27'b000000000000000000000000000;
+    assign _324 = { _322,
+                    _323 };
+    assign _320 = _151[30:0];
+    assign _321 = { _319,
+                    _320 };
+    always @* begin
+        case (_5)
+        0:
+            _336 <= _153;
+        1:
+            _336 <= _321;
+        2:
+            _336 <= _149;
+        3:
+            _336 <= _324;
+        4:
+            _336 <= _326;
+        5:
+            _336 <= _147;
+        6:
+            _336 <= _329;
+        7:
+            _336 <= _165;
+        8:
+            _336 <= _165;
+        9:
+            _336 <= _165;
+        10:
+            _336 <= _165;
+        11:
+            _336 <= _331;
+        12:
+            _336 <= _332;
+        13:
+            _336 <= _333;
+        14:
+            _336 <= _334;
+        default:
+            _336 <= _335;
+        endcase
     end
-    assign _511 = _507[0:0];
-    assign _510 = _507[1:1];
-    assign _509 = _507[2:2];
-    assign _508 = _507[3:3];
-    assign _506 = _502[0:0];
-    assign _505 = _502[1:1];
-    assign _504 = _502[2:2];
-    assign _503 = _502[3:3];
-    assign _501 = _497[0:0];
-    assign _500 = _497[1:1];
-    assign _499 = _497[2:2];
-    assign _498 = _497[3:3];
-    assign _496 = _492[0:0];
-    assign _495 = _492[1:1];
-    assign _494 = _492[2:2];
-    assign _493 = _492[3:3];
-    assign _491 = _487[0:0];
-    assign _490 = _487[1:1];
-    assign _489 = _487[2:2];
-    assign _488 = _487[3:3];
-    assign _486 = _482[0:0];
-    assign _485 = _482[1:1];
-    assign _484 = _482[2:2];
-    assign _483 = _482[3:3];
-    assign _481 = 8'b00000000;
-    assign _512 = { _481,
-                    _483,
-                    _484,
-                    _485,
-                    _486,
-                    _488,
-                    _489,
-                    _490,
-                    _491,
-                    _493,
-                    _494,
-                    _495,
-                    _496,
+    assign _359 = _65[0:0];
+    assign _360 = { _327,
+                    _359 };
+    assign _357 = { _325,
+                    _83 };
+    assign _355 = { _322,
+                    _354 };
+    assign _351 = _89[30:0];
+    assign _352 = { _350,
+                    _351 };
+    always @* begin
+        case (_5)
+        0:
+            _367 <= _91;
+        1:
+            _367 <= _352;
+        2:
+            _367 <= _87;
+        3:
+            _367 <= _355;
+        4:
+            _367 <= _357;
+        5:
+            _367 <= _85;
+        6:
+            _367 <= _360;
+        7:
+            _367 <= _165;
+        8:
+            _367 <= _165;
+        9:
+            _367 <= _165;
+        10:
+            _367 <= _165;
+        11:
+            _367 <= _362;
+        12:
+            _367 <= _363;
+        13:
+            _367 <= _364;
+        14:
+            _367 <= _365;
+        default:
+            _367 <= _366;
+        endcase
+    end
+    assign _390 = _67[0:0];
+    assign _391 = { _327,
+                    _390 };
+    assign _388 = { _325,
+                    _102 };
+    assign _386 = { _322,
+                    _385 };
+    assign _382 = _108[30:0];
+    assign _383 = { _381,
+                    _382 };
+    assign _5 = dbg_sel;
+    always @* begin
+        case (_5)
+        0:
+            _398 <= _110;
+        1:
+            _398 <= _383;
+        2:
+            _398 <= _106;
+        3:
+            _398 <= _386;
+        4:
+            _398 <= _388;
+        5:
+            _398 <= _104;
+        6:
+            _398 <= _391;
+        7:
+            _398 <= _165;
+        8:
+            _398 <= _165;
+        9:
+            _398 <= _165;
+        10:
+            _398 <= _165;
+        11:
+            _398 <= _393;
+        12:
+            _398 <= _394;
+        13:
+            _398 <= _395;
+        14:
+            _398 <= _396;
+        default:
+            _398 <= _397;
+        endcase
+    end
+    assign _415 = _413[15:0];
+    assign _414 = _413[15:0];
+    assign _416 = _414 ^ _415;
+    assign _418 = _413[24:0];
+    assign _417 = _413[24:0];
+    assign _419 = _417 ^ _418;
+    assign _420 = _318[371:347];
+    assign _421 = _349[371:347];
+    assign _422 = _380[371:347];
+    assign _424 = _413[0:0];
+    assign _423 = _413[0:0];
+    assign _425 = _423 ^ _424;
+    assign _319 = _318[346:346];
+    assign _350 = _349[346:346];
+    assign _381 = _380[346:346];
+    assign _426 = _413 ^ _413;
+    assign _335 = _318[345:314];
+    assign _366 = _349[345:314];
+    assign _397 = _380[345:314];
+    assign _427 = _413 ^ _413;
+    assign _334 = _318[313:282];
+    assign _365 = _349[313:282];
+    assign _396 = _380[313:282];
+    assign _428 = _413 ^ _413;
+    assign _333 = _318[281:250];
+    assign _364 = _349[281:250];
+    assign _395 = _380[281:250];
+    assign _429 = _413 ^ _413;
+    assign _332 = _318[249:218];
+    assign _363 = _349[249:218];
+    assign _394 = _380[249:218];
+    assign _430 = _413 ^ _413;
+    assign _331 = _318[217:186];
+    assign _362 = _349[217:186];
+    assign _393 = _380[217:186];
+    assign _432 = _413[4:0];
+    assign _431 = _413[4:0];
+    assign _433 = _431 ^ _432;
+    assign _515 = _44[0:0];
+    assign _514 = _44[1:1];
+    assign _513 = _44[2:2];
+    assign _512 = 5'b00000;
+    assign _511 = _44[8:8];
+    assign _510 = _44[9:9];
+    assign _509 = _44[10:10];
+    assign _507 = _44[16:16];
+    assign _506 = _44[17:17];
+    assign _505 = _44[18:18];
+    assign _503 = _44[24:24];
+    assign _502 = _44[25:25];
+    assign _501 = _44[26:26];
+    assign _500 = _44[28:28];
+    assign _499 = _44[29:29];
+    assign _44 = fdebug_set;
+    assign _498 = _44[30:30];
+    assign _516 = { gnd,
                     _498,
                     _499,
                     _500,
+                    gnd,
                     _501,
+                    _502,
                     _503,
-                    _504,
+                    _512,
                     _505,
                     _506,
-                    _508,
+                    _507,
+                    _512,
                     _509,
                     _510,
-                    _511 };
-    assign _520 = _446[36:36];
-    assign _519 = _431[36:36];
-    assign _518 = _416[36:36];
-    assign _529 = { _472,
+                    _511,
+                    _512,
+                    _513,
                     _514,
-                    _515,
-                    _516,
+                    _515 };
+    assign _495 = _380[184:184];
+    assign _494 = _349[184:184];
+    assign _493 = _318[184:184];
+    assign _491 = _486[77:77];
+    assign _490 = _471[77:77];
+    assign _489 = _456[77:77];
+    assign _487 = _486[38:38];
+    assign _472 = _471[38:38];
+    assign _457 = _456[38:38];
+    assign _441 = _380[183:183];
+    assign _440 = _349[183:183];
+    assign _439 = _318[183:183];
+    assign _438 = _380[185:185];
+    assign _437 = _349[185:185];
+    assign _436 = _318[185:185];
+    assign _496 = { gnd,
+                    _436,
+                    _437,
+                    _438,
+                    gnd,
+                    _439,
+                    _440,
+                    _441,
+                    _512,
+                    _457,
                     _472,
-                    _518,
-                    _519,
-                    _520,
-                    _472,
-                    _522,
+                    _487,
+                    _512,
+                    _489,
+                    _490,
+                    _491,
+                    _512,
+                    _493,
+                    _494,
+                    _495 };
+    assign _46 = fdebug_clear;
+    assign _434 = ~ _46;
+    assign _47 = fdebug_q;
+    assign _435 = _47 & _434;
+    assign _497 = _435 | _496;
+    assign _517 = _497 | _516;
+    always @(posedge _163 or negedge _161) begin
+        if (_161 == 0)
+            fdebug_q <= _165;
+        else
+            fdebug_q <= _517;
+    end
+    assign _551 = _547[0:0];
+    assign _550 = _547[1:1];
+    assign _549 = _547[2:2];
+    assign _548 = _547[3:3];
+    assign _546 = _542[0:0];
+    assign _545 = _542[1:1];
+    assign _544 = _542[2:2];
+    assign _543 = _542[3:3];
+    assign _541 = _537[0:0];
+    assign _540 = _537[1:1];
+    assign _539 = _537[2:2];
+    assign _538 = _537[3:3];
+    assign _536 = _532[0:0];
+    assign _535 = _532[1:1];
+    assign _534 = _532[2:2];
+    assign _533 = _532[3:3];
+    assign _531 = _527[0:0];
+    assign _530 = _527[1:1];
+    assign _529 = _527[2:2];
+    assign _528 = _527[3:3];
+    assign _526 = _522[0:0];
+    assign _525 = _522[1:1];
+    assign _524 = _522[2:2];
+    assign _523 = _522[3:3];
+    assign _521 = 8'b00000000;
+    assign _552 = { _521,
                     _523,
                     _524,
-                    _472,
+                    _525,
                     _526,
-                    _527,
-                    _528 };
-    assign _536 = _416[70:39];
-    assign _522 = _416[76:76];
-    assign _538 = _522 ? _479 : _536;
-    assign _533 = _431[70:39];
-    assign _523 = _431[76:76];
-    assign _535 = _523 ? _479 : _533;
-    assign _530 = _446[70:39];
-    assign _524 = _446[76:76];
-    assign _532 = _524 ? _479 : _530;
+                    _528,
+                    _529,
+                    _530,
+                    _531,
+                    _533,
+                    _534,
+                    _535,
+                    _536,
+                    _538,
+                    _539,
+                    _540,
+                    _541,
+                    _543,
+                    _544,
+                    _545,
+                    _546,
+                    _548,
+                    _549,
+                    _550,
+                    _551 };
+    assign _560 = _486[36:36];
+    assign _559 = _471[36:36];
+    assign _558 = _456[36:36];
+    assign _569 = { _512,
+                    _554,
+                    _555,
+                    _556,
+                    _512,
+                    _558,
+                    _559,
+                    _560,
+                    _512,
+                    _562,
+                    _563,
+                    _564,
+                    _512,
+                    _566,
+                    _567,
+                    _568 };
+    assign _576 = _456[70:39];
+    assign _562 = _456[76:76];
+    assign _578 = _562 ? _165 : _576;
+    assign _573 = _471[70:39];
+    assign _563 = _471[76:76];
+    assign _575 = _563 ? _165 : _573;
+    assign _570 = _486[70:39];
+    assign _564 = _486[76:76];
+    assign _572 = _564 ? _165 : _570;
     always @* begin
-        case (_111)
+        case (_117)
         0:
-            rxf_data_0 <= _532;
+            rxf_data_0 <= _572;
         1:
-            rxf_data_0 <= _535;
+            rxf_data_0 <= _575;
         2:
-            rxf_data_0 <= _538;
+            rxf_data_0 <= _578;
         default:
-            rxf_data_0 <= _479;
+            rxf_data_0 <= _165;
         endcase
     end
-    assign _170 = _87[3:3];
-    assign _169 = _89[3:3];
-    assign _171 = { _169,
-                    _170 };
-    assign _168 = 30'b000000000000000000000000000000;
-    assign _172 = { _168,
-                    _171 };
-    assign _47 = ext3;
-    assign _49 = pinctrl3;
-    assign _51 = shiftctrl3;
-    assign _53 = execctrl3;
-    assign _55 = clkdiv3;
-    assign _57 = ext2;
-    assign _59 = ext1;
-    assign _61 = ext0;
-    assign _160 = _479 ^ _61;
-    assign _161 = _160 ^ _59;
-    assign _162 = _161 ^ _57;
-    assign _163 = _162 ^ _55;
-    assign _164 = _163 ^ _53;
-    assign _165 = _164 ^ _51;
-    assign _166 = _165 ^ _49;
-    assign _167 = _166 ^ _47;
-    assign _173 = _167 ^ _172;
-    assign _559 = _173 ^ _173;
-    assign _560 = _559[7:0];
-    assign _561 = irq_q | _560;
-    assign _63 = pins_oe_q;
-    assign _573 = ~ _570;
-    assign _574 = _573 & _63;
-    assign _571 = _360[132:101];
-    assign _570 = _360[100:69];
-    assign _572 = _570 & _571;
-    assign _575 = _572 | _574;
-    assign _569 = ~ _566;
-    assign _576 = _569 & _575;
-    assign _567 = _346[132:101];
-    assign _566 = _346[100:69];
-    assign _568 = _566 & _567;
-    assign _577 = _568 | _576;
-    assign _565 = ~ _562;
-    assign _578 = _565 & _577;
-    assign _563 = _332[132:101];
-    assign _562 = _332[100:69];
-    assign _564 = _562 & _563;
-    assign _579 = _564 | _578;
-    always @(posedge _157 or negedge _155) begin
-        if (_155 == 0)
-            pins_oe_q <= _479;
+    assign _410 = _93[3:3];
+    assign _409 = _95[3:3];
+    assign _411 = { _409,
+                    _410 };
+    assign _408 = 30'b000000000000000000000000000000;
+    assign _412 = { _408,
+                    _411 };
+    assign _53 = ext3;
+    assign _55 = pinctrl3;
+    assign _57 = shiftctrl3;
+    assign _59 = execctrl3;
+    assign _61 = clkdiv3;
+    assign _63 = ext2;
+    assign _65 = ext1;
+    assign _67 = ext0;
+    assign _400 = _165 ^ _67;
+    assign _401 = _400 ^ _65;
+    assign _402 = _401 ^ _63;
+    assign _403 = _402 ^ _61;
+    assign _404 = _403 ^ _59;
+    assign _405 = _404 ^ _57;
+    assign _406 = _405 ^ _55;
+    assign _407 = _406 ^ _53;
+    assign _413 = _407 ^ _412;
+    assign _599 = _413 ^ _413;
+    assign _600 = _599[7:0];
+    assign _601 = irq_q | _600;
+    assign _69 = pins_oe_q;
+    assign _613 = ~ _610;
+    assign _614 = _613 & _69;
+    assign _611 = _380[132:101];
+    assign _610 = _380[100:69];
+    assign _612 = _610 & _611;
+    assign _615 = _612 | _614;
+    assign _609 = ~ _606;
+    assign _616 = _609 & _615;
+    assign _607 = _349[132:101];
+    assign _606 = _349[100:69];
+    assign _608 = _606 & _607;
+    assign _617 = _608 | _616;
+    assign _605 = ~ _602;
+    assign _618 = _605 & _617;
+    assign _603 = _318[132:101];
+    assign _602 = _318[100:69];
+    assign _604 = _602 & _603;
+    assign _619 = _604 | _618;
+    always @(posedge _163 or negedge _161) begin
+        if (_161 == 0)
+            pins_oe_q <= _165;
         else
-            pins_oe_q <= _579;
+            pins_oe_q <= _619;
     end
-    assign _65 = pins_out_q;
-    assign _594 = ~ _591;
-    assign _595 = _594 & _65;
-    assign _592 = _360[68:37];
-    assign _591 = _360[36:5];
-    assign _593 = _591 & _592;
-    assign _596 = _593 | _595;
-    assign _590 = ~ _587;
-    assign _597 = _590 & _596;
-    assign _588 = _346[68:37];
-    assign _587 = _346[36:5];
-    assign _589 = _587 & _588;
-    assign _598 = _589 | _597;
-    assign _586 = ~ _583;
-    assign _599 = _586 & _598;
-    assign _584 = _332[68:37];
-    assign _330 = _87[2:2];
-    assign _329 = _89[2:2];
-    assign _605 = imem_write_idx == _391;
-    assign _606 = _130 & _605;
-    assign _66 = _606;
-    assign _68 = irq_force;
-    assign _552 = _332[140:133];
-    assign _550 = _346[140:133];
-    assign _549 = _360[140:133];
-    assign _551 = _549 | _550;
-    assign _553 = _551 | _552;
-    assign _70 = irq_clear;
-    assign _544 = _332[148:141];
-    assign _344 = _87[1:1];
-    assign _343 = _89[1:1];
-    assign _607 = imem_write_idx == _392;
-    assign _608 = _130 & _607;
-    assign _71 = _608;
-    assign _492 = _431[74:71];
-    assign _72 = _492;
-    assign _527 = _431[75:75];
-    assign _73 = _527;
-    assign _497 = _431[35:32];
-    assign _74 = _497;
-    assign _515 = _431[37:37];
-    assign _75 = _515;
-    assign _427 = 2'b01;
-    assign _428 = _111 == _427;
-    assign _429 = _113 & _428;
-    assign _426 = _346[182:151];
-    assign _425 = _346[150:150];
-    assign _424 = _346[149:149];
-    assign _422 = _117 == _427;
-    assign _423 = _119 & _422;
-    assign _420 = _121[1:1];
-    assign _419 = _81[31:31];
-    assign _418 = _81[30:30];
+    assign _71 = pins_out_q;
+    assign _634 = ~ _631;
+    assign _635 = _634 & _71;
+    assign _632 = _380[68:37];
+    assign _631 = _380[36:5];
+    assign _633 = _631 & _632;
+    assign _636 = _633 | _635;
+    assign _630 = ~ _627;
+    assign _637 = _630 & _636;
+    assign _628 = _349[68:37];
+    assign _627 = _349[36:5];
+    assign _629 = _627 & _628;
+    assign _638 = _629 | _637;
+    assign _626 = ~ _623;
+    assign _639 = _626 & _638;
+    assign _624 = _318[68:37];
+    assign _316 = _93[2:2];
+    assign _315 = _95[2:2];
+    assign _645 = imem_write_idx == _323;
+    assign _646 = _136 & _645;
+    assign _72 = _646;
+    assign _74 = irq_force;
+    assign _592 = _318[140:133];
+    assign _590 = _349[140:133];
+    assign _589 = _380[140:133];
+    assign _591 = _589 | _590;
+    assign _593 = _591 | _592;
+    assign _76 = irq_clear;
+    assign _584 = _318[148:141];
+    assign _347 = _93[1:1];
+    assign _346 = _95[1:1];
+    assign _647 = imem_write_idx == _354;
+    assign _648 = _136 & _647;
+    assign _77 = _648;
+    assign _532 = _471[74:71];
+    assign _78 = _532;
+    assign _567 = _471[75:75];
+    assign _79 = _567;
+    assign _537 = _471[35:32];
+    assign _80 = _537;
+    assign _555 = _471[37:37];
+    assign _81 = _555;
+    assign _467 = 2'b01;
+    assign _468 = _117 == _467;
+    assign _469 = _119 & _468;
+    assign _466 = _349[182:151];
+    assign _465 = _349[150:150];
+    assign _464 = _349[149:149];
+    assign _462 = _123 == _467;
+    assign _463 = _125 & _462;
+    assign _460 = _127[1:1];
+    assign _459 = _87[31:31];
+    assign _458 = _87[30:30];
     fifo_join
         fifo_join_0
-        ( .clk(_157),
-          .rst_n(_155),
-          .join_tx(_418),
-          .join_rx(_419),
-          .flush(_420),
-          .host_tx_push(_423),
-          .host_tx_data(_115),
-          .sm_tx_pop(_424),
-          .sm_rx_push(_425),
-          .sm_rx_data(_426),
-          .host_rx_pop(_429),
-          .rx_underflow(_431[77:77]),
-          .rx_empty(_431[76:76]),
-          .rx_full(_431[75:75]),
-          .rx_level(_431[74:71]),
-          .rx_head(_431[70:39]),
-          .tx_dropped(_431[38:38]),
-          .tx_empty(_431[37:37]),
-          .tx_full(_431[36:36]),
-          .tx_level(_431[35:32]),
-          .tx_head(_431[31:0]) );
-    assign _609 = _431[31:0];
-    assign _76 = _609;
-    assign _392 = _346[4:0];
+        ( .clk(_163),
+          .rst_n(_161),
+          .join_tx(_458),
+          .join_rx(_459),
+          .flush(_460),
+          .host_tx_push(_463),
+          .host_tx_data(_121),
+          .sm_tx_pop(_464),
+          .sm_rx_push(_465),
+          .sm_rx_data(_466),
+          .host_rx_pop(_469),
+          .rx_underflow(_471[77:77]),
+          .rx_empty(_471[76:76]),
+          .rx_full(_471[75:75]),
+          .rx_level(_471[74:71]),
+          .rx_head(_471[70:39]),
+          .tx_dropped(_471[38:38]),
+          .tx_empty(_471[37:37]),
+          .tx_full(_471[36:36]),
+          .tx_level(_471[35:32]),
+          .tx_head(_471[31:0]) );
+    assign _649 = _471[31:0];
+    assign _82 = _649;
+    assign _354 = _349[4:0];
     always @* begin
-        case (_392)
+        case (_354)
         0:
-            _802 <= imem_0;
+            _842 <= imem_0;
         1:
-            _802 <= imem_1;
+            _842 <= imem_1;
         2:
-            _802 <= imem_2;
+            _842 <= imem_2;
         3:
-            _802 <= imem_3;
+            _842 <= imem_3;
         4:
-            _802 <= imem_4;
+            _842 <= imem_4;
         5:
-            _802 <= imem_5;
+            _842 <= imem_5;
         6:
-            _802 <= imem_6;
+            _842 <= imem_6;
         7:
-            _802 <= imem_7;
+            _842 <= imem_7;
         8:
-            _802 <= imem_8;
+            _842 <= imem_8;
         9:
-            _802 <= imem_9;
+            _842 <= imem_9;
         10:
-            _802 <= imem_10;
+            _842 <= imem_10;
         11:
-            _802 <= imem_11;
+            _842 <= imem_11;
         12:
-            _802 <= imem_12;
+            _842 <= imem_12;
         13:
-            _802 <= imem_13;
+            _842 <= imem_13;
         14:
-            _802 <= imem_14;
+            _842 <= imem_14;
         15:
-            _802 <= imem_15;
+            _842 <= imem_15;
         16:
-            _802 <= imem_16;
+            _842 <= imem_16;
         17:
-            _802 <= imem_17;
+            _842 <= imem_17;
         18:
-            _802 <= imem_18;
+            _842 <= imem_18;
         19:
-            _802 <= imem_19;
+            _842 <= imem_19;
         20:
-            _802 <= imem_20;
+            _842 <= imem_20;
         21:
-            _802 <= imem_21;
+            _842 <= imem_21;
         22:
-            _802 <= imem_22;
+            _842 <= imem_22;
         23:
-            _802 <= imem_23;
+            _842 <= imem_23;
         24:
-            _802 <= imem_24;
+            _842 <= imem_24;
         25:
-            _802 <= imem_25;
+            _842 <= imem_25;
         26:
-            _802 <= imem_26;
+            _842 <= imem_26;
         27:
-            _802 <= imem_27;
+            _842 <= imem_27;
         28:
-            _802 <= imem_28;
+            _842 <= imem_28;
         29:
-            _802 <= imem_29;
+            _842 <= imem_29;
         30:
-            _802 <= imem_30;
+            _842 <= imem_30;
         default:
-            _802 <= imem_31;
+            _842 <= imem_31;
         endcase
     end
-    assign _77 = _802;
-    assign _341 = _137 == _427;
-    assign _342 = _139 & _341;
-    assign _79 = pinctrl1;
-    assign _81 = shiftctrl1;
-    assign _83 = execctrl1;
-    assign _339 = _85[15:8];
-    assign _85 = clkdiv1;
-    assign _338 = _85[31:16];
-    assign _337 = _149[1:1];
-    assign _336 = _151[1:1];
-    assign _335 = _153[1:1];
+    assign _83 = _842;
+    assign _344 = _143 == _467;
+    assign _345 = _145 & _344;
+    assign _85 = pinctrl1;
+    assign _87 = shiftctrl1;
+    assign _89 = execctrl1;
+    assign _342 = _91[15:8];
+    assign _91 = clkdiv1;
+    assign _341 = _91[31:16];
+    assign _340 = _155[1:1];
+    assign _339 = _157[1:1];
+    assign _338 = _159[1:1];
     sm
         sm_0
-        ( .clk(_157),
-          .rst_n(_155),
-          .sm_num(_427),
-          .enable(_335),
-          .restart(_336),
-          .clkdiv_restart(_337),
-          .clkdiv_int(_338),
-          .clkdiv_frac(_339),
-          .execctrl(_83),
-          .shiftctrl(_81),
-          .pinctrl(_79),
-          .instr_write(_342),
-          .instr_data(_135),
-          .imem_word(_77),
+        ( .clk(_163),
+          .rst_n(_161),
+          .sm_num(_467),
+          .enable(_338),
+          .restart(_339),
+          .clkdiv_restart(_340),
+          .clkdiv_int(_341),
+          .clkdiv_frac(_342),
+          .execctrl(_89),
+          .shiftctrl(_87),
+          .pinctrl(_85),
+          .instr_write(_345),
+          .instr_data(_141),
+          .imem_word(_83),
           .in_sel(in_sel),
-          .tx_head(_76),
-          .tx_empty(_75),
-          .tx_level(_74),
-          .rx_full(_73),
-          .rx_level(_72),
-          .irq_q(_105),
-          .imem_abandon(_71),
+          .tx_head(_82),
+          .tx_empty(_81),
+          .tx_level(_80),
+          .rx_full(_79),
+          .rx_level(_78),
+          .irq_q(_111),
+          .imem_abandon(_77),
           .page(gnd),
-          .halt(_343),
-          .step(_344),
-          .phase(_346[371:347]),
-          .exec_stalled(_346[346:346]),
-          .dbg_cnt(_346[345:314]),
-          .osr(_346[313:282]),
-          .isr(_346[281:250]),
-          .y(_346[249:218]),
-          .x(_346[217:186]),
-          .illegal(_346[185:185]),
-          .rxstall(_346[184:184]),
-          .txstall(_346[183:183]),
-          .rx_push_data(_346[182:151]),
-          .rx_push(_346[150:150]),
-          .tx_pop(_346[149:149]),
-          .irq_clr(_346[148:141]),
-          .irq_set(_346[140:133]),
-          .dir_val(_346[132:101]),
-          .dir_mask(_346[100:69]),
-          .lvl_val(_346[68:37]),
-          .lvl_mask(_346[36:5]),
-          .pc(_346[4:0]) );
-    assign _542 = _346[148:141];
-    assign _87 = step;
-    assign _358 = _87[0:0];
-    assign _89 = halt;
-    assign _357 = _89[0:0];
+          .halt(_346),
+          .step(_347),
+          .phase(_349[371:347]),
+          .exec_stalled(_349[346:346]),
+          .dbg_cnt(_349[345:314]),
+          .osr(_349[313:282]),
+          .isr(_349[281:250]),
+          .y(_349[249:218]),
+          .x(_349[217:186]),
+          .illegal(_349[185:185]),
+          .rxstall(_349[184:184]),
+          .txstall(_349[183:183]),
+          .rx_push_data(_349[182:151]),
+          .rx_push(_349[150:150]),
+          .tx_pop(_349[149:149]),
+          .irq_clr(_349[148:141]),
+          .irq_set(_349[140:133]),
+          .dir_val(_349[132:101]),
+          .dir_mask(_349[100:69]),
+          .lvl_val(_349[68:37]),
+          .lvl_mask(_349[36:5]),
+          .pc(_349[4:0]) );
+    assign _582 = _349[148:141];
+    assign _93 = step;
+    assign _378 = _93[0:0];
+    assign _95 = halt;
+    assign _377 = _95[0:0];
     assign gnd = 1'b0;
-    assign _803 = imem_write_idx == _393;
-    assign _804 = _130 & _803;
-    assign _90 = _804;
-    assign _502 = _446[74:71];
-    assign _91 = _502;
-    assign _528 = _446[75:75];
-    assign _92 = _528;
-    assign _507 = _446[35:32];
-    assign _93 = _507;
-    assign _516 = _446[37:37];
-    assign _94 = _516;
-    assign _442 = 2'b00;
-    assign _443 = _111 == _442;
-    assign _444 = _113 & _443;
-    assign _441 = _360[182:151];
-    assign _440 = _360[150:150];
-    assign _439 = _360[149:149];
-    assign _437 = _117 == _442;
-    assign _438 = _119 & _437;
-    assign _435 = _121[0:0];
-    assign _434 = _100[31:31];
-    assign _433 = _100[30:30];
+    assign _843 = imem_write_idx == _385;
+    assign _844 = _136 & _843;
+    assign _96 = _844;
+    assign _542 = _486[74:71];
+    assign _97 = _542;
+    assign _568 = _486[75:75];
+    assign _98 = _568;
+    assign _547 = _486[35:32];
+    assign _99 = _547;
+    assign _556 = _486[37:37];
+    assign _100 = _556;
+    assign _482 = 2'b00;
+    assign _483 = _117 == _482;
+    assign _484 = _119 & _483;
+    assign _481 = _380[182:151];
+    assign _480 = _380[150:150];
+    assign _479 = _380[149:149];
+    assign _477 = _123 == _482;
+    assign _478 = _125 & _477;
+    assign _475 = _127[0:0];
+    assign _474 = _106[31:31];
+    assign _473 = _106[30:30];
     fifo_join
         fifo_join
-        ( .clk(_157),
-          .rst_n(_155),
-          .join_tx(_433),
-          .join_rx(_434),
-          .flush(_435),
-          .host_tx_push(_438),
-          .host_tx_data(_115),
-          .sm_tx_pop(_439),
-          .sm_rx_push(_440),
-          .sm_rx_data(_441),
-          .host_rx_pop(_444),
-          .rx_underflow(_446[77:77]),
-          .rx_empty(_446[76:76]),
-          .rx_full(_446[75:75]),
-          .rx_level(_446[74:71]),
-          .rx_head(_446[70:39]),
-          .tx_dropped(_446[38:38]),
-          .tx_empty(_446[37:37]),
-          .tx_full(_446[36:36]),
-          .tx_level(_446[35:32]),
-          .tx_head(_446[31:0]) );
-    assign _805 = _446[31:0];
-    assign _95 = _805;
-    assign _393 = _360[4:0];
+        ( .clk(_163),
+          .rst_n(_161),
+          .join_tx(_473),
+          .join_rx(_474),
+          .flush(_475),
+          .host_tx_push(_478),
+          .host_tx_data(_121),
+          .sm_tx_pop(_479),
+          .sm_rx_push(_480),
+          .sm_rx_data(_481),
+          .host_rx_pop(_484),
+          .rx_underflow(_486[77:77]),
+          .rx_empty(_486[76:76]),
+          .rx_full(_486[75:75]),
+          .rx_level(_486[74:71]),
+          .rx_head(_486[70:39]),
+          .tx_dropped(_486[38:38]),
+          .tx_empty(_486[37:37]),
+          .tx_full(_486[36:36]),
+          .tx_level(_486[35:32]),
+          .tx_head(_486[31:0]) );
+    assign _845 = _486[31:0];
+    assign _101 = _845;
+    assign _385 = _380[4:0];
     always @* begin
-        case (_393)
+        case (_385)
         0:
-            _806 <= imem_0;
+            _846 <= imem_0;
         1:
-            _806 <= imem_1;
+            _846 <= imem_1;
         2:
-            _806 <= imem_2;
+            _846 <= imem_2;
         3:
-            _806 <= imem_3;
+            _846 <= imem_3;
         4:
-            _806 <= imem_4;
+            _846 <= imem_4;
         5:
-            _806 <= imem_5;
+            _846 <= imem_5;
         6:
-            _806 <= imem_6;
+            _846 <= imem_6;
         7:
-            _806 <= imem_7;
+            _846 <= imem_7;
         8:
-            _806 <= imem_8;
+            _846 <= imem_8;
         9:
-            _806 <= imem_9;
+            _846 <= imem_9;
         10:
-            _806 <= imem_10;
+            _846 <= imem_10;
         11:
-            _806 <= imem_11;
+            _846 <= imem_11;
         12:
-            _806 <= imem_12;
+            _846 <= imem_12;
         13:
-            _806 <= imem_13;
+            _846 <= imem_13;
         14:
-            _806 <= imem_14;
+            _846 <= imem_14;
         15:
-            _806 <= imem_15;
+            _846 <= imem_15;
         16:
-            _806 <= imem_16;
+            _846 <= imem_16;
         17:
-            _806 <= imem_17;
+            _846 <= imem_17;
         18:
-            _806 <= imem_18;
+            _846 <= imem_18;
         19:
-            _806 <= imem_19;
+            _846 <= imem_19;
         20:
-            _806 <= imem_20;
+            _846 <= imem_20;
         21:
-            _806 <= imem_21;
+            _846 <= imem_21;
         22:
-            _806 <= imem_22;
+            _846 <= imem_22;
         23:
-            _806 <= imem_23;
+            _846 <= imem_23;
         24:
-            _806 <= imem_24;
+            _846 <= imem_24;
         25:
-            _806 <= imem_25;
+            _846 <= imem_25;
         26:
-            _806 <= imem_26;
+            _846 <= imem_26;
         27:
-            _806 <= imem_27;
+            _846 <= imem_27;
         28:
-            _806 <= imem_28;
+            _846 <= imem_28;
         29:
-            _806 <= imem_29;
+            _846 <= imem_29;
         30:
-            _806 <= imem_30;
+            _846 <= imem_30;
         default:
-            _806 <= imem_31;
+            _846 <= imem_31;
         endcase
     end
-    assign _96 = _806;
-    assign _355 = _137 == _442;
-    assign _356 = _139 & _355;
-    assign _98 = pinctrl0;
-    assign _100 = shiftctrl0;
-    assign _102 = execctrl0;
-    assign _353 = _104[15:8];
-    assign _104 = clkdiv0;
-    assign _352 = _104[31:16];
-    assign _351 = _149[0:0];
-    assign _350 = _151[0:0];
-    assign _349 = _153[0:0];
+    assign _102 = _846;
+    assign _375 = _143 == _482;
+    assign _376 = _145 & _375;
+    assign _104 = pinctrl0;
+    assign _106 = shiftctrl0;
+    assign _108 = execctrl0;
+    assign _373 = _110[15:8];
+    assign _110 = clkdiv0;
+    assign _372 = _110[31:16];
+    assign _371 = _155[0:0];
+    assign _370 = _157[0:0];
+    assign _369 = _159[0:0];
     sm
         sm
-        ( .clk(_157),
-          .rst_n(_155),
-          .sm_num(_442),
-          .enable(_349),
-          .restart(_350),
-          .clkdiv_restart(_351),
-          .clkdiv_int(_352),
-          .clkdiv_frac(_353),
-          .execctrl(_102),
-          .shiftctrl(_100),
-          .pinctrl(_98),
-          .instr_write(_356),
-          .instr_data(_135),
-          .imem_word(_96),
+        ( .clk(_163),
+          .rst_n(_161),
+          .sm_num(_482),
+          .enable(_369),
+          .restart(_370),
+          .clkdiv_restart(_371),
+          .clkdiv_int(_372),
+          .clkdiv_frac(_373),
+          .execctrl(_108),
+          .shiftctrl(_106),
+          .pinctrl(_104),
+          .instr_write(_376),
+          .instr_data(_141),
+          .imem_word(_102),
           .in_sel(in_sel),
-          .tx_head(_95),
-          .tx_empty(_94),
-          .tx_level(_93),
-          .rx_full(_92),
-          .rx_level(_91),
-          .irq_q(_105),
-          .imem_abandon(_90),
+          .tx_head(_101),
+          .tx_empty(_100),
+          .tx_level(_99),
+          .rx_full(_98),
+          .rx_level(_97),
+          .irq_q(_111),
+          .imem_abandon(_96),
           .page(gnd),
-          .halt(_357),
-          .step(_358),
-          .phase(_360[371:347]),
-          .exec_stalled(_360[346:346]),
-          .dbg_cnt(_360[345:314]),
-          .osr(_360[313:282]),
-          .isr(_360[281:250]),
-          .y(_360[249:218]),
-          .x(_360[217:186]),
-          .illegal(_360[185:185]),
-          .rxstall(_360[184:184]),
-          .txstall(_360[183:183]),
-          .rx_push_data(_360[182:151]),
-          .rx_push(_360[150:150]),
-          .tx_pop(_360[149:149]),
-          .irq_clr(_360[148:141]),
-          .irq_set(_360[140:133]),
-          .dir_val(_360[132:101]),
-          .dir_mask(_360[100:69]),
-          .lvl_val(_360[68:37]),
-          .lvl_mask(_360[36:5]),
-          .pc(_360[4:0]) );
-    assign _541 = _360[148:141];
-    assign _543 = _541 | _542;
-    assign _545 = _543 | _544;
-    assign _546 = _545 | _70;
-    assign _547 = ~ _546;
-    assign _548 = _105 & _547;
-    assign _554 = _548 | _553;
-    assign _555 = _554 | _68;
-    always @(posedge _157 or negedge _155) begin
-        if (_155 == 0)
-            irq_q <= _481;
+          .halt(_377),
+          .step(_378),
+          .phase(_380[371:347]),
+          .exec_stalled(_380[346:346]),
+          .dbg_cnt(_380[345:314]),
+          .osr(_380[313:282]),
+          .isr(_380[281:250]),
+          .y(_380[249:218]),
+          .x(_380[217:186]),
+          .illegal(_380[185:185]),
+          .rxstall(_380[184:184]),
+          .txstall(_380[183:183]),
+          .rx_push_data(_380[182:151]),
+          .rx_push(_380[150:150]),
+          .tx_pop(_380[149:149]),
+          .irq_clr(_380[148:141]),
+          .irq_set(_380[140:133]),
+          .dir_val(_380[132:101]),
+          .dir_mask(_380[100:69]),
+          .lvl_val(_380[68:37]),
+          .lvl_mask(_380[36:5]),
+          .pc(_380[4:0]) );
+    assign _581 = _380[148:141];
+    assign _583 = _581 | _582;
+    assign _585 = _583 | _584;
+    assign _586 = _585 | _76;
+    assign _587 = ~ _586;
+    assign _588 = _111 & _587;
+    assign _594 = _588 | _593;
+    assign _595 = _594 | _74;
+    always @(posedge _163 or negedge _161) begin
+        if (_161 == 0)
+            irq_q <= _521;
         else
-            irq_q <= _555;
+            irq_q <= _595;
     end
-    assign _105 = irq_q;
-    assign _482 = _416[74:71];
-    assign _106 = _482;
-    assign _526 = _416[75:75];
-    assign _107 = _526;
-    assign _487 = _416[35:32];
-    assign _108 = _487;
-    assign _514 = _416[37:37];
-    assign _109 = _514;
-    assign _412 = 2'b10;
-    assign _111 = rxf_sm;
-    assign _413 = _111 == _412;
-    assign _113 = rxf_pop;
-    assign _414 = _113 & _413;
-    assign _411 = _332[182:151];
-    assign _410 = _332[150:150];
-    assign _409 = _332[149:149];
-    assign _115 = txf_data;
-    assign _117 = txf_sm;
-    assign _407 = _117 == _412;
-    assign _119 = txf_push;
-    assign _408 = _119 & _407;
-    assign _121 = fifo_flush;
-    assign _405 = _121[2:2];
-    assign _404 = _143[31:31];
-    assign _403 = _143[30:30];
+    assign _111 = irq_q;
+    assign _522 = _456[74:71];
+    assign _112 = _522;
+    assign _566 = _456[75:75];
+    assign _113 = _566;
+    assign _527 = _456[35:32];
+    assign _114 = _527;
+    assign _554 = _456[37:37];
+    assign _115 = _554;
+    assign _452 = 2'b10;
+    assign _117 = rxf_sm;
+    assign _453 = _117 == _452;
+    assign _119 = rxf_pop;
+    assign _454 = _119 & _453;
+    assign _451 = _318[182:151];
+    assign _450 = _318[150:150];
+    assign _449 = _318[149:149];
+    assign _121 = txf_data;
+    assign _123 = txf_sm;
+    assign _447 = _123 == _452;
+    assign _125 = txf_push;
+    assign _448 = _125 & _447;
+    assign _127 = fifo_flush;
+    assign _445 = _127[2:2];
+    assign _444 = _149[31:31];
+    assign _443 = _149[30:30];
     fifo_join
         fifo_join_1
-        ( .clk(_157),
-          .rst_n(_155),
-          .join_tx(_403),
-          .join_rx(_404),
-          .flush(_405),
-          .host_tx_push(_408),
-          .host_tx_data(_115),
-          .sm_tx_pop(_409),
-          .sm_rx_push(_410),
-          .sm_rx_data(_411),
-          .host_rx_pop(_414),
-          .rx_underflow(_416[77:77]),
-          .rx_empty(_416[76:76]),
-          .rx_full(_416[75:75]),
-          .rx_level(_416[74:71]),
-          .rx_head(_416[70:39]),
-          .tx_dropped(_416[38:38]),
-          .tx_empty(_416[37:37]),
-          .tx_full(_416[36:36]),
-          .tx_level(_416[35:32]),
-          .tx_head(_416[31:0]) );
-    assign _807 = _416[31:0];
-    assign _122 = _807;
-    assign _325 = in_r1[0:0];
-    assign _324 = in_r3[0:0];
-    assign _323 = _126[0:0];
-    assign _326 = _323 ? _325 : _324;
-    assign _321 = in_r1[1:1];
-    assign _320 = in_r3[1:1];
-    assign _319 = _126[1:1];
-    assign _322 = _319 ? _321 : _320;
-    assign _317 = in_r1[2:2];
-    assign _316 = in_r3[2:2];
-    assign _315 = _126[2:2];
-    assign _318 = _315 ? _317 : _316;
-    assign _313 = in_r1[3:3];
-    assign _312 = in_r3[3:3];
-    assign _311 = _126[3:3];
-    assign _314 = _311 ? _313 : _312;
-    assign _309 = in_r1[4:4];
-    assign _308 = in_r3[4:4];
-    assign _307 = _126[4:4];
-    assign _310 = _307 ? _309 : _308;
-    assign _305 = in_r1[5:5];
-    assign _304 = in_r3[5:5];
-    assign _303 = _126[5:5];
-    assign _306 = _303 ? _305 : _304;
-    assign _301 = in_r1[6:6];
-    assign _300 = in_r3[6:6];
-    assign _299 = _126[6:6];
-    assign _302 = _299 ? _301 : _300;
-    assign _297 = in_r1[7:7];
-    assign _296 = in_r3[7:7];
-    assign _295 = _126[7:7];
-    assign _298 = _295 ? _297 : _296;
-    assign _293 = in_r1[8:8];
-    assign _292 = in_r3[8:8];
-    assign _291 = _126[8:8];
-    assign _294 = _291 ? _293 : _292;
-    assign _289 = in_r1[9:9];
-    assign _288 = in_r3[9:9];
-    assign _287 = _126[9:9];
-    assign _290 = _287 ? _289 : _288;
-    assign _285 = in_r1[10:10];
-    assign _284 = in_r3[10:10];
-    assign _283 = _126[10:10];
-    assign _286 = _283 ? _285 : _284;
-    assign _281 = in_r1[11:11];
-    assign _280 = in_r3[11:11];
-    assign _279 = _126[11:11];
-    assign _282 = _279 ? _281 : _280;
-    assign _277 = in_r1[12:12];
-    assign _276 = in_r3[12:12];
-    assign _275 = _126[12:12];
-    assign _278 = _275 ? _277 : _276;
-    assign _273 = in_r1[13:13];
-    assign _272 = in_r3[13:13];
-    assign _271 = _126[13:13];
-    assign _274 = _271 ? _273 : _272;
-    assign _269 = in_r1[14:14];
-    assign _268 = in_r3[14:14];
-    assign _267 = _126[14:14];
-    assign _270 = _267 ? _269 : _268;
-    assign _265 = in_r1[15:15];
-    assign _264 = in_r3[15:15];
-    assign _263 = _126[15:15];
-    assign _266 = _263 ? _265 : _264;
-    assign _261 = in_r1[16:16];
-    assign _260 = in_r3[16:16];
-    assign _259 = _126[16:16];
-    assign _262 = _259 ? _261 : _260;
-    assign _257 = in_r1[17:17];
-    assign _256 = in_r3[17:17];
-    assign _255 = _126[17:17];
-    assign _258 = _255 ? _257 : _256;
-    assign _253 = in_r1[18:18];
-    assign _252 = in_r3[18:18];
-    assign _251 = _126[18:18];
-    assign _254 = _251 ? _253 : _252;
-    assign _249 = in_r1[19:19];
-    assign _248 = in_r3[19:19];
-    assign _247 = _126[19:19];
-    assign _250 = _247 ? _249 : _248;
-    assign _245 = in_r1[20:20];
-    assign _244 = in_r3[20:20];
-    assign _243 = _126[20:20];
-    assign _246 = _243 ? _245 : _244;
-    assign _241 = in_r1[21:21];
-    assign _240 = in_r3[21:21];
-    assign _239 = _126[21:21];
-    assign _242 = _239 ? _241 : _240;
-    assign _237 = in_r1[22:22];
-    assign _236 = in_r3[22:22];
-    assign _235 = _126[22:22];
-    assign _238 = _235 ? _237 : _236;
-    assign _233 = in_r1[23:23];
-    assign _232 = in_r3[23:23];
-    assign _231 = _126[23:23];
-    assign _234 = _231 ? _233 : _232;
-    assign _229 = in_r1[24:24];
-    assign _228 = in_r3[24:24];
-    assign _227 = _126[24:24];
-    assign _230 = _227 ? _229 : _228;
-    assign _225 = in_r1[25:25];
-    assign _224 = in_r3[25:25];
-    assign _223 = _126[25:25];
-    assign _226 = _223 ? _225 : _224;
-    assign _221 = in_r1[26:26];
-    assign _220 = in_r3[26:26];
-    assign _219 = _126[26:26];
-    assign _222 = _219 ? _221 : _220;
-    assign _217 = in_r1[27:27];
-    assign _216 = in_r3[27:27];
-    assign _215 = _126[27:27];
-    assign _218 = _215 ? _217 : _216;
-    assign _213 = in_r1[28:28];
-    assign _212 = in_r3[28:28];
-    assign _211 = _126[28:28];
-    assign _214 = _211 ? _213 : _212;
-    assign _209 = in_r1[29:29];
-    assign _208 = in_r3[29:29];
-    assign _207 = _126[29:29];
-    assign _210 = _207 ? _209 : _208;
-    assign _205 = in_r1[30:30];
-    assign _204 = in_r3[30:30];
-    assign _203 = _126[30:30];
-    assign _206 = _203 ? _205 : _204;
-    assign _201 = in_r1[31:31];
+        ( .clk(_163),
+          .rst_n(_161),
+          .join_tx(_443),
+          .join_rx(_444),
+          .flush(_445),
+          .host_tx_push(_448),
+          .host_tx_data(_121),
+          .sm_tx_pop(_449),
+          .sm_rx_push(_450),
+          .sm_rx_data(_451),
+          .host_rx_pop(_454),
+          .rx_underflow(_456[77:77]),
+          .rx_empty(_456[76:76]),
+          .rx_full(_456[75:75]),
+          .rx_level(_456[74:71]),
+          .rx_head(_456[70:39]),
+          .tx_dropped(_456[38:38]),
+          .tx_empty(_456[37:37]),
+          .tx_full(_456[36:36]),
+          .tx_level(_456[35:32]),
+          .tx_head(_456[31:0]) );
+    assign _847 = _456[31:0];
+    assign _128 = _847;
+    assign _311 = in_r1[0:0];
+    assign _310 = in_r3[0:0];
+    assign _309 = _132[0:0];
+    assign _312 = _309 ? _311 : _310;
+    assign _307 = in_r1[1:1];
+    assign _306 = in_r3[1:1];
+    assign _305 = _132[1:1];
+    assign _308 = _305 ? _307 : _306;
+    assign _303 = in_r1[2:2];
+    assign _302 = in_r3[2:2];
+    assign _301 = _132[2:2];
+    assign _304 = _301 ? _303 : _302;
+    assign _299 = in_r1[3:3];
+    assign _298 = in_r3[3:3];
+    assign _297 = _132[3:3];
+    assign _300 = _297 ? _299 : _298;
+    assign _295 = in_r1[4:4];
+    assign _294 = in_r3[4:4];
+    assign _293 = _132[4:4];
+    assign _296 = _293 ? _295 : _294;
+    assign _291 = in_r1[5:5];
+    assign _290 = in_r3[5:5];
+    assign _289 = _132[5:5];
+    assign _292 = _289 ? _291 : _290;
+    assign _287 = in_r1[6:6];
+    assign _286 = in_r3[6:6];
+    assign _285 = _132[6:6];
+    assign _288 = _285 ? _287 : _286;
+    assign _283 = in_r1[7:7];
+    assign _282 = in_r3[7:7];
+    assign _281 = _132[7:7];
+    assign _284 = _281 ? _283 : _282;
+    assign _279 = in_r1[8:8];
+    assign _278 = in_r3[8:8];
+    assign _277 = _132[8:8];
+    assign _280 = _277 ? _279 : _278;
+    assign _275 = in_r1[9:9];
+    assign _274 = in_r3[9:9];
+    assign _273 = _132[9:9];
+    assign _276 = _273 ? _275 : _274;
+    assign _271 = in_r1[10:10];
+    assign _270 = in_r3[10:10];
+    assign _269 = _132[10:10];
+    assign _272 = _269 ? _271 : _270;
+    assign _267 = in_r1[11:11];
+    assign _266 = in_r3[11:11];
+    assign _265 = _132[11:11];
+    assign _268 = _265 ? _267 : _266;
+    assign _263 = in_r1[12:12];
+    assign _262 = in_r3[12:12];
+    assign _261 = _132[12:12];
+    assign _264 = _261 ? _263 : _262;
+    assign _259 = in_r1[13:13];
+    assign _258 = in_r3[13:13];
+    assign _257 = _132[13:13];
+    assign _260 = _257 ? _259 : _258;
+    assign _255 = in_r1[14:14];
+    assign _254 = in_r3[14:14];
+    assign _253 = _132[14:14];
+    assign _256 = _253 ? _255 : _254;
+    assign _251 = in_r1[15:15];
+    assign _250 = in_r3[15:15];
+    assign _249 = _132[15:15];
+    assign _252 = _249 ? _251 : _250;
+    assign _247 = in_r1[16:16];
+    assign _246 = in_r3[16:16];
+    assign _245 = _132[16:16];
+    assign _248 = _245 ? _247 : _246;
+    assign _243 = in_r1[17:17];
+    assign _242 = in_r3[17:17];
+    assign _241 = _132[17:17];
+    assign _244 = _241 ? _243 : _242;
+    assign _239 = in_r1[18:18];
+    assign _238 = in_r3[18:18];
+    assign _237 = _132[18:18];
+    assign _240 = _237 ? _239 : _238;
+    assign _235 = in_r1[19:19];
+    assign _234 = in_r3[19:19];
+    assign _233 = _132[19:19];
+    assign _236 = _233 ? _235 : _234;
+    assign _231 = in_r1[20:20];
+    assign _230 = in_r3[20:20];
+    assign _229 = _132[20:20];
+    assign _232 = _229 ? _231 : _230;
+    assign _227 = in_r1[21:21];
+    assign _226 = in_r3[21:21];
+    assign _225 = _132[21:21];
+    assign _228 = _225 ? _227 : _226;
+    assign _223 = in_r1[22:22];
+    assign _222 = in_r3[22:22];
+    assign _221 = _132[22:22];
+    assign _224 = _221 ? _223 : _222;
+    assign _219 = in_r1[23:23];
+    assign _218 = in_r3[23:23];
+    assign _217 = _132[23:23];
+    assign _220 = _217 ? _219 : _218;
+    assign _215 = in_r1[24:24];
+    assign _214 = in_r3[24:24];
+    assign _213 = _132[24:24];
+    assign _216 = _213 ? _215 : _214;
+    assign _211 = in_r1[25:25];
+    assign _210 = in_r3[25:25];
+    assign _209 = _132[25:25];
+    assign _212 = _209 ? _211 : _210;
+    assign _207 = in_r1[26:26];
+    assign _206 = in_r3[26:26];
+    assign _205 = _132[26:26];
+    assign _208 = _205 ? _207 : _206;
+    assign _203 = in_r1[27:27];
+    assign _202 = in_r3[27:27];
+    assign _201 = _132[27:27];
+    assign _204 = _201 ? _203 : _202;
+    assign _199 = in_r1[28:28];
+    assign _198 = in_r3[28:28];
+    assign _197 = _132[28:28];
+    assign _200 = _197 ? _199 : _198;
+    assign _195 = in_r1[29:29];
+    assign _194 = in_r3[29:29];
+    assign _193 = _132[29:29];
+    assign _196 = _193 ? _195 : _194;
+    assign _191 = in_r1[30:30];
+    assign _190 = in_r3[30:30];
+    assign _189 = _132[30:30];
+    assign _192 = _189 ? _191 : _190;
+    assign _187 = in_r1[31:31];
     assign vdd = 1'b1;
-    assign _124 = pins_in;
-    always @(posedge _157 or negedge _155) begin
-        if (_155 == 0)
-            in_r1 <= _479;
+    assign _130 = pins_in;
+    always @(posedge _163 or negedge _161) begin
+        if (_161 == 0)
+            in_r1 <= _165;
         else
-            in_r1 <= _124;
+            in_r1 <= _130;
     end
-    always @(posedge _157 or negedge _155) begin
-        if (_155 == 0)
-            in_r2 <= _479;
+    always @(posedge _163 or negedge _161) begin
+        if (_161 == 0)
+            in_r2 <= _165;
         else
             in_r2 <= in_r1;
     end
-    always @(posedge _157 or negedge _155) begin
-        if (_155 == 0)
-            in_r3 <= _479;
+    always @(posedge _163 or negedge _161) begin
+        if (_161 == 0)
+            in_r3 <= _165;
         else
             in_r3 <= in_r2;
     end
-    assign _200 = in_r3[31:31];
-    assign _126 = sync_bypass;
-    assign _189 = _126[31:31];
-    assign _202 = _189 ? _201 : _200;
-    assign in_sel = { _202,
-                      _206,
-                      _210,
-                      _214,
-                      _218,
-                      _222,
-                      _226,
-                      _230,
-                      _234,
-                      _238,
-                      _242,
-                      _246,
-                      _250,
-                      _254,
-                      _258,
-                      _262,
-                      _266,
-                      _270,
-                      _274,
-                      _278,
-                      _282,
-                      _286,
-                      _290,
-                      _294,
-                      _298,
-                      _302,
-                      _306,
-                      _310,
-                      _314,
-                      _318,
-                      _322,
-                      _326 };
-    assign _798 = 5'b11111;
-    assign _799 = imem_write_idx == _798;
-    assign _800 = _130 & _799;
-    assign _797 = 16'b0000000000000000;
-    always @(posedge _157) begin
-        if (_800)
-            imem_31 <= _132;
+    assign _186 = in_r3[31:31];
+    assign _132 = sync_bypass;
+    assign _175 = _132[31:31];
+    assign _188 = _175 ? _187 : _186;
+    assign in_sel = { _188,
+                      _192,
+                      _196,
+                      _200,
+                      _204,
+                      _208,
+                      _212,
+                      _216,
+                      _220,
+                      _224,
+                      _228,
+                      _232,
+                      _236,
+                      _240,
+                      _244,
+                      _248,
+                      _252,
+                      _256,
+                      _260,
+                      _264,
+                      _268,
+                      _272,
+                      _276,
+                      _280,
+                      _284,
+                      _288,
+                      _292,
+                      _296,
+                      _300,
+                      _304,
+                      _308,
+                      _312 };
+    assign _838 = 5'b11111;
+    assign _839 = imem_write_idx == _838;
+    assign _840 = _136 & _839;
+    always @(posedge _163) begin
+        if (_840)
+            imem_31 <= _138;
     end
-    assign _792 = 5'b11110;
-    assign _793 = imem_write_idx == _792;
-    assign _794 = _130 & _793;
-    always @(posedge _157) begin
-        if (_794)
-            imem_30 <= _132;
+    assign _832 = 5'b11110;
+    assign _833 = imem_write_idx == _832;
+    assign _834 = _136 & _833;
+    always @(posedge _163) begin
+        if (_834)
+            imem_30 <= _138;
     end
-    assign _786 = 5'b11101;
-    assign _787 = imem_write_idx == _786;
-    assign _788 = _130 & _787;
-    always @(posedge _157) begin
-        if (_788)
-            imem_29 <= _132;
+    assign _826 = 5'b11101;
+    assign _827 = imem_write_idx == _826;
+    assign _828 = _136 & _827;
+    always @(posedge _163) begin
+        if (_828)
+            imem_29 <= _138;
     end
-    assign _780 = 5'b11100;
-    assign _781 = imem_write_idx == _780;
-    assign _782 = _130 & _781;
-    always @(posedge _157) begin
-        if (_782)
-            imem_28 <= _132;
+    assign _820 = 5'b11100;
+    assign _821 = imem_write_idx == _820;
+    assign _822 = _136 & _821;
+    always @(posedge _163) begin
+        if (_822)
+            imem_28 <= _138;
     end
-    assign _774 = 5'b11011;
-    assign _775 = imem_write_idx == _774;
-    assign _776 = _130 & _775;
-    always @(posedge _157) begin
-        if (_776)
-            imem_27 <= _132;
+    assign _814 = 5'b11011;
+    assign _815 = imem_write_idx == _814;
+    assign _816 = _136 & _815;
+    always @(posedge _163) begin
+        if (_816)
+            imem_27 <= _138;
     end
-    assign _768 = 5'b11010;
-    assign _769 = imem_write_idx == _768;
-    assign _770 = _130 & _769;
-    always @(posedge _157) begin
-        if (_770)
-            imem_26 <= _132;
+    assign _808 = 5'b11010;
+    assign _809 = imem_write_idx == _808;
+    assign _810 = _136 & _809;
+    always @(posedge _163) begin
+        if (_810)
+            imem_26 <= _138;
     end
-    assign _762 = 5'b11001;
-    assign _763 = imem_write_idx == _762;
-    assign _764 = _130 & _763;
-    always @(posedge _157) begin
-        if (_764)
-            imem_25 <= _132;
+    assign _802 = 5'b11001;
+    assign _803 = imem_write_idx == _802;
+    assign _804 = _136 & _803;
+    always @(posedge _163) begin
+        if (_804)
+            imem_25 <= _138;
     end
-    assign _756 = 5'b11000;
-    assign _757 = imem_write_idx == _756;
-    assign _758 = _130 & _757;
-    always @(posedge _157) begin
-        if (_758)
-            imem_24 <= _132;
+    assign _796 = 5'b11000;
+    assign _797 = imem_write_idx == _796;
+    assign _798 = _136 & _797;
+    always @(posedge _163) begin
+        if (_798)
+            imem_24 <= _138;
     end
-    assign _750 = 5'b10111;
-    assign _751 = imem_write_idx == _750;
-    assign _752 = _130 & _751;
-    always @(posedge _157) begin
-        if (_752)
-            imem_23 <= _132;
+    assign _790 = 5'b10111;
+    assign _791 = imem_write_idx == _790;
+    assign _792 = _136 & _791;
+    always @(posedge _163) begin
+        if (_792)
+            imem_23 <= _138;
     end
-    assign _744 = 5'b10110;
-    assign _745 = imem_write_idx == _744;
-    assign _746 = _130 & _745;
-    always @(posedge _157) begin
-        if (_746)
-            imem_22 <= _132;
+    assign _784 = 5'b10110;
+    assign _785 = imem_write_idx == _784;
+    assign _786 = _136 & _785;
+    always @(posedge _163) begin
+        if (_786)
+            imem_22 <= _138;
     end
-    assign _738 = 5'b10101;
-    assign _739 = imem_write_idx == _738;
-    assign _740 = _130 & _739;
-    always @(posedge _157) begin
-        if (_740)
-            imem_21 <= _132;
+    assign _778 = 5'b10101;
+    assign _779 = imem_write_idx == _778;
+    assign _780 = _136 & _779;
+    always @(posedge _163) begin
+        if (_780)
+            imem_21 <= _138;
     end
-    assign _732 = 5'b10100;
-    assign _733 = imem_write_idx == _732;
-    assign _734 = _130 & _733;
-    always @(posedge _157) begin
-        if (_734)
-            imem_20 <= _132;
+    assign _772 = 5'b10100;
+    assign _773 = imem_write_idx == _772;
+    assign _774 = _136 & _773;
+    always @(posedge _163) begin
+        if (_774)
+            imem_20 <= _138;
     end
-    assign _726 = 5'b10011;
-    assign _727 = imem_write_idx == _726;
-    assign _728 = _130 & _727;
-    always @(posedge _157) begin
-        if (_728)
-            imem_19 <= _132;
+    assign _766 = 5'b10011;
+    assign _767 = imem_write_idx == _766;
+    assign _768 = _136 & _767;
+    always @(posedge _163) begin
+        if (_768)
+            imem_19 <= _138;
     end
-    assign _720 = 5'b10010;
-    assign _721 = imem_write_idx == _720;
-    assign _722 = _130 & _721;
-    always @(posedge _157) begin
-        if (_722)
-            imem_18 <= _132;
+    assign _760 = 5'b10010;
+    assign _761 = imem_write_idx == _760;
+    assign _762 = _136 & _761;
+    always @(posedge _163) begin
+        if (_762)
+            imem_18 <= _138;
     end
-    assign _714 = 5'b10001;
-    assign _715 = imem_write_idx == _714;
-    assign _716 = _130 & _715;
-    always @(posedge _157) begin
-        if (_716)
-            imem_17 <= _132;
+    assign _754 = 5'b10001;
+    assign _755 = imem_write_idx == _754;
+    assign _756 = _136 & _755;
+    always @(posedge _163) begin
+        if (_756)
+            imem_17 <= _138;
     end
-    assign _708 = 5'b10000;
-    assign _709 = imem_write_idx == _708;
-    assign _710 = _130 & _709;
-    always @(posedge _157) begin
-        if (_710)
-            imem_16 <= _132;
+    assign _748 = 5'b10000;
+    assign _749 = imem_write_idx == _748;
+    assign _750 = _136 & _749;
+    always @(posedge _163) begin
+        if (_750)
+            imem_16 <= _138;
     end
-    assign _702 = 5'b01111;
-    assign _703 = imem_write_idx == _702;
-    assign _704 = _130 & _703;
-    always @(posedge _157) begin
-        if (_704)
-            imem_15 <= _132;
+    assign _742 = 5'b01111;
+    assign _743 = imem_write_idx == _742;
+    assign _744 = _136 & _743;
+    always @(posedge _163) begin
+        if (_744)
+            imem_15 <= _138;
     end
-    assign _696 = 5'b01110;
-    assign _697 = imem_write_idx == _696;
-    assign _698 = _130 & _697;
-    always @(posedge _157) begin
-        if (_698)
-            imem_14 <= _132;
+    assign _736 = 5'b01110;
+    assign _737 = imem_write_idx == _736;
+    assign _738 = _136 & _737;
+    always @(posedge _163) begin
+        if (_738)
+            imem_14 <= _138;
     end
-    assign _690 = 5'b01101;
-    assign _691 = imem_write_idx == _690;
-    assign _692 = _130 & _691;
-    always @(posedge _157) begin
-        if (_692)
-            imem_13 <= _132;
+    assign _730 = 5'b01101;
+    assign _731 = imem_write_idx == _730;
+    assign _732 = _136 & _731;
+    always @(posedge _163) begin
+        if (_732)
+            imem_13 <= _138;
     end
-    assign _684 = 5'b01100;
-    assign _685 = imem_write_idx == _684;
-    assign _686 = _130 & _685;
-    always @(posedge _157) begin
-        if (_686)
-            imem_12 <= _132;
+    assign _724 = 5'b01100;
+    assign _725 = imem_write_idx == _724;
+    assign _726 = _136 & _725;
+    always @(posedge _163) begin
+        if (_726)
+            imem_12 <= _138;
     end
-    assign _678 = 5'b01011;
-    assign _679 = imem_write_idx == _678;
-    assign _680 = _130 & _679;
-    always @(posedge _157) begin
-        if (_680)
-            imem_11 <= _132;
+    assign _718 = 5'b01011;
+    assign _719 = imem_write_idx == _718;
+    assign _720 = _136 & _719;
+    always @(posedge _163) begin
+        if (_720)
+            imem_11 <= _138;
     end
-    assign _672 = 5'b01010;
-    assign _673 = imem_write_idx == _672;
-    assign _674 = _130 & _673;
-    always @(posedge _157) begin
-        if (_674)
-            imem_10 <= _132;
+    assign _712 = 5'b01010;
+    assign _713 = imem_write_idx == _712;
+    assign _714 = _136 & _713;
+    always @(posedge _163) begin
+        if (_714)
+            imem_10 <= _138;
     end
-    assign _666 = 5'b01001;
-    assign _667 = imem_write_idx == _666;
-    assign _668 = _130 & _667;
-    always @(posedge _157) begin
-        if (_668)
-            imem_9 <= _132;
+    assign _706 = 5'b01001;
+    assign _707 = imem_write_idx == _706;
+    assign _708 = _136 & _707;
+    always @(posedge _163) begin
+        if (_708)
+            imem_9 <= _138;
     end
-    assign _660 = 5'b01000;
-    assign _661 = imem_write_idx == _660;
-    assign _662 = _130 & _661;
-    always @(posedge _157) begin
-        if (_662)
-            imem_8 <= _132;
+    assign _700 = 5'b01000;
+    assign _701 = imem_write_idx == _700;
+    assign _702 = _136 & _701;
+    always @(posedge _163) begin
+        if (_702)
+            imem_8 <= _138;
     end
-    assign _654 = 5'b00111;
-    assign _655 = imem_write_idx == _654;
-    assign _656 = _130 & _655;
-    always @(posedge _157) begin
-        if (_656)
-            imem_7 <= _132;
+    assign _694 = 5'b00111;
+    assign _695 = imem_write_idx == _694;
+    assign _696 = _136 & _695;
+    always @(posedge _163) begin
+        if (_696)
+            imem_7 <= _138;
     end
-    assign _648 = 5'b00110;
-    assign _649 = imem_write_idx == _648;
-    assign _650 = _130 & _649;
-    always @(posedge _157) begin
-        if (_650)
-            imem_6 <= _132;
+    assign _688 = 5'b00110;
+    assign _689 = imem_write_idx == _688;
+    assign _690 = _136 & _689;
+    always @(posedge _163) begin
+        if (_690)
+            imem_6 <= _138;
     end
-    assign _642 = 5'b00101;
-    assign _643 = imem_write_idx == _642;
-    assign _644 = _130 & _643;
-    always @(posedge _157) begin
-        if (_644)
-            imem_5 <= _132;
+    assign _682 = 5'b00101;
+    assign _683 = imem_write_idx == _682;
+    assign _684 = _136 & _683;
+    always @(posedge _163) begin
+        if (_684)
+            imem_5 <= _138;
     end
-    assign _636 = 5'b00100;
-    assign _637 = imem_write_idx == _636;
-    assign _638 = _130 & _637;
-    always @(posedge _157) begin
-        if (_638)
-            imem_4 <= _132;
+    assign _676 = 5'b00100;
+    assign _677 = imem_write_idx == _676;
+    assign _678 = _136 & _677;
+    always @(posedge _163) begin
+        if (_678)
+            imem_4 <= _138;
     end
-    assign _630 = 5'b00011;
-    assign _631 = imem_write_idx == _630;
-    assign _632 = _130 & _631;
-    always @(posedge _157) begin
-        if (_632)
-            imem_3 <= _132;
+    assign _670 = 5'b00011;
+    assign _671 = imem_write_idx == _670;
+    assign _672 = _136 & _671;
+    always @(posedge _163) begin
+        if (_672)
+            imem_3 <= _138;
     end
-    assign _624 = 5'b00010;
-    assign _625 = imem_write_idx == _624;
-    assign _626 = _130 & _625;
-    always @(posedge _157) begin
-        if (_626)
-            imem_2 <= _132;
+    assign _664 = 5'b00010;
+    assign _665 = imem_write_idx == _664;
+    assign _666 = _136 & _665;
+    always @(posedge _163) begin
+        if (_666)
+            imem_2 <= _138;
     end
-    assign _618 = 5'b00001;
-    assign _619 = imem_write_idx == _618;
-    assign _620 = _130 & _619;
-    always @(posedge _157) begin
-        if (_620)
-            imem_1 <= _132;
+    assign _658 = 5'b00001;
+    assign _659 = imem_write_idx == _658;
+    assign _660 = _136 & _659;
+    always @(posedge _163) begin
+        if (_660)
+            imem_1 <= _138;
     end
-    assign _128 = imem_addr;
-    assign imem_write_idx = _128[4:0];
-    assign _613 = imem_write_idx == _472;
-    assign _130 = imem_write;
-    assign _614 = _130 & _613;
-    assign _132 = imem_data;
-    always @(posedge _157) begin
-        if (_614)
-            imem_0 <= _132;
+    assign _134 = imem_addr;
+    assign imem_write_idx = _134[4:0];
+    assign _653 = imem_write_idx == _512;
+    assign _136 = imem_write;
+    assign _654 = _136 & _653;
+    assign _138 = imem_data;
+    always @(posedge _163) begin
+        if (_654)
+            imem_0 <= _138;
     end
-    assign _391 = _332[4:0];
+    assign _323 = _318[4:0];
     always @* begin
-        case (_391)
+        case (_323)
         0:
-            _808 <= imem_0;
+            _848 <= imem_0;
         1:
-            _808 <= imem_1;
+            _848 <= imem_1;
         2:
-            _808 <= imem_2;
+            _848 <= imem_2;
         3:
-            _808 <= imem_3;
+            _848 <= imem_3;
         4:
-            _808 <= imem_4;
+            _848 <= imem_4;
         5:
-            _808 <= imem_5;
+            _848 <= imem_5;
         6:
-            _808 <= imem_6;
+            _848 <= imem_6;
         7:
-            _808 <= imem_7;
+            _848 <= imem_7;
         8:
-            _808 <= imem_8;
+            _848 <= imem_8;
         9:
-            _808 <= imem_9;
+            _848 <= imem_9;
         10:
-            _808 <= imem_10;
+            _848 <= imem_10;
         11:
-            _808 <= imem_11;
+            _848 <= imem_11;
         12:
-            _808 <= imem_12;
+            _848 <= imem_12;
         13:
-            _808 <= imem_13;
+            _848 <= imem_13;
         14:
-            _808 <= imem_14;
+            _848 <= imem_14;
         15:
-            _808 <= imem_15;
+            _848 <= imem_15;
         16:
-            _808 <= imem_16;
+            _848 <= imem_16;
         17:
-            _808 <= imem_17;
+            _848 <= imem_17;
         18:
-            _808 <= imem_18;
+            _848 <= imem_18;
         19:
-            _808 <= imem_19;
+            _848 <= imem_19;
         20:
-            _808 <= imem_20;
+            _848 <= imem_20;
         21:
-            _808 <= imem_21;
+            _848 <= imem_21;
         22:
-            _808 <= imem_22;
+            _848 <= imem_22;
         23:
-            _808 <= imem_23;
+            _848 <= imem_23;
         24:
-            _808 <= imem_24;
+            _848 <= imem_24;
         25:
-            _808 <= imem_25;
+            _848 <= imem_25;
         26:
-            _808 <= imem_26;
+            _848 <= imem_26;
         27:
-            _808 <= imem_27;
+            _848 <= imem_27;
         28:
-            _808 <= imem_28;
+            _848 <= imem_28;
         29:
-            _808 <= imem_29;
+            _848 <= imem_29;
         30:
-            _808 <= imem_30;
+            _848 <= imem_30;
         default:
-            _808 <= imem_31;
+            _848 <= imem_31;
         endcase
     end
-    assign _133 = _808;
-    assign _135 = instr_data;
-    assign _137 = instr_sm;
-    assign _187 = _137 == _412;
-    assign _139 = instr_write;
-    assign _188 = _139 & _187;
-    assign _141 = pinctrl2;
-    assign _143 = shiftctrl2;
-    assign _145 = execctrl2;
-    assign _185 = _147[15:8];
-    assign _147 = clkdiv2;
-    assign _184 = _147[31:16];
-    assign _149 = clkdiv_restart;
-    assign _183 = _149[2:2];
-    assign _151 = sm_restart;
-    assign _182 = _151[2:2];
-    assign _153 = sm_enable;
-    assign _181 = _153[2:2];
-    assign _155 = rst_n;
-    assign _157 = clock;
+    assign _139 = _848;
+    assign _141 = instr_data;
+    assign _143 = instr_sm;
+    assign _173 = _143 == _452;
+    assign _145 = instr_write;
+    assign _174 = _145 & _173;
+    assign _147 = pinctrl2;
+    assign _149 = shiftctrl2;
+    assign _151 = execctrl2;
+    assign _171 = _153[15:8];
+    assign _153 = clkdiv2;
+    assign _170 = _153[31:16];
+    assign _155 = clkdiv_restart;
+    assign _169 = _155[2:2];
+    assign _157 = sm_restart;
+    assign _168 = _157[2:2];
+    assign _159 = sm_enable;
+    assign _167 = _159[2:2];
+    assign _161 = rst_n;
+    assign _163 = clock;
     sm
         sm_1
-        ( .clk(_157),
-          .rst_n(_155),
-          .sm_num(_412),
-          .enable(_181),
-          .restart(_182),
-          .clkdiv_restart(_183),
-          .clkdiv_int(_184),
-          .clkdiv_frac(_185),
-          .execctrl(_145),
-          .shiftctrl(_143),
-          .pinctrl(_141),
-          .instr_write(_188),
-          .instr_data(_135),
-          .imem_word(_133),
+        ( .clk(_163),
+          .rst_n(_161),
+          .sm_num(_452),
+          .enable(_167),
+          .restart(_168),
+          .clkdiv_restart(_169),
+          .clkdiv_int(_170),
+          .clkdiv_frac(_171),
+          .execctrl(_151),
+          .shiftctrl(_149),
+          .pinctrl(_147),
+          .instr_write(_174),
+          .instr_data(_141),
+          .imem_word(_139),
           .in_sel(in_sel),
-          .tx_head(_122),
-          .tx_empty(_109),
-          .tx_level(_108),
-          .rx_full(_107),
-          .rx_level(_106),
-          .irq_q(_105),
-          .imem_abandon(_66),
+          .tx_head(_128),
+          .tx_empty(_115),
+          .tx_level(_114),
+          .rx_full(_113),
+          .rx_level(_112),
+          .irq_q(_111),
+          .imem_abandon(_72),
           .page(gnd),
-          .halt(_329),
-          .step(_330),
-          .phase(_332[371:347]),
-          .exec_stalled(_332[346:346]),
-          .dbg_cnt(_332[345:314]),
-          .osr(_332[313:282]),
-          .isr(_332[281:250]),
-          .y(_332[249:218]),
-          .x(_332[217:186]),
-          .illegal(_332[185:185]),
-          .rxstall(_332[184:184]),
-          .txstall(_332[183:183]),
-          .rx_push_data(_332[182:151]),
-          .rx_push(_332[150:150]),
-          .tx_pop(_332[149:149]),
-          .irq_clr(_332[148:141]),
-          .irq_set(_332[140:133]),
-          .dir_val(_332[132:101]),
-          .dir_mask(_332[100:69]),
-          .lvl_val(_332[68:37]),
-          .lvl_mask(_332[36:5]),
-          .pc(_332[4:0]) );
-    assign _583 = _332[36:5];
-    assign _585 = _583 & _584;
-    assign _600 = _585 | _599;
-    always @(posedge _157 or negedge _155) begin
-        if (_155 == 0)
-            pins_out_q <= _479;
+          .halt(_315),
+          .step(_316),
+          .phase(_318[371:347]),
+          .exec_stalled(_318[346:346]),
+          .dbg_cnt(_318[345:314]),
+          .osr(_318[313:282]),
+          .isr(_318[281:250]),
+          .y(_318[249:218]),
+          .x(_318[217:186]),
+          .illegal(_318[185:185]),
+          .rxstall(_318[184:184]),
+          .txstall(_318[183:183]),
+          .rx_push_data(_318[182:151]),
+          .rx_push(_318[150:150]),
+          .tx_pop(_318[149:149]),
+          .irq_clr(_318[148:141]),
+          .irq_set(_318[140:133]),
+          .dir_val(_318[132:101]),
+          .dir_mask(_318[100:69]),
+          .lvl_val(_318[68:37]),
+          .lvl_mask(_318[36:5]),
+          .pc(_318[4:0]) );
+    assign _623 = _318[36:5];
+    assign _625 = _623 & _624;
+    assign _640 = _625 | _639;
+    always @(posedge _163 or negedge _161) begin
+        if (_161 == 0)
+            pins_out_q <= _165;
         else
-            pins_out_q <= _600;
+            pins_out_q <= _640;
     end
     assign pins_out = pins_out_q;
     assign pins_oe = pins_oe_q;
-    assign irq = _561;
+    assign irq = _601;
     assign rxf_data = rxf_data_0;
-    assign fstat = _529;
-    assign flevel = _512;
+    assign fstat = _569;
+    assign flevel = _552;
     assign fdebug = fdebug_q;
-    assign dbg_pc0 = _393;
-    assign dbg_pc1 = _392;
-    assign dbg_pc2 = _391;
-    assign dbg_pc3 = _390;
-    assign dbg_x0 = _387;
-    assign dbg_x1 = _386;
-    assign dbg_x2 = _385;
-    assign dbg_x3 = _384;
-    assign dbg_y0 = _383;
-    assign dbg_y1 = _382;
-    assign dbg_y2 = _381;
-    assign dbg_y3 = _380;
-    assign dbg_isr0 = _379;
-    assign dbg_isr1 = _378;
-    assign dbg_isr2 = _377;
-    assign dbg_isr3 = _376;
-    assign dbg_osr0 = _375;
-    assign dbg_osr1 = _374;
-    assign dbg_osr2 = _373;
-    assign dbg_osr3 = _372;
-    assign dbg_cnt0 = _371;
-    assign dbg_cnt1 = _370;
-    assign dbg_cnt2 = _369;
-    assign dbg_cnt3 = _368;
-    assign dbg_exec_stalled0 = _367;
-    assign dbg_exec_stalled1 = _366;
-    assign dbg_exec_stalled2 = _365;
-    assign dbg_exec_stalled3 = _364;
-    assign dbg_phase0 = _361;
-    assign dbg_phase1 = _347;
-    assign dbg_phase2 = _333;
-    assign dbg_phase3 = _179;
-    assign dbg_instr0 = _96;
-    assign dbg_instr1 = _77;
-    assign dbg_instr2 = _133;
-    assign dbg_instr3 = _176;
+    assign dbg_pc0 = _385;
+    assign dbg_pc1 = _354;
+    assign dbg_pc2 = _323;
+    assign dbg_pc3 = _433;
+    assign dbg_x0 = _393;
+    assign dbg_x1 = _362;
+    assign dbg_x2 = _331;
+    assign dbg_x3 = _430;
+    assign dbg_y0 = _394;
+    assign dbg_y1 = _363;
+    assign dbg_y2 = _332;
+    assign dbg_y3 = _429;
+    assign dbg_isr0 = _395;
+    assign dbg_isr1 = _364;
+    assign dbg_isr2 = _333;
+    assign dbg_isr3 = _428;
+    assign dbg_osr0 = _396;
+    assign dbg_osr1 = _365;
+    assign dbg_osr2 = _334;
+    assign dbg_osr3 = _427;
+    assign dbg_cnt0 = _397;
+    assign dbg_cnt1 = _366;
+    assign dbg_cnt2 = _335;
+    assign dbg_cnt3 = _426;
+    assign dbg_exec_stalled0 = _381;
+    assign dbg_exec_stalled1 = _350;
+    assign dbg_exec_stalled2 = _319;
+    assign dbg_exec_stalled3 = _425;
+    assign dbg_phase0 = _422;
+    assign dbg_phase1 = _421;
+    assign dbg_phase2 = _420;
+    assign dbg_phase3 = _419;
+    assign dbg_instr0 = _102;
+    assign dbg_instr1 = _83;
+    assign dbg_instr2 = _139;
+    assign dbg_instr3 = _416;
+    assign dbg_word0 = _398;
+    assign dbg_word1 = _367;
+    assign dbg_word2 = _336;
+    assign dbg_word3 = _165;
 
 endmodule
 module polyglot (
@@ -6579,1783 +6758,1551 @@ module polyglot (
     output [7:0] uio_out;
     output [7:0] uio_oe;
 
-    wire [7:0] _182;
-    wire [7:0] _183;
-    wire [7:0] _168;
-    wire [7:0] _51;
-    wire [7:0] _169;
-    wire [7:0] _184;
-    wire [7:0] _185;
-    wire [7:0] _181;
-    wire [7:0] _186;
-    wire [5:0] _410;
-    wire [11:0] _406;
-    wire _403;
-    wire _402;
-    wire _401;
-    wire _400;
-    wire [11:0] _404;
-    wire [11:0] _405;
-    wire _407;
-    wire _408;
-    wire [14:0] _179;
-    wire [14:0] _178;
-    wire [14:0] _180;
-    wire _399;
-    wire _397;
-    wire _398;
-    wire _409;
-    wire [31:0] _385;
-    wire [23:0] _381;
-    wire _197;
-    wire _198;
-    wire _195;
-    wire _196;
-    wire _193;
-    wire _194;
-    wire _191;
-    wire _192;
-    wire _189;
-    wire _190;
-    wire _187;
-    wire _188;
-    wire [7:0] _199;
-    wire [7:0] _3;
-    wire [31:0] _382;
-    wire [27:0] _713;
-    wire [31:0] _714;
-    wire [31:0] _628;
-    wire [31:0] _4;
-    wire [5:0] _164;
-    wire _165;
-    wire _162;
+    wire [7:0] _161;
+    wire [7:0] _162;
+    wire [7:0] _147;
+    wire [7:0] _30;
+    wire [7:0] _148;
+    wire [7:0] _163;
+    wire [7:0] _164;
+    wire [7:0] _160;
+    wire [7:0] _165;
+    wire [5:0] _389;
+    wire [11:0] _385;
+    wire _382;
+    wire _381;
+    wire _380;
+    wire _379;
+    wire [11:0] _383;
+    wire [11:0] _384;
+    wire _386;
+    wire _387;
+    wire [14:0] _158;
+    wire [14:0] _157;
+    wire [14:0] _159;
+    wire _378;
+    wire _376;
+    wire _377;
+    wire _388;
+    wire [31:0] _364;
+    wire [23:0] _360;
+    wire _176;
+    wire _177;
+    wire _174;
+    wire _175;
+    wire _172;
+    wire _173;
+    wire _170;
+    wire _171;
+    wire _168;
+    wire _169;
     wire _166;
-    wire [23:0] _65;
-    wire [23:0] _64;
-    wire [23:0] _66;
-    reg [23:0] _167;
-    wire [7:0] _711;
-    wire [31:0] _712;
-    wire [5:0] _707;
-    wire _708;
-    wire _706;
-    wire _709;
-    reg [31:0] _710;
-    wire [31:0] _629;
+    wire _167;
+    wire [7:0] _178;
+    wire [7:0] _3;
+    wire [31:0] _361;
+    wire [27:0] _645;
+    wire [31:0] _646;
+    wire [31:0] _608;
+    wire [31:0] _4;
+    wire [5:0] _143;
+    wire _144;
+    wire _141;
+    wire _145;
+    wire [23:0] _44;
+    wire [23:0] _43;
+    wire [23:0] _45;
+    reg [23:0] _146;
+    wire [7:0] _643;
+    wire [31:0] _644;
+    wire [5:0] _639;
+    wire _640;
+    wire _638;
+    wire _641;
+    reg [31:0] _642;
+    wire [31:0] _609;
     wire [31:0] _5;
-    wire [31:0] _630;
+    wire [31:0] _610;
     wire [31:0] _6;
     wire [31:0] _7;
-    wire [31:0] _703;
-    wire [5:0] _174;
-    wire _175;
-    wire _173;
-    wire _176;
-    wire [7:0] _170;
-    reg [7:0] _177;
-    wire [31:0] _701;
-    wire [5:0] _392;
-    wire _393;
-    wire _391;
-    wire _394;
-    wire [11:0] _388;
-    reg [11:0] _395;
-    wire [19:0] _698;
-    wire [31:0] _699;
-    wire [7:0] _631;
-    wire [7:0] _8;
-    wire [31:0] _697;
-    wire [31:0] _632;
-    wire [31:0] _9;
-    wire [31:0] _633;
-    wire [31:0] _10;
-    wire [31:0] _695;
-    wire [31:0] _693;
-    wire [31:0] _692;
-    reg [31:0] _715;
-    wire [31:0] _634;
-    wire [31:0] _11;
     wire [31:0] _635;
+    wire [5:0] _153;
+    wire _154;
+    wire _152;
+    wire _155;
+    wire [7:0] _149;
+    reg [7:0] _156;
+    wire [31:0] _633;
+    wire [5:0] _371;
+    wire _372;
+    wire _370;
+    wire _373;
+    wire [11:0] _367;
+    reg [11:0] _374;
+    wire [19:0] _630;
+    wire [31:0] _631;
+    wire [7:0] _611;
+    wire [7:0] _8;
+    wire [31:0] _629;
+    wire [31:0] _612;
+    wire [31:0] _9;
+    wire [31:0] _613;
+    wire [31:0] _10;
+    wire [31:0] _627;
+    wire [31:0] _625;
+    wire [31:0] _624;
+    reg [31:0] _647;
+    wire [31:0] _614;
+    wire [31:0] _11;
+    wire [31:0] _615;
     wire [31:0] _12;
-    wire [31:0] _636;
-    wire [31:0] _13;
-    wire [31:0] _637;
-    wire [31:0] _14;
-    wire [31:0] _638;
-    wire [31:0] _15;
-    wire [30:0] _687;
-    wire [31:0] _688;
-    wire [15:0] _639;
-    wire [15:0] _16;
-    wire [15:0] _685;
-    wire [31:0] _686;
-    wire [4:0] _640;
-    wire [4:0] _17;
-    wire [26:0] _683;
-    wire [31:0] _684;
-    wire [30:0] _681;
-    wire _641;
-    wire _18;
-    wire [31:0] _682;
-    reg [31:0] _689;
-    wire [31:0] _642;
-    wire [31:0] _19;
-    wire [31:0] _643;
-    wire [31:0] _20;
-    wire [31:0] _644;
-    wire [31:0] _21;
-    wire [31:0] _645;
-    wire [31:0] _22;
-    wire [31:0] _646;
-    wire [31:0] _23;
-    wire [31:0] _679;
-    wire [15:0] _647;
-    wire [15:0] _24;
-    wire [31:0] _677;
-    wire [4:0] _648;
-    wire [4:0] _25;
-    wire [31:0] _675;
-    wire [30:0] _672;
-    wire _649;
-    wire _26;
-    wire [31:0] _673;
-    reg [31:0] _680;
-    wire [31:0] _650;
-    wire [31:0] _27;
-    wire [31:0] _651;
-    wire [31:0] _28;
-    wire [31:0] _652;
-    wire [31:0] _29;
-    wire [31:0] _653;
-    wire [31:0] _30;
-    wire [31:0] _654;
-    wire [31:0] _31;
-    wire [31:0] _670;
-    wire [15:0] _655;
-    wire [15:0] _32;
-    wire [31:0] _668;
-    wire [4:0] _656;
-    wire [4:0] _33;
-    wire [31:0] _666;
-    wire [30:0] _663;
-    wire _623;
-    wire [5:0] _620;
-    wire _621;
-    wire _619;
-    wire _622;
-    wire _624;
-    wire _617;
-    wire _615;
-    wire _613;
-    wire _616;
-    wire _618;
-    wire _611;
-    wire _609;
-    wire _607;
-    wire _610;
-    wire _612;
-    wire [3:0] _625;
-    wire _604;
+    wire [3:0] _605;
     wire _602;
-    wire _605;
-    wire [3:0] _601;
-    wire [3:0] _598;
-    wire [3:0] _597;
-    wire [3:0] _599;
-    reg [3:0] _606;
-    wire [1:0] _592;
-    wire _593;
-    wire _590;
-    wire _591;
+    wire [5:0] _599;
+    wire _600;
+    wire _598;
+    wire _601;
+    wire _603;
+    wire _596;
     wire _594;
-    wire [1:0] _587;
+    wire _592;
+    wire _595;
+    wire _597;
+    wire _590;
     wire _588;
-    wire _585;
     wire _586;
     wire _589;
-    wire [1:0] _582;
+    wire _591;
+    wire [3:0] _604;
     wire _583;
-    wire _580;
     wire _581;
     wire _584;
-    wire [1:0] _577;
-    wire _578;
-    wire _575;
-    wire _576;
-    wire _579;
-    wire [31:0] _596;
-    wire [3:0] _568;
+    wire [3:0] _580;
+    wire [3:0] _577;
+    wire [3:0] _576;
+    wire [3:0] _578;
+    reg [3:0] _585;
+    wire [1:0] _571;
+    wire _572;
     wire _569;
-    wire _566;
-    wire _564;
-    wire _567;
     wire _570;
+    wire _573;
+    wire [1:0] _566;
+    wire _567;
+    wire _564;
+    wire _565;
+    wire _568;
+    wire [1:0] _561;
+    wire _562;
+    wire _559;
+    wire _560;
     wire _563;
-    reg _571;
-    wire [31:0] _572;
+    wire [1:0] _556;
     wire _557;
     wire _554;
-    wire _552;
     wire _555;
     wire _558;
-    reg _559;
-    wire [31:0] _560;
+    wire [31:0] _575;
+    wire [3:0] _547;
+    wire _548;
     wire _545;
-    wire _542;
-    wire _540;
     wire _543;
     wire _546;
-    reg _547;
-    wire [31:0] _548;
-    wire [15:0] _536;
+    wire _549;
+    wire _542;
+    reg _550;
+    wire [30:0] _540;
+    wire [31:0] _551;
+    wire _536;
     wire _533;
-    wire _534;
-    wire _530;
-    wire _527;
-    wire _528;
-    wire _529;
     wire _531;
-    wire _532;
-    wire _535;
-    wire [15:0] _526;
+    wire _534;
+    wire _537;
+    reg _538;
+    wire [31:0] _539;
     wire _524;
-    wire [3:0] _520;
     wire _521;
     wire _519;
     wire _522;
     wire _525;
+    reg _526;
+    wire [31:0] _527;
+    wire [15:0] _515;
     wire _512;
-    wire _511;
-    wire _510;
-    wire [31:0] _657;
-    wire [31:0] _34;
+    wire _513;
     wire _509;
-    reg _513;
-    reg _516;
-    wire _517;
     wire _506;
-    wire [3:0] _502;
-    wire [3:0] _501;
-    wire _503;
-    wire _504;
     wire _507;
-    wire [4:0] _498;
-    wire _499;
-    wire _496;
-    wire _497;
-    wire _500;
     wire _508;
-    wire _518;
-    wire [1:0] _492;
-    wire _494;
-    wire [3:0] _488;
-    wire _490;
-    wire _487;
+    wire _510;
+    wire _511;
+    wire _514;
+    wire [15:0] _505;
+    wire _503;
+    wire [3:0] _499;
+    wire _500;
+    wire _498;
+    wire _501;
+    wire _504;
     wire _491;
-    wire _495;
-    wire [5:0] _483;
-    wire _484;
-    wire _482;
+    wire _490;
+    wire _489;
+    wire [31:0] _616;
+    wire [31:0] _13;
+    wire _488;
+    reg _492;
+    reg _495;
+    wire _496;
     wire _485;
-    wire [31:0] _486;
-    wire [7:0] _480;
-    wire [5:0] _476;
-    wire _477;
-    wire _475;
+    wire [3:0] _481;
+    wire [3:0] _480;
+    wire _482;
+    wire _483;
+    wire _486;
+    wire [4:0] _477;
     wire _478;
-    wire [7:0] _481;
-    wire [7:0] _473;
-    wire [5:0] _469;
-    wire _470;
-    wire _468;
-    wire _471;
-    wire [7:0] _474;
-    wire [1:0] _463;
-    wire [1:0] _462;
-    wire _464;
-    wire _465;
-    wire [3:0] _459;
-    wire _460;
-    wire _457;
-    wire _455;
-    wire _458;
-    wire _461;
+    wire _475;
+    wire _476;
+    wire _479;
+    wire _487;
+    wire _497;
+    wire [1:0] _471;
+    wire _473;
+    wire [3:0] _467;
+    wire _469;
     wire _466;
-    wire [1:0] _451;
-    wire [1:0] _450;
-    wire _452;
-    wire _453;
-    wire _448;
-    wire _445;
-    wire _443;
-    wire _446;
-    wire _449;
+    wire _470;
+    wire _474;
+    wire [5:0] _462;
+    wire _463;
+    wire _461;
+    wire _464;
+    wire [31:0] _465;
+    wire [7:0] _459;
+    wire [5:0] _455;
+    wire _456;
     wire _454;
-    wire [1:0] _439;
-    wire [1:0] _438;
-    wire _440;
-    wire _441;
+    wire _457;
+    wire [7:0] _460;
+    wire [7:0] _452;
+    wire [5:0] _448;
+    wire _449;
+    wire _447;
+    wire _450;
+    wire [7:0] _453;
+    wire [1:0] _442;
+    wire [1:0] _441;
+    wire _443;
+    wire _444;
+    wire [3:0] _438;
+    wire _439;
     wire _436;
-    wire _433;
-    wire _431;
     wire _434;
     wire _437;
-    wire _442;
-    wire [3:0] _467;
-    wire _428;
-    wire _429;
-    wire _426;
+    wire _440;
+    wire _445;
+    wire [1:0] _430;
+    wire [1:0] _429;
+    wire _431;
+    wire _432;
     wire _427;
     wire _424;
-    wire _425;
-    wire [3:0] _430;
-    wire _421;
     wire _422;
+    wire _425;
+    wire _428;
+    wire _433;
+    wire [1:0] _418;
+    wire [1:0] _417;
     wire _419;
     wire _420;
-    wire _417;
-    wire [5:0] _414;
     wire _415;
+    wire _412;
+    wire _410;
     wire _413;
     wire _416;
-    wire _418;
-    wire [3:0] _423;
-    wire [7:0] _36;
-    wire [31:0] _412;
-    wire [5:0] _361;
-    wire _362;
-    wire _360;
-    wire _363;
-    wire [23:0] _357;
-    reg [23:0] _364;
-    wire [31:0] _365;
-    wire _353;
-    wire _350;
-    wire _348;
-    wire _351;
-    wire _354;
-    wire [31:0] _346;
-    reg [31:0] _355;
-    wire _343;
-    wire _340;
-    wire _338;
+    wire _421;
+    wire [3:0] _446;
+    wire _407;
+    wire _408;
+    wire _405;
+    wire _406;
+    wire _403;
+    wire _404;
+    wire [3:0] _409;
+    wire _400;
+    wire _401;
+    wire _398;
+    wire _399;
+    wire _396;
+    wire [5:0] _393;
+    wire _394;
+    wire _392;
+    wire _395;
+    wire _397;
+    wire [3:0] _402;
+    wire [7:0] _15;
+    wire [31:0] _391;
+    wire [5:0] _340;
     wire _341;
-    wire _344;
-    reg [31:0] _345;
-    wire _333;
+    wire _339;
+    wire _342;
+    wire [23:0] _336;
+    reg [23:0] _343;
+    wire [31:0] _344;
+    wire _332;
+    wire _329;
+    wire _327;
     wire _330;
-    wire _328;
-    wire _331;
-    wire _334;
-    reg [31:0] _335;
-    wire _323;
+    wire _333;
+    wire [31:0] _325;
+    reg [31:0] _334;
+    wire _322;
+    wire _319;
+    wire _317;
     wire _320;
-    wire _318;
-    wire _321;
-    wire _324;
-    wire [31:0] _316;
-    wire [31:0] _314;
-    wire [31:0] _315;
-    reg [31:0] _325;
-    wire _311;
-    wire _308;
-    wire _306;
-    wire _309;
+    wire _323;
+    reg [31:0] _324;
     wire _312;
-    wire [31:0] _303;
-    reg [31:0] _313;
+    wire _309;
+    wire _307;
+    wire _310;
+    wire _313;
+    reg [31:0] _314;
+    wire _302;
     wire _299;
-    wire _296;
-    wire _294;
     wire _297;
     wire _300;
-    wire [31:0] _291;
-    reg [31:0] _301;
-    wire [3:0] _286;
+    wire _303;
+    wire [31:0] _295;
+    wire [31:0] _293;
+    wire [31:0] _294;
+    reg [31:0] _304;
+    wire _290;
     wire _287;
-    wire _284;
-    wire _282;
     wire _285;
     wire _288;
-    wire [31:0] _280;
-    wire [31:0] _278;
-    wire [31:0] _279;
-    reg [31:0] _289;
+    wire _291;
+    wire [31:0] _282;
+    reg [31:0] _292;
+    wire _278;
     wire _275;
-    wire _272;
-    wire _270;
     wire _273;
     wire _276;
-    wire [31:0] _267;
-    reg [31:0] _277;
+    wire _279;
+    wire [31:0] _270;
+    reg [31:0] _280;
+    wire [3:0] _265;
+    wire _266;
     wire _263;
-    wire _260;
-    wire _258;
     wire _261;
     wire _264;
-    wire [31:0] _255;
-    reg [31:0] _265;
-    wire _250;
-    wire _247;
-    wire _245;
-    wire _248;
+    wire _267;
+    wire [31:0] _259;
+    wire [31:0] _257;
+    wire [31:0] _258;
+    reg [31:0] _268;
+    wire _254;
     wire _251;
-    wire [31:0] _243;
-    wire [31:0] _241;
-    wire [31:0] _242;
-    reg [31:0] _252;
-    wire _238;
-    wire _235;
-    wire _233;
-    wire _236;
+    wire _249;
+    wire _252;
+    wire _255;
+    wire [31:0] _246;
+    reg [31:0] _256;
+    wire _242;
     wire _239;
-    wire [31:0] _230;
-    reg [31:0] _240;
-    wire [5:0] _163;
-    wire _207;
-    wire _205;
-    wire _208;
-    wire [3:0] _200;
-    wire [3:0] _202;
-    reg [3:0] _209;
-    wire [1027:0] _627;
-    wire _658;
-    wire _37;
-    wire [31:0] _664;
+    wire _237;
+    wire _240;
+    wire _243;
+    wire [31:0] _234;
+    reg [31:0] _244;
+    wire _229;
     wire _226;
-    wire _222;
-    wire [4:0] _123;
-    wire _124;
-    wire _121;
-    wire _99;
-    wire _122;
-    wire _125;
-    wire _219;
-    wire _223;
+    wire _224;
     wire _227;
-    wire [31:0] _211;
-    reg [31:0] _228;
-    wire [3:0] _224;
-    reg [31:0] _671;
-    wire [1:0] _220;
-    reg [31:0] _690;
-    wire _216;
+    wire _230;
+    wire [31:0] _222;
+    wire [31:0] _220;
+    wire [31:0] _221;
+    reg [31:0] _231;
     wire _217;
     wire _214;
+    wire _212;
     wire _215;
     wire _218;
-    wire [31:0] _691;
-    wire _159;
-    wire _160;
-    wire _156;
-    wire _157;
-    wire [5:0] _154;
-    wire [30:0] _659;
-    reg [30:0] _662;
-    wire [30:0] _38;
-    wire [31:0] _63;
-    wire [13:0] _146;
-    wire [15:0] _148;
-    wire [15:0] _143;
-    wire [15:0] _144;
-    wire [15:0] _39;
-    wire [4:0] _137;
+    wire [31:0] _209;
+    reg [31:0] _219;
+    wire [3:0] _203;
+    wire _205;
+    wire _201;
+    wire _198;
+    wire _202;
+    wire _206;
+    wire [31:0] _190;
+    reg [31:0] _207;
+    wire [5:0] _142;
+    wire _186;
+    wire [4:0] _102;
+    wire _103;
+    wire _100;
+    wire _78;
+    wire _101;
+    wire _104;
+    wire _184;
+    wire _187;
+    wire [3:0] _179;
+    wire [3:0] _181;
+    reg [3:0] _188;
+    wire [1155:0] _607;
+    wire [31:0] _617;
+    wire [31:0] _16;
+    wire [1:0] _199;
+    reg [31:0] _622;
+    wire _195;
+    wire _196;
+    wire _193;
+    wire _194;
+    wire _197;
+    wire [31:0] _623;
     wire _138;
+    wire _139;
     wire _135;
     wire _136;
-    wire _139;
-    reg _140;
-    wire _141;
-    wire _131;
-    wire _129;
-    wire _132;
-    wire _127;
-    wire _133;
-    wire _142;
-    wire [15:0] _145;
-    wire _126;
-    wire [15:0] _149;
-    reg [15:0] _152;
-    wire [5:0] _153;
-    wire _155;
-    wire _158;
-    wire _161;
-    wire [31:0] _716;
-    wire [31:0] _40;
-    wire [30:0] _374;
-    wire [31:0] _376;
-    wire [4:0] _371;
-    wire _372;
-    wire [4:0] _117;
+    wire [5:0] _133;
+    wire [15:0] _130;
+    wire [30:0] _618;
+    reg [30:0] _621;
+    wire [30:0] _17;
+    wire [31:0] _42;
+    wire [13:0] _125;
+    wire [15:0] _127;
+    wire [15:0] _122;
+    wire [15:0] _123;
+    wire [15:0] _18;
+    wire [4:0] _116;
+    wire _117;
+    wire _114;
+    wire _115;
     wire _118;
-    wire _101;
-    wire _102;
-    wire _119;
-    wire _52;
-    reg _60;
-    reg _62;
-    reg _120;
-    wire [4:0] _92;
-    wire [4:0] _108;
-    wire _105;
-    wire _103;
+    reg _119;
+    wire _120;
+    wire _110;
+    wire _108;
+    wire _111;
     wire _106;
-    wire [4:0] _110;
-    wire [4:0] _111;
-    wire [4:0] _113;
-    reg [4:0] _116;
-    wire [4:0] _41;
-    wire _93;
-    wire _94;
-    wire _42;
-    wire _95;
-    wire _91;
-    wire _96;
-    reg _98;
-    wire _369;
-    wire _370;
-    wire _373;
-    wire [31:0] _377;
-    wire [31:0] _43;
-    wire _87;
-    wire _83;
-    reg _75;
-    wire _76;
-    wire _69;
-    reg _71;
-    reg _73;
-    wire _77;
+    wire _112;
+    wire _121;
+    wire [15:0] _124;
+    wire _105;
+    wire [15:0] _128;
+    reg [15:0] _131;
+    wire [5:0] _132;
+    wire _134;
+    wire _137;
+    wire _140;
+    wire [31:0] _648;
+    wire [31:0] _19;
+    wire [30:0] _353;
+    wire [31:0] _355;
+    wire [4:0] _350;
+    wire _351;
+    wire [4:0] _96;
+    wire _97;
+    wire _80;
+    wire _81;
+    wire _98;
+    wire _31;
+    reg _39;
+    reg _41;
+    reg _99;
+    wire [4:0] _71;
+    wire [4:0] _87;
     wire _84;
-    wire _88;
-    wire [31:0] _378;
-    wire _367;
-    wire _368;
-    wire [31:0] _380;
-    reg _86;
+    wire _82;
+    wire _85;
+    wire [4:0] _89;
+    wire [4:0] _90;
+    wire [4:0] _92;
+    reg [4:0] _95;
+    wire [4:0] _20;
+    wire _72;
+    wire _73;
+    wire _21;
+    wire _74;
+    wire _70;
+    wire _75;
+    reg _77;
+    wire _348;
+    wire _349;
+    wire _352;
+    wire [31:0] _356;
+    wire [31:0] _22;
+    wire _66;
+    wire _62;
+    reg _54;
+    wire _55;
+    wire _48;
+    reg _50;
+    reg _52;
+    wire _56;
+    wire _63;
+    wire _67;
+    wire [31:0] _357;
+    wire _346;
+    wire _347;
+    wire [31:0] _359;
+    reg _65;
     wire gnd;
-    wire _45;
+    wire _24;
     wire vdd;
     reg rst_sync1;
     reg core_rst_n;
-    wire _47;
-    wire [7:0] _49;
-    wire _78;
-    reg _80;
-    reg _82;
-    wire _89;
-    wire _90;
-    wire [31:0] _383;
-    reg [31:0] _386;
-    wire _387;
-    wire [7:0] _411;
-    assign _182 = _177 & _181;
-    assign _183 = ~ _182;
-    assign _168 = _167[23:16];
-    assign _51 = _5[7:0];
-    assign _169 = _51 ^ _168;
-    assign _184 = _169 & _183;
-    assign _185 = ~ _177;
-    assign _181 = _180[7:0];
-    assign _186 = _181 & _185;
-    assign _410 = _180[13:8];
-    assign _406 = 12'b000000000000;
-    assign _403 = _8[0:0];
-    assign _402 = _8[1:1];
-    assign _401 = _8[2:2];
-    assign _400 = _8[3:3];
-    assign _404 = { gnd,
-                    _188,
-                    _190,
-                    _192,
+    wire _26;
+    wire [7:0] _28;
+    wire _57;
+    reg _59;
+    reg _61;
+    wire _68;
+    wire _69;
+    wire [31:0] _362;
+    reg [31:0] _365;
+    wire _366;
+    wire [7:0] _390;
+    assign _161 = _156 & _160;
+    assign _162 = ~ _161;
+    assign _147 = _146[23:16];
+    assign _30 = _5[7:0];
+    assign _148 = _30 ^ _147;
+    assign _163 = _148 & _162;
+    assign _164 = ~ _156;
+    assign _160 = _159[7:0];
+    assign _165 = _160 & _164;
+    assign _389 = _159[13:8];
+    assign _385 = 12'b000000000000;
+    assign _382 = _8[0:0];
+    assign _381 = _8[1:1];
+    assign _380 = _8[2:2];
+    assign _379 = _8[3:3];
+    assign _383 = { gnd,
+                    _167,
+                    _169,
+                    _171,
                     gnd,
-                    _194,
-                    _196,
-                    _198,
-                    _400,
-                    _401,
-                    _402,
-                    _403 };
-    assign _405 = _395 & _404;
-    assign _407 = _405 == _406;
-    assign _408 = ~ _407;
-    assign _179 = _167[14:0];
-    assign _178 = _6[14:0];
-    assign _180 = _178 ^ _179;
-    assign _399 = _180[14:14];
-    assign _397 = _395 == _406;
-    assign _398 = ~ _397;
-    assign _409 = _398 ? _408 : _399;
-    assign _385 = 32'b00000000000000000000000000000000;
-    assign _381 = 24'b000000000000000000000000;
-    assign _197 = _34[8:8];
-    assign _198 = ~ _197;
-    assign _195 = _34[9:9];
-    assign _196 = ~ _195;
-    assign _193 = _34[10:10];
-    assign _194 = ~ _193;
-    assign _191 = _34[16:16];
-    assign _192 = ~ _191;
-    assign _189 = _34[17:17];
-    assign _190 = ~ _189;
-    assign _187 = _34[18:18];
-    assign _188 = ~ _187;
-    assign _199 = { gnd,
-                    _188,
-                    _190,
-                    _192,
+                    _173,
+                    _175,
+                    _177,
+                    _379,
+                    _380,
+                    _381,
+                    _382 };
+    assign _384 = _374 & _383;
+    assign _386 = _384 == _385;
+    assign _387 = ~ _386;
+    assign _158 = _146[14:0];
+    assign _157 = _6[14:0];
+    assign _159 = _157 ^ _158;
+    assign _378 = _159[14:14];
+    assign _376 = _374 == _385;
+    assign _377 = ~ _376;
+    assign _388 = _377 ? _387 : _378;
+    assign _364 = 32'b00000000000000000000000000000000;
+    assign _360 = 24'b000000000000000000000000;
+    assign _176 = _13[8:8];
+    assign _177 = ~ _176;
+    assign _174 = _13[9:9];
+    assign _175 = ~ _174;
+    assign _172 = _13[10:10];
+    assign _173 = ~ _172;
+    assign _170 = _13[16:16];
+    assign _171 = ~ _170;
+    assign _168 = _13[17:17];
+    assign _169 = ~ _168;
+    assign _166 = _13[18:18];
+    assign _167 = ~ _166;
+    assign _178 = { gnd,
+                    _167,
+                    _169,
+                    _171,
                     gnd,
-                    _194,
-                    _196,
-                    _198 };
-    assign _3 = _199;
-    assign _382 = { _3,
-                    _381 };
-    assign _713 = 28'b0000000000000000000000000000;
-    assign _714 = { _713,
-                    _606 };
-    assign _628 = _627[103:72];
-    assign _4 = _628;
-    assign _164 = 6'b001111;
-    assign _165 = _163 == _164;
-    assign _162 = _125 & _161;
-    assign _166 = _162 & _165;
-    assign _65 = 24'b111111110111111111111111;
-    assign _64 = _63[23:0];
-    assign _66 = _64 & _65;
-    always @(posedge _47 or negedge core_rst_n) begin
-        if (core_rst_n == 0)
-            _167 <= _381;
-        else
-            if (_166)
-                _167 <= _66;
-    end
-    assign _711 = 8'b00000000;
-    assign _712 = { _711,
-                    _167 };
-    assign _707 = 6'b001110;
-    assign _708 = _163 == _707;
-    assign _706 = _125 & _161;
-    assign _709 = _706 & _708;
-    always @(posedge _47 or negedge core_rst_n) begin
-        if (core_rst_n == 0)
-            _710 <= _385;
-        else
-            if (_709)
-                _710 <= _63;
-    end
-    assign _629 = _627[63:32];
-    assign _5 = _629;
-    assign _630 = _627[31:0];
-    assign _6 = _630;
-    assign _7 = _412;
-    assign _703 = { _711,
-                    _364 };
-    assign _174 = 6'b001001;
-    assign _175 = _163 == _174;
-    assign _173 = _125 & _161;
-    assign _176 = _173 & _175;
-    assign _170 = _63[7:0];
-    always @(posedge _47 or negedge core_rst_n) begin
-        if (core_rst_n == 0)
-            _177 <= _711;
-        else
-            if (_176)
-                _177 <= _170;
-    end
-    assign _701 = { _381,
+                    _173,
+                    _175,
                     _177 };
-    assign _392 = 6'b001000;
-    assign _393 = _163 == _392;
-    assign _391 = _125 & _161;
-    assign _394 = _391 & _393;
-    assign _388 = _63[11:0];
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _3 = _178;
+    assign _361 = { _3,
+                    _360 };
+    assign _645 = 28'b0000000000000000000000000000;
+    assign _646 = { _645,
+                    _585 };
+    assign _608 = _607[103:72];
+    assign _4 = _608;
+    assign _143 = 6'b001111;
+    assign _144 = _142 == _143;
+    assign _141 = _104 & _140;
+    assign _145 = _141 & _144;
+    assign _44 = 24'b111111110111111111111111;
+    assign _43 = _42[23:0];
+    assign _45 = _43 & _44;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _395 <= _406;
+            _146 <= _360;
         else
-            if (_394)
-                _395 <= _388;
+            if (_145)
+                _146 <= _45;
     end
-    assign _698 = 20'b00000000000000000000;
-    assign _699 = { _698,
-                    _395 };
-    assign _631 = _627[71:64];
-    assign _8 = _631;
-    assign _697 = { _381,
+    assign _643 = 8'b00000000;
+    assign _644 = { _643,
+                    _146 };
+    assign _639 = 6'b001110;
+    assign _640 = _142 == _639;
+    assign _638 = _104 & _140;
+    assign _641 = _638 & _640;
+    always @(posedge _26 or negedge core_rst_n) begin
+        if (core_rst_n == 0)
+            _642 <= _364;
+        else
+            if (_641)
+                _642 <= _42;
+    end
+    assign _609 = _607[63:32];
+    assign _5 = _609;
+    assign _610 = _607[31:0];
+    assign _6 = _610;
+    assign _7 = _391;
+    assign _635 = { _643,
+                    _343 };
+    assign _153 = 6'b001001;
+    assign _154 = _142 == _153;
+    assign _152 = _104 & _140;
+    assign _155 = _152 & _154;
+    assign _149 = _42[7:0];
+    always @(posedge _26 or negedge core_rst_n) begin
+        if (core_rst_n == 0)
+            _156 <= _643;
+        else
+            if (_155)
+                _156 <= _149;
+    end
+    assign _633 = { _360,
+                    _156 };
+    assign _371 = 6'b001000;
+    assign _372 = _142 == _371;
+    assign _370 = _104 & _140;
+    assign _373 = _370 & _372;
+    assign _367 = _42[11:0];
+    always @(posedge _26 or negedge core_rst_n) begin
+        if (core_rst_n == 0)
+            _374 <= _385;
+        else
+            if (_373)
+                _374 <= _367;
+    end
+    assign _630 = 20'b00000000000000000000;
+    assign _631 = { _630,
+                    _374 };
+    assign _611 = _607[71:64];
+    assign _8 = _611;
+    assign _629 = { _360,
                     _8 };
-    assign _632 = _627[167:136];
-    assign _9 = _632;
-    assign _633 = _627[199:168];
-    assign _10 = _633;
-    assign _695 = { _713,
-                    _209 };
-    assign _693 = 32'b00100000001000000000001100000100;
-    assign _692 = 32'b01010000010011000100011101010100;
+    assign _612 = _607[167:136];
+    assign _9 = _612;
+    assign _613 = _607[199:168];
+    assign _10 = _613;
+    assign _627 = { _645,
+                    _188 };
+    assign _625 = 32'b00100000001000000000001100000100;
+    assign _624 = 32'b01010000010011000100011101010100;
     always @* begin
-        case (_163)
+        case (_142)
         0:
-            _715 <= _692;
+            _647 <= _624;
         1:
-            _715 <= _693;
+            _647 <= _625;
         2:
-            _715 <= _695;
+            _647 <= _627;
         3:
-            _715 <= _34;
+            _647 <= _13;
         4:
-            _715 <= _10;
+            _647 <= _10;
         5:
-            _715 <= _9;
+            _647 <= _9;
         6:
-            _715 <= _697;
+            _647 <= _629;
         7:
-            _715 <= _385;
+            _647 <= _364;
         8:
-            _715 <= _699;
+            _647 <= _631;
         9:
-            _715 <= _701;
+            _647 <= _633;
         10:
-            _715 <= _703;
+            _647 <= _635;
         11:
-            _715 <= _7;
+            _647 <= _7;
         12:
-            _715 <= _6;
+            _647 <= _6;
         13:
-            _715 <= _5;
+            _647 <= _5;
         14:
-            _715 <= _710;
+            _647 <= _642;
         15:
-            _715 <= _712;
+            _647 <= _644;
         16:
-            _715 <= _385;
+            _647 <= _364;
         17:
-            _715 <= _385;
+            _647 <= _364;
         18:
-            _715 <= _385;
+            _647 <= _364;
         19:
-            _715 <= _385;
+            _647 <= _364;
         20:
-            _715 <= _4;
+            _647 <= _4;
         21:
-            _715 <= _4;
+            _647 <= _4;
         22:
-            _715 <= _4;
+            _647 <= _4;
         23:
-            _715 <= _385;
+            _647 <= _364;
         24:
-            _715 <= _714;
+            _647 <= _646;
         25:
-            _715 <= _385;
+            _647 <= _364;
         26:
-            _715 <= _385;
+            _647 <= _364;
         27:
-            _715 <= _385;
+            _647 <= _364;
         28:
-            _715 <= _385;
+            _647 <= _364;
         29:
-            _715 <= _385;
+            _647 <= _364;
         30:
-            _715 <= _385;
+            _647 <= _364;
         31:
-            _715 <= _385;
+            _647 <= _364;
         32:
-            _715 <= _385;
+            _647 <= _364;
         33:
-            _715 <= _385;
+            _647 <= _364;
         34:
-            _715 <= _385;
+            _647 <= _364;
         35:
-            _715 <= _385;
+            _647 <= _364;
         36:
-            _715 <= _385;
+            _647 <= _364;
         37:
-            _715 <= _385;
+            _647 <= _364;
         38:
-            _715 <= _385;
+            _647 <= _364;
         39:
-            _715 <= _385;
+            _647 <= _364;
         40:
-            _715 <= _385;
+            _647 <= _364;
         41:
-            _715 <= _385;
+            _647 <= _364;
         42:
-            _715 <= _385;
+            _647 <= _364;
         43:
-            _715 <= _385;
+            _647 <= _364;
         44:
-            _715 <= _385;
+            _647 <= _364;
         45:
-            _715 <= _385;
+            _647 <= _364;
         46:
-            _715 <= _385;
+            _647 <= _364;
         47:
-            _715 <= _385;
+            _647 <= _364;
         48:
-            _715 <= _385;
+            _647 <= _364;
         49:
-            _715 <= _385;
+            _647 <= _364;
         50:
-            _715 <= _385;
+            _647 <= _364;
         51:
-            _715 <= _385;
+            _647 <= _364;
         52:
-            _715 <= _385;
+            _647 <= _364;
         53:
-            _715 <= _385;
+            _647 <= _364;
         54:
-            _715 <= _385;
+            _647 <= _364;
         55:
-            _715 <= _385;
+            _647 <= _364;
         56:
-            _715 <= _385;
+            _647 <= _364;
         57:
-            _715 <= _385;
+            _647 <= _364;
         58:
-            _715 <= _385;
+            _647 <= _364;
         59:
-            _715 <= _385;
+            _647 <= _364;
         60:
-            _715 <= _385;
+            _647 <= _364;
         61:
-            _715 <= _385;
+            _647 <= _364;
         62:
-            _715 <= _385;
+            _647 <= _364;
         default:
-            _715 <= _385;
+            _647 <= _364;
         endcase
     end
-    assign _634 = _627[827:796];
-    assign _11 = _634;
-    assign _635 = _627[699:668];
-    assign _12 = _635;
-    assign _636 = _627[571:540];
-    assign _13 = _636;
-    assign _637 = _627[443:412];
-    assign _14 = _637;
-    assign _638 = _627[315:284];
-    assign _15 = _638;
-    assign _687 = 31'b0000000000000000000000000000000;
-    assign _688 = { _687,
-                    _571 };
-    assign _639 = _627[1011:996];
-    assign _16 = _639;
-    assign _685 = 16'b0000000000000000;
-    assign _686 = { _685,
-                    _16 };
-    assign _640 = _627[214:210];
-    assign _17 = _640;
-    assign _683 = 27'b000000000000000000000000000;
-    assign _684 = { _683,
-                    _17 };
-    assign _681 = _289[30:0];
-    assign _641 = _627[862:862];
-    assign _18 = _641;
-    assign _682 = { _18,
-                    _681 };
-    always @* begin
-        case (_224)
-        0:
-            _689 <= _252;
-        1:
-            _689 <= _682;
-        2:
-            _689 <= _325;
-        3:
-            _689 <= _684;
-        4:
-            _689 <= _686;
-        5:
-            _689 <= _355;
-        6:
-            _689 <= _688;
-        7:
-            _689 <= _385;
-        8:
-            _689 <= _385;
-        9:
-            _689 <= _385;
-        10:
-            _689 <= _385;
-        11:
-            _689 <= _15;
-        12:
-            _689 <= _14;
-        13:
-            _689 <= _13;
-        14:
-            _689 <= _12;
-        default:
-            _689 <= _11;
-        endcase
-    end
-    assign _642 = _627[795:764];
-    assign _19 = _642;
-    assign _643 = _627[667:636];
-    assign _20 = _643;
-    assign _644 = _627[539:508];
-    assign _21 = _644;
-    assign _645 = _627[411:380];
-    assign _22 = _645;
-    assign _646 = _627[283:252];
-    assign _23 = _646;
-    assign _679 = { _687,
-                    _559 };
-    assign _647 = _627[995:980];
-    assign _24 = _647;
-    assign _677 = { _685,
-                    _24 };
-    assign _648 = _627[209:205];
-    assign _25 = _648;
-    assign _675 = { _683,
-                    _25 };
-    assign _672 = _277[30:0];
-    assign _649 = _627[861:861];
-    assign _26 = _649;
-    assign _673 = { _26,
-                    _672 };
-    always @* begin
-        case (_224)
-        0:
-            _680 <= _240;
-        1:
-            _680 <= _673;
-        2:
-            _680 <= _313;
-        3:
-            _680 <= _675;
-        4:
-            _680 <= _677;
-        5:
-            _680 <= _345;
-        6:
-            _680 <= _679;
-        7:
-            _680 <= _385;
-        8:
-            _680 <= _385;
-        9:
-            _680 <= _385;
-        10:
-            _680 <= _385;
-        11:
-            _680 <= _23;
-        12:
-            _680 <= _22;
-        13:
-            _680 <= _21;
-        14:
-            _680 <= _20;
-        default:
-            _680 <= _19;
-        endcase
-    end
-    assign _650 = _627[763:732];
-    assign _27 = _650;
-    assign _651 = _627[635:604];
-    assign _28 = _651;
-    assign _652 = _627[507:476];
-    assign _29 = _652;
-    assign _653 = _627[379:348];
-    assign _30 = _653;
-    assign _654 = _627[251:220];
-    assign _31 = _654;
-    assign _670 = { _687,
-                    _547 };
-    assign _655 = _627[979:964];
-    assign _32 = _655;
-    assign _668 = { _685,
-                    _32 };
-    assign _656 = _627[204:200];
-    assign _33 = _656;
-    assign _666 = { _683,
-                    _33 };
-    assign _663 = _265[30:0];
-    assign _623 = _63[4:4];
-    assign _620 = 6'b011000;
-    assign _621 = _163 == _620;
-    assign _619 = _125 & _161;
-    assign _622 = _619 & _621;
-    assign _624 = _622 & _623;
-    assign _617 = _63[5:5];
-    assign _615 = _163 == _620;
-    assign _613 = _125 & _161;
-    assign _616 = _613 & _615;
-    assign _618 = _616 & _617;
-    assign _611 = _63[6:6];
-    assign _609 = _163 == _620;
-    assign _607 = _125 & _161;
-    assign _610 = _607 & _609;
-    assign _612 = _610 & _611;
-    assign _625 = { gnd,
-                    _612,
-                    _618,
-                    _624 };
-    assign _604 = _163 == _620;
-    assign _602 = _125 & _161;
-    assign _605 = _602 & _604;
-    assign _601 = 4'b0000;
-    assign _598 = 4'b0111;
-    assign _597 = _63[3:0];
-    assign _599 = _597 & _598;
-    always @(posedge _47 or negedge core_rst_n) begin
-        if (core_rst_n == 0)
-            _606 <= _601;
-        else
-            if (_605)
-                _606 <= _599;
-    end
-    assign _592 = 2'b00;
-    assign _593 = _492 == _592;
-    assign _590 = _500 & _507;
-    assign _591 = _590 & _516;
-    assign _594 = _591 & _593;
-    assign _587 = 2'b01;
-    assign _588 = _492 == _587;
-    assign _585 = _500 & _507;
-    assign _586 = _585 & _516;
+    assign _614 = _607[1123:1092];
+    assign _11 = _614;
+    assign _615 = _607[1091:1060];
+    assign _12 = _615;
+    assign _605 = _131[5:2];
+    assign _602 = _42[4:4];
+    assign _599 = 6'b011000;
+    assign _600 = _142 == _599;
+    assign _598 = _104 & _140;
+    assign _601 = _598 & _600;
+    assign _603 = _601 & _602;
+    assign _596 = _42[5:5];
+    assign _594 = _142 == _599;
+    assign _592 = _104 & _140;
+    assign _595 = _592 & _594;
+    assign _597 = _595 & _596;
+    assign _590 = _42[6:6];
+    assign _588 = _142 == _599;
+    assign _586 = _104 & _140;
     assign _589 = _586 & _588;
-    assign _582 = 2'b10;
-    assign _583 = _492 == _582;
-    assign _580 = _500 & _507;
-    assign _581 = _580 & _516;
+    assign _591 = _589 & _590;
+    assign _604 = { gnd,
+                    _591,
+                    _597,
+                    _603 };
+    assign _583 = _142 == _599;
+    assign _581 = _104 & _140;
     assign _584 = _581 & _583;
-    assign _577 = 2'b11;
-    assign _578 = _492 == _577;
-    assign _575 = _500 & _507;
-    assign _576 = _575 & _516;
-    assign _579 = _576 & _578;
-    assign _596 = { _698,
-                    _579,
-                    _584,
-                    _589,
-                    _594,
-                    _711 };
-    assign _568 = 4'b0110;
-    assign _569 = _224 == _568;
-    assign _566 = _220 == _582;
-    assign _564 = _125 & _218;
-    assign _567 = _564 & _566;
-    assign _570 = _567 & _569;
-    assign _563 = 1'b0;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _580 = 4'b0000;
+    assign _577 = 4'b0111;
+    assign _576 = _42[3:0];
+    assign _578 = _576 & _577;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _571 <= _563;
+            _585 <= _580;
         else
-            if (_570)
-                _571 <= gnd;
+            if (_584)
+                _585 <= _578;
     end
-    assign _572 = { _687,
-                    _571 };
-    assign _557 = _224 == _568;
-    assign _554 = _220 == _587;
-    assign _552 = _125 & _218;
-    assign _555 = _552 & _554;
+    assign _571 = 2'b00;
+    assign _572 = _471 == _571;
+    assign _569 = _479 & _486;
+    assign _570 = _569 & _495;
+    assign _573 = _570 & _572;
+    assign _566 = 2'b01;
+    assign _567 = _471 == _566;
+    assign _564 = _479 & _486;
+    assign _565 = _564 & _495;
+    assign _568 = _565 & _567;
+    assign _561 = 2'b10;
+    assign _562 = _471 == _561;
+    assign _559 = _479 & _486;
+    assign _560 = _559 & _495;
+    assign _563 = _560 & _562;
+    assign _556 = 2'b11;
+    assign _557 = _471 == _556;
+    assign _554 = _479 & _486;
+    assign _555 = _554 & _495;
     assign _558 = _555 & _557;
-    always @(posedge _47 or negedge core_rst_n) begin
-        if (core_rst_n == 0)
-            _559 <= _563;
-        else
-            if (_558)
-                _559 <= gnd;
-    end
-    assign _560 = { _687,
-                    _559 };
-    assign _545 = _224 == _568;
-    assign _542 = _220 == _592;
-    assign _540 = _125 & _218;
-    assign _543 = _540 & _542;
+    assign _575 = { _630,
+                    _558,
+                    _563,
+                    _568,
+                    _573,
+                    _643 };
+    assign _547 = 4'b0110;
+    assign _548 = _203 == _547;
+    assign _545 = _199 == _561;
+    assign _543 = _104 & _197;
     assign _546 = _543 & _545;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _549 = _546 & _548;
+    assign _542 = 1'b0;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _547 <= _563;
+            _550 <= _542;
         else
-            if (_546)
-                _547 <= gnd;
+            if (_549)
+                _550 <= gnd;
     end
-    assign _548 = { _687,
-                    _547 };
-    assign _536 = _63[15:0];
-    assign _533 = _163[5:5];
-    assign _534 = ~ _533;
-    assign _530 = _152[8:8];
-    assign _527 = _152[9:9];
-    assign _528 = ~ _527;
-    assign _529 = _155 & _528;
-    assign _531 = _529 & _530;
-    assign _532 = _531 & _125;
-    assign _535 = _532 & _534;
-    assign _526 = _63[15:0];
-    assign _524 = _220 < _577;
-    assign _520 = 4'b0100;
-    assign _521 = _224 == _520;
-    assign _519 = _125 & _218;
+    assign _540 = 31'b0000000000000000000000000000000;
+    assign _551 = { _540,
+                    _550 };
+    assign _536 = _203 == _547;
+    assign _533 = _199 == _566;
+    assign _531 = _104 & _197;
+    assign _534 = _531 & _533;
+    assign _537 = _534 & _536;
+    always @(posedge _26 or negedge core_rst_n) begin
+        if (core_rst_n == 0)
+            _538 <= _542;
+        else
+            if (_537)
+                _538 <= gnd;
+    end
+    assign _539 = { _540,
+                    _538 };
+    assign _524 = _203 == _547;
+    assign _521 = _199 == _571;
+    assign _519 = _104 & _197;
     assign _522 = _519 & _521;
     assign _525 = _522 & _524;
-    assign _512 = _34[11:11];
-    assign _511 = _34[10:10];
-    assign _510 = _34[9:9];
-    assign _657 = _627[135:104];
-    assign _34 = _657;
-    assign _509 = _34[8:8];
+    always @(posedge _26 or negedge core_rst_n) begin
+        if (core_rst_n == 0)
+            _526 <= _542;
+        else
+            if (_525)
+                _526 <= gnd;
+    end
+    assign _527 = { _540,
+                    _526 };
+    assign _515 = _42[15:0];
+    assign _512 = _142[5:5];
+    assign _513 = ~ _512;
+    assign _509 = _131[8:8];
+    assign _506 = _131[9:9];
+    assign _507 = ~ _506;
+    assign _508 = _134 & _507;
+    assign _510 = _508 & _509;
+    assign _511 = _510 & _104;
+    assign _514 = _511 & _513;
+    assign _505 = _42[15:0];
+    assign _503 = _199 < _556;
+    assign _499 = 4'b0100;
+    assign _500 = _203 == _499;
+    assign _498 = _104 & _197;
+    assign _501 = _498 & _500;
+    assign _504 = _501 & _503;
+    assign _491 = _13[11:11];
+    assign _490 = _13[10:10];
+    assign _489 = _13[9:9];
+    assign _616 = _607[135:104];
+    assign _13 = _616;
+    assign _488 = _13[8:8];
     always @* begin
-        case (_492)
+        case (_471)
         0:
-            _513 <= _509;
+            _492 <= _488;
         1:
-            _513 <= _510;
+            _492 <= _489;
         2:
-            _513 <= _511;
+            _492 <= _490;
         default:
-            _513 <= _512;
+            _492 <= _491;
         endcase
     end
-    always @(posedge _47) begin
-        if (_373)
-            _516 <= _513;
+    always @(posedge _26) begin
+        if (_352)
+            _495 <= _492;
     end
-    assign _517 = ~ _516;
-    assign _506 = _492 < _577;
-    assign _502 = 4'b0101;
-    assign _501 = _163[5:2];
-    assign _503 = _501 == _502;
-    assign _504 = _161 & _503;
-    assign _507 = _504 & _506;
-    assign _498 = 5'b01000;
-    assign _499 = _116 == _498;
-    assign _496 = _88 & _98;
-    assign _497 = _496 & _120;
-    assign _500 = _497 & _499;
-    assign _508 = _500 & _507;
-    assign _518 = _508 & _517;
-    assign _492 = _163[1:0];
-    assign _494 = _492 < _577;
-    assign _488 = _163[5:2];
-    assign _490 = _488 == _520;
-    assign _487 = _125 & _161;
-    assign _491 = _487 & _490;
-    assign _495 = _491 & _494;
-    assign _483 = 6'b000100;
-    assign _484 = _163 == _483;
-    assign _482 = _125 & _161;
-    assign _485 = _482 & _484;
-    assign _486 = _485 ? _63 : _385;
-    assign _480 = _63[7:0];
-    assign _476 = 6'b000111;
-    assign _477 = _163 == _476;
-    assign _475 = _125 & _161;
-    assign _478 = _475 & _477;
-    assign _481 = _478 ? _480 : _711;
-    assign _473 = _63[7:0];
-    assign _469 = 6'b000110;
-    assign _470 = _163 == _469;
-    assign _468 = _125 & _161;
-    assign _471 = _468 & _470;
-    assign _474 = _471 ? _473 : _711;
-    assign _463 = _301[31:30];
-    assign _462 = _63[31:30];
-    assign _464 = _462 == _463;
-    assign _465 = ~ _464;
-    assign _459 = 4'b0010;
-    assign _460 = _224 == _459;
-    assign _457 = _220 == _592;
-    assign _455 = _125 & _218;
-    assign _458 = _455 & _457;
-    assign _461 = _458 & _460;
-    assign _466 = _461 & _465;
-    assign _451 = _313[31:30];
-    assign _450 = _63[31:30];
-    assign _452 = _450 == _451;
-    assign _453 = ~ _452;
-    assign _448 = _224 == _459;
-    assign _445 = _220 == _587;
-    assign _443 = _125 & _218;
-    assign _446 = _443 & _445;
-    assign _449 = _446 & _448;
-    assign _454 = _449 & _453;
-    assign _439 = _325[31:30];
-    assign _438 = _63[31:30];
-    assign _440 = _438 == _439;
-    assign _441 = ~ _440;
-    assign _436 = _224 == _459;
-    assign _433 = _220 == _582;
-    assign _431 = _125 & _218;
-    assign _434 = _431 & _433;
+    assign _496 = ~ _495;
+    assign _485 = _471 < _556;
+    assign _481 = 4'b0101;
+    assign _480 = _142[5:2];
+    assign _482 = _480 == _481;
+    assign _483 = _140 & _482;
+    assign _486 = _483 & _485;
+    assign _477 = 5'b01000;
+    assign _478 = _95 == _477;
+    assign _475 = _67 & _77;
+    assign _476 = _475 & _99;
+    assign _479 = _476 & _478;
+    assign _487 = _479 & _486;
+    assign _497 = _487 & _496;
+    assign _471 = _142[1:0];
+    assign _473 = _471 < _556;
+    assign _467 = _142[5:2];
+    assign _469 = _467 == _499;
+    assign _466 = _104 & _140;
+    assign _470 = _466 & _469;
+    assign _474 = _470 & _473;
+    assign _462 = 6'b000100;
+    assign _463 = _142 == _462;
+    assign _461 = _104 & _140;
+    assign _464 = _461 & _463;
+    assign _465 = _464 ? _42 : _364;
+    assign _459 = _42[7:0];
+    assign _455 = 6'b000111;
+    assign _456 = _142 == _455;
+    assign _454 = _104 & _140;
+    assign _457 = _454 & _456;
+    assign _460 = _457 ? _459 : _643;
+    assign _452 = _42[7:0];
+    assign _448 = 6'b000110;
+    assign _449 = _142 == _448;
+    assign _447 = _104 & _140;
+    assign _450 = _447 & _449;
+    assign _453 = _450 ? _452 : _643;
+    assign _442 = _280[31:30];
+    assign _441 = _42[31:30];
+    assign _443 = _441 == _442;
+    assign _444 = ~ _443;
+    assign _438 = 4'b0010;
+    assign _439 = _203 == _438;
+    assign _436 = _199 == _571;
+    assign _434 = _104 & _197;
     assign _437 = _434 & _436;
-    assign _442 = _437 & _441;
-    assign _467 = { gnd,
-                    _442,
-                    _454,
-                    _466 };
-    assign _428 = _63[8:8];
-    assign _429 = _416 & _428;
-    assign _426 = _63[9:9];
-    assign _427 = _416 & _426;
-    assign _424 = _63[10:10];
-    assign _425 = _416 & _424;
-    assign _430 = { gnd,
-                    _425,
-                    _427,
-                    _429 };
-    assign _421 = _63[4:4];
-    assign _422 = _416 & _421;
-    assign _419 = _63[5:5];
-    assign _420 = _416 & _419;
-    assign _417 = _63[6:6];
-    assign _414 = 6'b000010;
-    assign _415 = _163 == _414;
-    assign _413 = _125 & _161;
+    assign _440 = _437 & _439;
+    assign _445 = _440 & _444;
+    assign _430 = _292[31:30];
+    assign _429 = _42[31:30];
+    assign _431 = _429 == _430;
+    assign _432 = ~ _431;
+    assign _427 = _203 == _438;
+    assign _424 = _199 == _566;
+    assign _422 = _104 & _197;
+    assign _425 = _422 & _424;
+    assign _428 = _425 & _427;
+    assign _433 = _428 & _432;
+    assign _418 = _304[31:30];
+    assign _417 = _42[31:30];
+    assign _419 = _417 == _418;
+    assign _420 = ~ _419;
+    assign _415 = _203 == _438;
+    assign _412 = _199 == _561;
+    assign _410 = _104 & _197;
+    assign _413 = _410 & _412;
     assign _416 = _413 & _415;
-    assign _418 = _416 & _417;
-    assign _423 = { gnd,
-                    _418,
-                    _420,
-                    _422 };
-    assign _36 = uio_in;
-    assign _412 = { _711,
-                    _49,
-                    _411,
-                    _36 };
-    assign _361 = 6'b001010;
-    assign _362 = _163 == _361;
-    assign _360 = _125 & _161;
-    assign _363 = _360 & _362;
-    assign _357 = _63[23:0];
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _421 = _416 & _420;
+    assign _446 = { gnd,
+                    _421,
+                    _433,
+                    _445 };
+    assign _407 = _42[8:8];
+    assign _408 = _395 & _407;
+    assign _405 = _42[9:9];
+    assign _406 = _395 & _405;
+    assign _403 = _42[10:10];
+    assign _404 = _395 & _403;
+    assign _409 = { gnd,
+                    _404,
+                    _406,
+                    _408 };
+    assign _400 = _42[4:4];
+    assign _401 = _395 & _400;
+    assign _398 = _42[5:5];
+    assign _399 = _395 & _398;
+    assign _396 = _42[6:6];
+    assign _393 = 6'b000010;
+    assign _394 = _142 == _393;
+    assign _392 = _104 & _140;
+    assign _395 = _392 & _394;
+    assign _397 = _395 & _396;
+    assign _402 = { gnd,
+                    _397,
+                    _399,
+                    _401 };
+    assign _15 = uio_in;
+    assign _391 = { _643,
+                    _28,
+                    _390,
+                    _15 };
+    assign _340 = 6'b001010;
+    assign _341 = _142 == _340;
+    assign _339 = _104 & _140;
+    assign _342 = _339 & _341;
+    assign _336 = _42[23:0];
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _364 <= _381;
+            _343 <= _360;
         else
-            if (_363)
-                _364 <= _357;
+            if (_342)
+                _343 <= _336;
     end
-    assign _365 = { _711,
-                    _364 };
-    assign _353 = _224 == _502;
-    assign _350 = _220 == _582;
-    assign _348 = _125 & _218;
-    assign _351 = _348 & _350;
-    assign _354 = _351 & _353;
-    assign _346 = 32'b00010100000000000000000000000000;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _344 = { _643,
+                    _343 };
+    assign _332 = _203 == _481;
+    assign _329 = _199 == _561;
+    assign _327 = _104 & _197;
+    assign _330 = _327 & _329;
+    assign _333 = _330 & _332;
+    assign _325 = 32'b00010100000000000000000000000000;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _355 <= _346;
+            _334 <= _325;
         else
-            if (_354)
-                _355 <= _63;
+            if (_333)
+                _334 <= _42;
     end
-    assign _343 = _224 == _502;
-    assign _340 = _220 == _587;
-    assign _338 = _125 & _218;
-    assign _341 = _338 & _340;
-    assign _344 = _341 & _343;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _322 = _203 == _481;
+    assign _319 = _199 == _566;
+    assign _317 = _104 & _197;
+    assign _320 = _317 & _319;
+    assign _323 = _320 & _322;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _345 <= _346;
+            _324 <= _325;
         else
-            if (_344)
-                _345 <= _63;
+            if (_323)
+                _324 <= _42;
     end
-    assign _333 = _224 == _502;
-    assign _330 = _220 == _592;
-    assign _328 = _125 & _218;
-    assign _331 = _328 & _330;
-    assign _334 = _331 & _333;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _312 = _203 == _481;
+    assign _309 = _199 == _571;
+    assign _307 = _104 & _197;
+    assign _310 = _307 & _309;
+    assign _313 = _310 & _312;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _335 <= _346;
+            _314 <= _325;
         else
-            if (_334)
-                _335 <= _63;
+            if (_313)
+                _314 <= _42;
     end
-    assign _323 = _224 == _459;
-    assign _320 = _220 == _582;
-    assign _318 = _125 & _218;
-    assign _321 = _318 & _320;
-    assign _324 = _321 & _323;
-    assign _316 = 32'b00000000000011000000000000000000;
-    assign _314 = 32'b11111111111111110000000000000000;
-    assign _315 = _63 & _314;
-    always @(posedge _47 or negedge core_rst_n) begin
-        if (core_rst_n == 0)
-            _325 <= _316;
-        else
-            if (_324)
-                _325 <= _315;
-    end
-    assign _311 = _224 == _459;
-    assign _308 = _220 == _587;
-    assign _306 = _125 & _218;
-    assign _309 = _306 & _308;
-    assign _312 = _309 & _311;
-    assign _303 = _63 & _314;
-    always @(posedge _47 or negedge core_rst_n) begin
-        if (core_rst_n == 0)
-            _313 <= _316;
-        else
-            if (_312)
-                _313 <= _303;
-    end
-    assign _299 = _224 == _459;
-    assign _296 = _220 == _592;
-    assign _294 = _125 & _218;
-    assign _297 = _294 & _296;
+    assign _302 = _203 == _438;
+    assign _299 = _199 == _561;
+    assign _297 = _104 & _197;
     assign _300 = _297 & _299;
-    assign _291 = _63 & _314;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _303 = _300 & _302;
+    assign _295 = 32'b00000000000011000000000000000000;
+    assign _293 = 32'b11111111111111110000000000000000;
+    assign _294 = _42 & _293;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _301 <= _316;
+            _304 <= _295;
         else
-            if (_300)
-                _301 <= _291;
+            if (_303)
+                _304 <= _294;
     end
-    assign _286 = 4'b0001;
-    assign _287 = _224 == _286;
-    assign _284 = _220 == _582;
-    assign _282 = _125 & _218;
-    assign _285 = _282 & _284;
+    assign _290 = _203 == _438;
+    assign _287 = _199 == _566;
+    assign _285 = _104 & _197;
     assign _288 = _285 & _287;
-    assign _280 = 32'b00000000000000011111000000000000;
-    assign _278 = 32'b01111111111111111111111110011111;
-    assign _279 = _63 & _278;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _291 = _288 & _290;
+    assign _282 = _42 & _293;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _289 <= _280;
+            _292 <= _295;
         else
-            if (_288)
-                _289 <= _279;
+            if (_291)
+                _292 <= _282;
     end
-    assign _275 = _224 == _286;
-    assign _272 = _220 == _587;
-    assign _270 = _125 & _218;
-    assign _273 = _270 & _272;
+    assign _278 = _203 == _438;
+    assign _275 = _199 == _571;
+    assign _273 = _104 & _197;
     assign _276 = _273 & _275;
-    assign _267 = _63 & _278;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _279 = _276 & _278;
+    assign _270 = _42 & _293;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _277 <= _280;
+            _280 <= _295;
         else
-            if (_276)
-                _277 <= _267;
+            if (_279)
+                _280 <= _270;
     end
-    assign _263 = _224 == _286;
-    assign _260 = _220 == _592;
-    assign _258 = _125 & _218;
-    assign _261 = _258 & _260;
+    assign _265 = 4'b0001;
+    assign _266 = _203 == _265;
+    assign _263 = _199 == _561;
+    assign _261 = _104 & _197;
     assign _264 = _261 & _263;
-    assign _255 = _63 & _278;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _267 = _264 & _266;
+    assign _259 = 32'b00000000000000011111000000000000;
+    assign _257 = 32'b01111111111111111111111110011111;
+    assign _258 = _42 & _257;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _265 <= _280;
+            _268 <= _259;
         else
-            if (_264)
-                _265 <= _255;
+            if (_267)
+                _268 <= _258;
     end
-    assign _250 = _224 == _601;
-    assign _247 = _220 == _582;
-    assign _245 = _125 & _218;
-    assign _248 = _245 & _247;
-    assign _251 = _248 & _250;
-    assign _243 = 32'b00000000000000010000000000000000;
-    assign _241 = 32'b11111111111111111111111100000000;
-    assign _242 = _63 & _241;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _254 = _203 == _265;
+    assign _251 = _199 == _566;
+    assign _249 = _104 & _197;
+    assign _252 = _249 & _251;
+    assign _255 = _252 & _254;
+    assign _246 = _42 & _257;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _252 <= _243;
+            _256 <= _259;
         else
-            if (_251)
-                _252 <= _242;
+            if (_255)
+                _256 <= _246;
     end
-    assign _238 = _224 == _601;
-    assign _235 = _220 == _587;
-    assign _233 = _125 & _218;
-    assign _236 = _233 & _235;
-    assign _239 = _236 & _238;
-    assign _230 = _63 & _241;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _242 = _203 == _265;
+    assign _239 = _199 == _571;
+    assign _237 = _104 & _197;
+    assign _240 = _237 & _239;
+    assign _243 = _240 & _242;
+    assign _234 = _42 & _257;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _240 <= _243;
+            _244 <= _259;
         else
-            if (_239)
-                _240 <= _230;
+            if (_243)
+                _244 <= _234;
     end
-    assign _163 = _152[7:2];
-    assign _207 = _163 == _414;
-    assign _205 = _125 & _161;
-    assign _208 = _205 & _207;
-    assign _200 = _63[3:0];
-    assign _202 = _200 & _598;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _229 = _203 == _580;
+    assign _226 = _199 == _561;
+    assign _224 = _104 & _197;
+    assign _227 = _224 & _226;
+    assign _230 = _227 & _229;
+    assign _222 = 32'b00000000000000010000000000000000;
+    assign _220 = 32'b11111111111111111111111100000000;
+    assign _221 = _42 & _220;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _209 <= _601;
+            _231 <= _222;
         else
-            if (_208)
-                _209 <= _202;
+            if (_230)
+                _231 <= _221;
+    end
+    assign _217 = _203 == _580;
+    assign _214 = _199 == _566;
+    assign _212 = _104 & _197;
+    assign _215 = _212 & _214;
+    assign _218 = _215 & _217;
+    assign _209 = _42 & _220;
+    always @(posedge _26 or negedge core_rst_n) begin
+        if (core_rst_n == 0)
+            _219 <= _222;
+        else
+            if (_218)
+                _219 <= _209;
+    end
+    assign _203 = _131[5:2];
+    assign _205 = _203 == _580;
+    assign _201 = _199 == _571;
+    assign _198 = _104 & _197;
+    assign _202 = _198 & _201;
+    assign _206 = _202 & _205;
+    assign _190 = _42 & _220;
+    always @(posedge _26 or negedge core_rst_n) begin
+        if (core_rst_n == 0)
+            _207 <= _222;
+        else
+            if (_206)
+                _207 <= _190;
+    end
+    assign _142 = _131[7:2];
+    assign _186 = _142 == _393;
+    assign _102 = 5'b11111;
+    assign _103 = _95 == _102;
+    assign _100 = ~ _99;
+    assign _78 = _67 & _77;
+    assign _101 = _78 & _100;
+    assign _104 = _101 & _103;
+    assign _184 = _104 & _140;
+    assign _187 = _184 & _186;
+    assign _179 = _42[3:0];
+    assign _181 = _179 & _577;
+    always @(posedge _26 or negedge core_rst_n) begin
+        if (core_rst_n == 0)
+            _188 <= _580;
+        else
+            if (_187)
+                _188 <= _181;
     end
     pio_block
         pio_block
-        ( .clock(_47),
+        ( .clock(_26),
           .rst_n(core_rst_n),
-          .sm_enable(_209),
-          .clkdiv0(_228),
-          .clkdiv1(_240),
-          .clkdiv2(_252),
-          .clkdiv3(_385),
-          .execctrl0(_265),
-          .execctrl1(_277),
-          .execctrl2(_289),
-          .execctrl3(_385),
-          .shiftctrl0(_301),
-          .shiftctrl1(_313),
-          .shiftctrl2(_325),
-          .shiftctrl3(_385),
-          .pinctrl0(_335),
-          .pinctrl1(_345),
-          .pinctrl2(_355),
-          .pinctrl3(_385),
-          .sync_bypass(_365),
-          .pins_in(_412),
-          .sm_restart(_423),
-          .clkdiv_restart(_430),
-          .fifo_flush(_467),
-          .irq_clear(_474),
-          .irq_force(_481),
-          .fdebug_clear(_486),
-          .txf_push(_495),
-          .txf_sm(_492),
-          .txf_data(_63),
-          .rxf_pop(_518),
-          .rxf_sm(_492),
-          .instr_write(_525),
-          .instr_sm(_220),
-          .instr_data(_526),
-          .imem_write(_535),
-          .imem_addr(_163),
-          .imem_data(_536),
-          .ext0(_548),
-          .ext1(_560),
-          .ext2(_572),
-          .ext3(_385),
-          .fdebug_set(_596),
-          .halt(_606),
-          .step(_625),
-          .dbg_instr3(_627[1027:1012]),
-          .dbg_instr2(_627[1011:996]),
-          .dbg_instr1(_627[995:980]),
-          .dbg_instr0(_627[979:964]),
-          .dbg_phase3(_627[963:939]),
-          .dbg_phase2(_627[938:914]),
-          .dbg_phase1(_627[913:889]),
-          .dbg_phase0(_627[888:864]),
-          .dbg_exec_stalled3(_627[863:863]),
-          .dbg_exec_stalled2(_627[862:862]),
-          .dbg_exec_stalled1(_627[861:861]),
-          .dbg_exec_stalled0(_627[860:860]),
-          .dbg_cnt3(_627[859:828]),
-          .dbg_cnt2(_627[827:796]),
-          .dbg_cnt1(_627[795:764]),
-          .dbg_cnt0(_627[763:732]),
-          .dbg_osr3(_627[731:700]),
-          .dbg_osr2(_627[699:668]),
-          .dbg_osr1(_627[667:636]),
-          .dbg_osr0(_627[635:604]),
-          .dbg_isr3(_627[603:572]),
-          .dbg_isr2(_627[571:540]),
-          .dbg_isr1(_627[539:508]),
-          .dbg_isr0(_627[507:476]),
-          .dbg_y3(_627[475:444]),
-          .dbg_y2(_627[443:412]),
-          .dbg_y1(_627[411:380]),
-          .dbg_y0(_627[379:348]),
-          .dbg_x3(_627[347:316]),
-          .dbg_x2(_627[315:284]),
-          .dbg_x1(_627[283:252]),
-          .dbg_x0(_627[251:220]),
-          .dbg_pc3(_627[219:215]),
-          .dbg_pc2(_627[214:210]),
-          .dbg_pc1(_627[209:205]),
-          .dbg_pc0(_627[204:200]),
-          .fdebug(_627[199:168]),
-          .flevel(_627[167:136]),
-          .fstat(_627[135:104]),
-          .rxf_data(_627[103:72]),
-          .irq(_627[71:64]),
-          .pins_oe(_627[63:32]),
-          .pins_out(_627[31:0]) );
-    assign _658 = _627[860:860];
-    assign _37 = _658;
-    assign _664 = { _37,
-                    _663 };
-    assign _226 = _224 == _601;
-    assign _222 = _220 == _592;
-    assign _123 = 5'b11111;
-    assign _124 = _116 == _123;
-    assign _121 = ~ _120;
-    assign _99 = _88 & _98;
-    assign _122 = _99 & _121;
-    assign _125 = _122 & _124;
-    assign _219 = _125 & _218;
-    assign _223 = _219 & _222;
-    assign _227 = _223 & _226;
-    assign _211 = _63 & _241;
-    always @(posedge _47 or negedge core_rst_n) begin
-        if (core_rst_n == 0)
-            _228 <= _243;
-        else
-            if (_227)
-                _228 <= _211;
-    end
-    assign _224 = _152[5:2];
+          .sm_enable(_188),
+          .clkdiv0(_207),
+          .clkdiv1(_219),
+          .clkdiv2(_231),
+          .clkdiv3(_364),
+          .execctrl0(_244),
+          .execctrl1(_256),
+          .execctrl2(_268),
+          .execctrl3(_364),
+          .shiftctrl0(_280),
+          .shiftctrl1(_292),
+          .shiftctrl2(_304),
+          .shiftctrl3(_364),
+          .pinctrl0(_314),
+          .pinctrl1(_324),
+          .pinctrl2(_334),
+          .pinctrl3(_364),
+          .sync_bypass(_344),
+          .pins_in(_391),
+          .sm_restart(_402),
+          .clkdiv_restart(_409),
+          .fifo_flush(_446),
+          .irq_clear(_453),
+          .irq_force(_460),
+          .fdebug_clear(_465),
+          .txf_push(_474),
+          .txf_sm(_471),
+          .txf_data(_42),
+          .rxf_pop(_497),
+          .rxf_sm(_471),
+          .instr_write(_504),
+          .instr_sm(_199),
+          .instr_data(_505),
+          .imem_write(_514),
+          .imem_addr(_142),
+          .imem_data(_515),
+          .ext0(_527),
+          .ext1(_539),
+          .ext2(_551),
+          .ext3(_364),
+          .fdebug_set(_575),
+          .halt(_585),
+          .step(_604),
+          .dbg_sel(_605),
+          .dbg_word3(_607[1155:1124]),
+          .dbg_word2(_607[1123:1092]),
+          .dbg_word1(_607[1091:1060]),
+          .dbg_word0(_607[1059:1028]),
+          .dbg_instr3(_607[1027:1012]),
+          .dbg_instr2(_607[1011:996]),
+          .dbg_instr1(_607[995:980]),
+          .dbg_instr0(_607[979:964]),
+          .dbg_phase3(_607[963:939]),
+          .dbg_phase2(_607[938:914]),
+          .dbg_phase1(_607[913:889]),
+          .dbg_phase0(_607[888:864]),
+          .dbg_exec_stalled3(_607[863:863]),
+          .dbg_exec_stalled2(_607[862:862]),
+          .dbg_exec_stalled1(_607[861:861]),
+          .dbg_exec_stalled0(_607[860:860]),
+          .dbg_cnt3(_607[859:828]),
+          .dbg_cnt2(_607[827:796]),
+          .dbg_cnt1(_607[795:764]),
+          .dbg_cnt0(_607[763:732]),
+          .dbg_osr3(_607[731:700]),
+          .dbg_osr2(_607[699:668]),
+          .dbg_osr1(_607[667:636]),
+          .dbg_osr0(_607[635:604]),
+          .dbg_isr3(_607[603:572]),
+          .dbg_isr2(_607[571:540]),
+          .dbg_isr1(_607[539:508]),
+          .dbg_isr0(_607[507:476]),
+          .dbg_y3(_607[475:444]),
+          .dbg_y2(_607[443:412]),
+          .dbg_y1(_607[411:380]),
+          .dbg_y0(_607[379:348]),
+          .dbg_x3(_607[347:316]),
+          .dbg_x2(_607[315:284]),
+          .dbg_x1(_607[283:252]),
+          .dbg_x0(_607[251:220]),
+          .dbg_pc3(_607[219:215]),
+          .dbg_pc2(_607[214:210]),
+          .dbg_pc1(_607[209:205]),
+          .dbg_pc0(_607[204:200]),
+          .fdebug(_607[199:168]),
+          .flevel(_607[167:136]),
+          .fstat(_607[135:104]),
+          .rxf_data(_607[103:72]),
+          .irq(_607[71:64]),
+          .pins_oe(_607[63:32]),
+          .pins_out(_607[31:0]) );
+    assign _617 = _607[1059:1028];
+    assign _16 = _617;
+    assign _199 = _131[7:6];
     always @* begin
-        case (_224)
+        case (_199)
         0:
-            _671 <= _228;
+            _622 <= _16;
         1:
-            _671 <= _664;
+            _622 <= _12;
         2:
-            _671 <= _301;
-        3:
-            _671 <= _666;
-        4:
-            _671 <= _668;
-        5:
-            _671 <= _335;
-        6:
-            _671 <= _670;
-        7:
-            _671 <= _385;
-        8:
-            _671 <= _385;
-        9:
-            _671 <= _385;
-        10:
-            _671 <= _385;
-        11:
-            _671 <= _31;
-        12:
-            _671 <= _30;
-        13:
-            _671 <= _29;
-        14:
-            _671 <= _28;
+            _622 <= _11;
         default:
-            _671 <= _27;
+            _622 <= _364;
         endcase
     end
-    assign _220 = _152[7:6];
-    always @* begin
-        case (_220)
-        0:
-            _690 <= _671;
-        1:
-            _690 <= _680;
-        2:
-            _690 <= _689;
-        default:
-            _690 <= _385;
-        endcase
-    end
-    assign _216 = _152[8:8];
-    assign _217 = ~ _216;
-    assign _214 = _152[9:9];
-    assign _215 = _155 & _214;
-    assign _218 = _215 & _217;
-    assign _691 = _218 ? _690 : _385;
-    assign _159 = _152[8:8];
-    assign _160 = ~ _159;
-    assign _156 = _152[9:9];
-    assign _157 = ~ _156;
-    assign _154 = 6'b000000;
-    assign _659 = _63[30:0];
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _195 = _131[8:8];
+    assign _196 = ~ _195;
+    assign _193 = _131[9:9];
+    assign _194 = _134 & _193;
+    assign _197 = _194 & _196;
+    assign _623 = _197 ? _622 : _364;
+    assign _138 = _131[8:8];
+    assign _139 = ~ _138;
+    assign _135 = _131[9:9];
+    assign _136 = ~ _135;
+    assign _133 = 6'b000000;
+    assign _130 = 16'b0000000000000000;
+    assign _618 = _42[30:0];
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _662 <= _687;
+            _621 <= _540;
         else
-            if (_88)
-                _662 <= _659;
+            if (_67)
+                _621 <= _618;
     end
-    assign _38 = _662;
-    assign _63 = { _38,
-                   _62 };
-    assign _146 = _63[15:2];
-    assign _148 = { _146,
-                    _592 };
-    assign _143 = 16'b0000000000000100;
-    assign _144 = _39 + _143;
-    assign _39 = _152;
-    assign _137 = 5'b00001;
-    assign _138 = _116 == _137;
-    assign _135 = ~ _98;
-    assign _136 = _88 & _135;
-    assign _139 = _136 & _138;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _17 = _621;
+    assign _42 = { _17,
+                   _41 };
+    assign _125 = _42[15:2];
+    assign _127 = { _125,
+                    _571 };
+    assign _122 = 16'b0000000000000100;
+    assign _123 = _18 + _122;
+    assign _18 = _131;
+    assign _116 = 5'b00001;
+    assign _117 = _95 == _116;
+    assign _114 = ~ _77;
+    assign _115 = _67 & _114;
+    assign _118 = _115 & _117;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _140 <= gnd;
+            _119 <= gnd;
         else
-            if (_139)
-                _140 <= _62;
+            if (_118)
+                _119 <= _41;
     end
-    assign _141 = ~ _140;
-    assign _131 = _116 == _498;
-    assign _129 = _116 == _123;
-    assign _132 = _120 ? _131 : _129;
-    assign _127 = _88 & _98;
-    assign _133 = _127 & _132;
-    assign _142 = _133 & _141;
-    assign _145 = _142 ? _144 : _39;
-    assign _126 = _88 & _106;
-    assign _149 = _126 ? _148 : _145;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _120 = ~ _119;
+    assign _110 = _95 == _477;
+    assign _108 = _95 == _102;
+    assign _111 = _99 ? _110 : _108;
+    assign _106 = _67 & _77;
+    assign _112 = _106 & _111;
+    assign _121 = _112 & _120;
+    assign _124 = _121 ? _123 : _18;
+    assign _105 = _67 & _85;
+    assign _128 = _105 ? _127 : _124;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _152 <= _685;
+            _131 <= _130;
         else
-            _152 <= _149;
+            _131 <= _128;
     end
-    assign _153 = _152[15:10];
-    assign _155 = _153 == _154;
-    assign _158 = _155 & _157;
-    assign _161 = _158 & _160;
-    assign _716 = _161 ? _715 : _691;
-    assign _40 = _716;
-    assign _374 = _43[30:0];
-    assign _376 = { _374,
-                    _563 };
-    assign _371 = 5'b00111;
-    assign _372 = _116 == _371;
-    assign _117 = 5'b00000;
-    assign _118 = _116 == _117;
-    assign _101 = ~ _98;
-    assign _102 = _88 & _101;
-    assign _119 = _102 & _118;
-    assign _52 = _49[6:6];
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _132 = _131[15:10];
+    assign _134 = _132 == _133;
+    assign _137 = _134 & _136;
+    assign _140 = _137 & _139;
+    assign _648 = _140 ? _647 : _623;
+    assign _19 = _648;
+    assign _353 = _22[30:0];
+    assign _355 = { _353,
+                    _542 };
+    assign _350 = 5'b00111;
+    assign _351 = _95 == _350;
+    assign _96 = 5'b00000;
+    assign _97 = _95 == _96;
+    assign _80 = ~ _77;
+    assign _81 = _67 & _80;
+    assign _98 = _81 & _97;
+    assign _31 = _28[6:6];
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _60 <= gnd;
+            _39 <= gnd;
         else
-            _60 <= _52;
+            _39 <= _31;
     end
-    always @(posedge _47 or negedge core_rst_n) begin
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _62 <= gnd;
+            _41 <= gnd;
         else
-            _62 <= _60;
+            _41 <= _39;
     end
-    always @(posedge _47 or negedge core_rst_n) begin
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _120 <= gnd;
+            _99 <= gnd;
         else
-            if (_119)
-                _120 <= _62;
+            if (_98)
+                _99 <= _41;
     end
-    assign _92 = 5'b10111;
-    assign _108 = _41 + _137;
-    assign _105 = _41 == _92;
-    assign _103 = ~ _42;
-    assign _106 = _103 & _105;
-    assign _110 = _106 ? _117 : _108;
-    assign _111 = _88 ? _110 : _41;
-    assign _113 = _90 ? _117 : _111;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _71 = 5'b10111;
+    assign _87 = _20 + _116;
+    assign _84 = _20 == _71;
+    assign _82 = ~ _21;
+    assign _85 = _82 & _84;
+    assign _89 = _85 ? _96 : _87;
+    assign _90 = _67 ? _89 : _20;
+    assign _92 = _69 ? _96 : _90;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _116 <= _117;
+            _95 <= _96;
         else
-            _116 <= _113;
+            _95 <= _92;
     end
-    assign _41 = _116;
-    assign _93 = _41 == _92;
-    assign _94 = _88 & _93;
-    assign _42 = _98;
-    assign _95 = _42 | _94;
-    assign _91 = ~ _90;
-    assign _96 = _91 & _95;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _20 = _95;
+    assign _72 = _20 == _71;
+    assign _73 = _67 & _72;
+    assign _21 = _77;
+    assign _74 = _21 | _73;
+    assign _70 = ~ _69;
+    assign _75 = _70 & _74;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _98 <= gnd;
+            _77 <= gnd;
         else
-            _98 <= _96;
+            _77 <= _75;
     end
-    assign _369 = _88 & _98;
-    assign _370 = _369 & _120;
-    assign _373 = _370 & _372;
-    assign _377 = _373 ? _40 : _376;
-    assign _43 = _386;
-    assign _87 = ~ _86;
-    assign _83 = ~ _82;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _348 = _67 & _77;
+    assign _349 = _348 & _99;
+    assign _352 = _349 & _351;
+    assign _356 = _352 ? _19 : _355;
+    assign _22 = _365;
+    assign _66 = ~ _65;
+    assign _62 = ~ _61;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _75 <= gnd;
+            _54 <= gnd;
         else
-            _75 <= _73;
+            _54 <= _52;
     end
-    assign _76 = ~ _75;
-    assign _69 = _49[5:5];
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _55 = ~ _54;
+    assign _48 = _28[5:5];
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _71 <= gnd;
+            _50 <= gnd;
         else
-            _71 <= _69;
+            _50 <= _48;
     end
-    always @(posedge _47 or negedge core_rst_n) begin
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _73 <= gnd;
+            _52 <= gnd;
         else
-            _73 <= _71;
+            _52 <= _50;
     end
-    assign _77 = _73 & _76;
-    assign _84 = _77 & _83;
-    assign _88 = _84 & _87;
-    assign _378 = _88 ? _377 : _43;
-    assign _367 = ~ _86;
-    assign _368 = _82 & _367;
-    assign _380 = _368 ? _385 : _378;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _56 = _52 & _55;
+    assign _63 = _56 & _62;
+    assign _67 = _63 & _66;
+    assign _357 = _67 ? _356 : _22;
+    assign _346 = ~ _65;
+    assign _347 = _61 & _346;
+    assign _359 = _347 ? _364 : _357;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _86 <= vdd;
+            _65 <= vdd;
         else
-            _86 <= _82;
+            _65 <= _61;
     end
     assign gnd = 1'b0;
-    assign _45 = rst_n;
+    assign _24 = rst_n;
     assign vdd = 1'b1;
-    always @(posedge _47 or negedge _45) begin
-        if (_45 == 0)
+    always @(posedge _26 or negedge _24) begin
+        if (_24 == 0)
             rst_sync1 <= gnd;
         else
             rst_sync1 <= vdd;
     end
-    always @(posedge _47 or negedge _45) begin
-        if (_45 == 0)
+    always @(posedge _26 or negedge _24) begin
+        if (_24 == 0)
             core_rst_n <= gnd;
         else
             core_rst_n <= rst_sync1;
     end
-    assign _47 = clk;
-    assign _49 = ui_in;
-    assign _78 = _49[7:7];
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _26 = clk;
+    assign _28 = ui_in;
+    assign _57 = _28[7:7];
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _80 <= vdd;
+            _59 <= vdd;
         else
-            _80 <= _78;
+            _59 <= _57;
     end
-    always @(posedge _47 or negedge core_rst_n) begin
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _82 <= vdd;
+            _61 <= vdd;
         else
-            _82 <= _80;
+            _61 <= _59;
     end
-    assign _89 = ~ _82;
-    assign _90 = _89 & _86;
-    assign _383 = _90 ? _382 : _380;
-    always @(posedge _47 or negedge core_rst_n) begin
+    assign _68 = ~ _61;
+    assign _69 = _68 & _65;
+    assign _362 = _69 ? _361 : _359;
+    always @(posedge _26 or negedge core_rst_n) begin
         if (core_rst_n == 0)
-            _386 <= _385;
+            _365 <= _364;
         else
-            _386 <= _383;
+            _365 <= _362;
     end
-    assign _387 = _386[31:31];
-    assign _411 = { _387,
-                    _409,
-                    _410 };
-    assign uo_out = _411;
-    assign uio_out = _186;
-    assign uio_oe = _184;
+    assign _366 = _365[31:31];
+    assign _390 = { _366,
+                    _388,
+                    _389 };
+    assign uo_out = _390;
+    assign uio_out = _165;
+    assign uio_oe = _163;
 
 endmodule

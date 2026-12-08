@@ -61,6 +61,7 @@ module I : sig
     ; fdebug_set : 'a
     ; halt : 'a
     ; step : 'a
+    ; dbg_sel : 'a
     }
   [@@deriving hardcaml]
 end
@@ -110,6 +111,10 @@ module O : sig
     ; dbg_instr1 : 'a
     ; dbg_instr2 : 'a
     ; dbg_instr3 : 'a
+    ; dbg_word0 : 'a
+    ; dbg_word1 : 'a
+    ; dbg_word2 : 'a
+    ; dbg_word3 : 'a
     }
   [@@deriving hardcaml]
 end
