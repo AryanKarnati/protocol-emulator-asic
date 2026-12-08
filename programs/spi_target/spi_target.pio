@@ -1,0 +1,28 @@
+; spi_target: an SPI mode 0 target (CPOL 0, CPHA 0), MSB first, 8-bit frames, full duplex.
+; Own program (not from pico-examples). See NOTES.md for the algorithm, the FIFO formats,
+; the pins and the limits.
+;
+; Pins: SCK = 16 (wait GPIO, absolute), MOSI = 17 (IN base), CS_N = 18 (JMP PIN),
+; MISO = 10 (OUT and SET base, count 1).
+
+.program spi_target
+
+sync:                       ; CS_N high: drop any partial byte, load the byte to send
+    mov isr, null           ; empty RX shift register
+    mov x, !null            ; X = 0xFFFFFFFF, the filler (PULL NOBLOCK copies X when TX is empty)
+    pull noblock            ; OSR = TX word (byte in [31:24]) or the filler
+    mov x, ::osr            ; X = OSR reversed: bit 0 is the MSB of the byte to send
+idle:
+    jmp pin idle            ; wait while CS_N is high
+    mov pins, x             ; CS_N low: MISO = MSB, before the first SCK rise
+    mov x, !null            ; X back to the filler for the byte-boundary pulls
+    out null, 1             ; the MSB has been sent; consume it from OSR
+bit:
+    wait 1 gpio 16          ; SCK rising edge: MOSI is valid
+    jmp pin sync            ; CS_N high: frame ended, or the byte is partial
+    in pins, 1              ; MOSI into ISR (MSB first)
+    push iffull noblock     ; eighth bit: byte to RX, or dropped with RXSTALL when full
+    wait 0 gpio 16          ; SCK falling edge: MISO may change
+    out pins, 1             ; next MISO bit
+    pull ifempty noblock    ; after the eighth bit: next TX word, or the filler
+    jmp bit
