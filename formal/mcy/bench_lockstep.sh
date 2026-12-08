@@ -22,6 +22,16 @@ while read -r idx mut; do
     continue
   fi
   verdict=PASS
+  # A DUT that dies before its PORTS header (for example a Verilator assertion, such as a
+  # violated synthesis parallel_case, that aborts at time 0) is a visible difference from the
+  # model, not a bench error: count it as FAIL and keep the simulator's message.
+  if ! timeout 20 "$job/obj/vdut" < /dev/null > "$job/probe.out" 2>&1 \
+       || ! grep -q '^PORTS ' "$job/probe.out"; then
+    echo "$idx FAIL" >> output.txt
+    head -c 2000 "$job/probe.out" > "$job/first_mismatch.txt"
+    rm -rf "$job/obj" "$job/mutate.log"
+    continue
+  fi
   for c in "$POLY_MCY"/build/cases/*.json; do
     timeout 300 "$POLY_VLOCK" "$c" "$job/obj/vdut" > "$job/vlock.out" 2>&1
     rc=$?
