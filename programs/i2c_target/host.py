@@ -27,6 +27,11 @@ SCL = 3
 
 MARKER = 0xFFFFFFFF  # RX word the SM pushes at START and repeated START
 
+# Divider 2 (one PIO tick = 33 ns) at both 100 and 400 kHz. After a late host word the target
+# releases SCL about 9 ticks after the word: 150 ns at divider 1 (below the 250 ns Standard-mode
+# tSU;DAT of UM10204 Table 10), 300 ns at divider 2 (NOTES.md, timing; a count, not a measurement).
+CLKDIV = 2.0
+
 SET_PINS_0 = 0xE000  # set pins, 0: both pads drive 0 when their direction is 1
 SET_PINDIRS_0 = 0xE080  # set pindirs, 0: release both
 
@@ -63,7 +68,7 @@ class I2cTarget(object):
         self.entry = off + labels["idle"]
         self.sm.init(
             prog=self.loaded,
-            clkdiv=1.0,
+            clkdiv=CLKDIV,  # divider 2 at 60 MHz for both 100 and 400 kHz (NOTES.md, timing)
             in_base=SDA,
             out_base=SDA,
             set_base=SDA,
@@ -140,59 +145,64 @@ class I2cTarget(object):
 
 
 def _selftest(pgsim_path):
-    """Bit-bang I2C on the PC model. Asserts each transaction; prints a summary."""
-    t = pg.SimTransport(pgsim=pgsim_path)
-    chip = pg.Chip(t)
-    try:
-        chip.check()
-        tgt = I2cTarget(chip)
-        ctl = _Controller(t, tgt)
-        ctl.idle(40)
-        tgt.start()
+    """Bit-bang I2C on the PC model at 400 kHz and 100 kHz. Asserts each transaction."""
+    for rate, half in ((400000, 75), (100000, 300)):  # SCL half period in 60 MHz cycles
+        t = pg.SimTransport(pgsim=pgsim_path)
+        try:
+            chip = pg.Chip(t)
+            chip.check()
+            _transactions(t, chip, half)
+            print("i2c_target self-test at %d kHz: 3 transactions OK" % rate)
+        finally:
+            t.close()
 
-        # 1. Write: address 0x28 W, pointer 2, then two data bytes (stored at 2 and 3).
-        ctl.start()
-        assert ctl.write_byte(0x50) == 0, "address W not ACKed"
-        assert ctl.write_byte(0x02) == 0
-        assert ctl.write_byte(0xAB) == 0
-        assert ctl.write_byte(0xCD) == 0
-        ctl.stop()
-        tgt.service()
-        assert tgt.regs[2] == 0xAB and tgt.regs[3] == 0xCD, (tgt.regs[2], tgt.regs[3])
 
-        # 2. Write the pointer, repeated START, read 2 bytes (ACK, then NACK), STOP.
-        ctl.start()
-        assert ctl.write_byte(0x50) == 0
-        assert ctl.write_byte(0x02) == 0
-        ctl.rstart()
-        assert ctl.write_byte(0x51) == 0, "address R not ACKed after repeated START"
-        got = [ctl.read_byte(ack=True), ctl.read_byte(ack=False)]
-        ctl.stop()
-        tgt.service()
-        assert got == [0xAB, 0xCD], got
+def _transactions(t, chip, half):
+    tgt = I2cTarget(chip)
+    ctl = _Controller(t, tgt, half)
+    ctl.idle(40)
+    tgt.start()
 
-        # 3. Wrong address: NACK, then STOP. Nothing is written.
-        before = list(tgt.regs[:8])
-        n_written = len(tgt.written)
-        ctl.start()
-        assert ctl.write_byte(0x52) == 1, "wrong address was ACKed"
-        ctl.stop()
-        tgt.service()
-        assert tgt.regs[:8] == before and len(tgt.written) == n_written
-        print("i2c_target self-test: 3 transactions OK (write, write+repeated START+read, wrong address)")
-    finally:
-        t.close()
+    # 1. Write: address 0x28 W, pointer 2, then two data bytes (stored at 2 and 3).
+    ctl.start()
+    assert ctl.write_byte(0x50) == 0, "address W not ACKed"
+    assert ctl.write_byte(0x02) == 0
+    assert ctl.write_byte(0xAB) == 0
+    assert ctl.write_byte(0xCD) == 0
+    ctl.stop()
+    tgt.service()
+    assert tgt.regs[2] == 0xAB and tgt.regs[3] == 0xCD, (tgt.regs[2], tgt.regs[3])
+
+    # 2. Write the pointer, repeated START, read 2 bytes (ACK, then NACK), STOP.
+    ctl.start()
+    assert ctl.write_byte(0x50) == 0
+    assert ctl.write_byte(0x02) == 0
+    ctl.rstart()
+    assert ctl.write_byte(0x51) == 0, "address R not ACKed after repeated START"
+    got = [ctl.read_byte(ack=True), ctl.read_byte(ack=False)]
+    ctl.stop()
+    tgt.service()
+    assert got == [0xAB, 0xCD], got
+
+    # 3. Wrong address: NACK, then STOP. Nothing is written.
+    before = list(tgt.regs[:8])
+    n_written = len(tgt.written)
+    ctl.start()
+    assert ctl.write_byte(0x52) == 1, "wrong address was ACKed"
+    ctl.stop()
+    tgt.service()
+    assert tgt.regs[:8] == before and len(tgt.written) == n_written
+    tgt.stop()
 
 
 class _Controller(object):
     """I2C controller on uio[2:3]: one SCL half period is H cycles. The target stretches SCL when
     the bus SCL is low while the controller wants it high; the host service runs during each step."""
 
-    H = 40
-
-    def __init__(self, t, target):
+    def __init__(self, t, target, half):
         self.t = t
         self.target = target
+        self.H = half
         self.sda = 1  # controller's level (1 = released)
         self.scl = 1
         self._drive()
