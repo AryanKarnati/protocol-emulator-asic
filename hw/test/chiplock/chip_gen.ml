@@ -263,7 +263,13 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
     let base = 0x210 + (0x40 * sm) in
     write_op base (enc (Isa.Set { delay_side = 0; dest = Set_x; data = rint 32 }));
     write_op base (enc (Isa.In { delay_side = 0; source = In_x; bit_count = 32 }));
-    write_op base (enc (Isa.Push { delay_side = 0; if_full = false; block = true }))
+    write_op base (enc (Isa.Push { delay_side = 0; if_full = false; block = true }));
+    sm
+  in
+  (* The feed, then the host's RXF read of the same SM: the read finds the word just pushed. *)
+  let rx_feed_and_read () =
+    let sm = rx_feed () in
+    read_op ~fixed:(chance 0.5) (0x050 + (4 * sm)) (1 + rint 2)
   in
   (* HOST_IRQ and pin 14 (chip.md 9.2, 9.3): HOST_IRQ is high (irq 0 forced, enabled), and SM0
      waits on pin 14, which reads HOST_IRQ and not the pin's output (chip.md 9.1). *)
@@ -376,7 +382,7 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
     ext_check ();
     ext_check ();
     alias_seq ());
-  if !rx_bias && chance 0.5 then rx_feed ();
+  if !rx_bias && chance 0.5 then rx_feed_and_read ();
   if chance 0.8 then pad_test ();
   if chance 0.3 then debug_episode ();
   if chance 0.4 then walk_sweep ();
@@ -399,7 +405,7 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
     else if r < 31
     then tx_burst ()
     else if r < 37
-    then (if !rx_bias && chance 0.4 then rx_feed () else rx_burst_or_cut ())
+    then (if !rx_bias && chance 0.5 then rx_feed_and_read () else rx_burst_or_cut ())
     else if r < 39
     then (if chance 0.5 then wrap_burst () else walk_sweep ())
     else if r < 45
