@@ -35,6 +35,19 @@ jobs:
           # make will return success even if the tests fail, so check results.xml for failed tests
           python -m cocotb_tools.check_results results.xml
 
+      # The sigrok-checked protocol tests (test/ target proto-sigrok): each runs alone, its VCD is
+      # decoded by sigrok-cli, and REQUIRE_SIGROK=1 makes a missing sigrok-cli a failure. The guard
+      # keeps this step a no-op on a branch whose test/Makefile has no such target yet.
+      - name: Protocol tests decoded by sigrok-cli
+        shell: bash
+        run: |
+          cd test
+          if grep -q '^proto-sigrok:' Makefile; then
+            REQUIRE_SIGROK=1 make proto-sigrok
+          else
+            echo "test/Makefile has no proto-sigrok target on this branch; step skipped"
+          fi
+
       - name: Test Summary
         uses: test-summary/action@v2.4
         with:
