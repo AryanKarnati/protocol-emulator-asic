@@ -1,0 +1,42 @@
+#!/bin/bash
+# mcy test "cocotb": the cocotb suite in test/ (RTL mode, unchanged) on each mutant of the batch.
+# The mutant replaces the chip netlist behind the shipped top's pins (wrap_polyglot.v). Writes
+# "IDX PASS|FAIL|ERROR" to output.txt. FAIL includes a hang killed by the 900 s limit.
+# Needs POLY_REPO (the worktree) and POLY_MCY (formal/mcy) in the environment, from run.sh.
+exec 2>&1
+export YOSYS=$HOME/.local/oss-cad-suite/bin/yosys
+export PATH=$HOME/.local/venvs/cocotb/bin:$HOME/.local/polyglot-bin:/usr/local/bin:/usr/bin:/bin
+# The OSS CAD Suite's vvp loads its own libexpat, which breaks cocotb's embedded libpython on
+# this machine. Preloading the system copy avoids it (the test suite itself is not changed).
+export LD_PRELOAD=/lib/x86_64-linux-gnu/libexpat.so.1
+here=$(pwd)
+while read -r idx mut; do
+  args=${mut#mutate }
+  job=$here/job_$idx
+  rm -rf "$job"
+  mkdir -p "$job/src" "$job/test"
+  if ! bash "$POLY_MCY/mutate_one.sh" "$idx" "$args" "$job"; then
+    echo "$idx ERROR" >> output.txt
+    continue
+  fi
+  cp "$POLY_REPO/src/project.v" "$job/src/"
+  cat "$POLY_MCY/wrap_polyglot.v" "$job/mutated.v" > "$job/src/polyglot.v"
+  cp -r "$POLY_REPO/test/." "$job/test/"
+  rm -rf "$job/test/sim_build" "$job/test/results.xml"
+  (cd "$job/test" && timeout 900 make SRC_DIR="$job/src" > make.log 2>&1)
+  rc=$?
+  if [ $rc -eq 124 ]; then
+    verdict=FAIL
+    echo "TIMEOUT" > "$job/verdict.txt"
+  elif [ ! -f "$job/test/results.xml" ] || [ "$(grep -c '<testcase' "$job/test/results.xml")" != 33 ]; then
+    # No results, or not all 33 tests ran (the suite of the unmutated chip has 33).
+    verdict=ERROR
+  elif (cd "$job/test" && python -m cocotb_tools.check_results results.xml > check.log 2>&1); then
+    verdict=PASS
+  else
+    verdict=FAIL
+  fi
+  echo "$idx $verdict" >> output.txt
+  rm -rf "$job/test/sim_build" "$job/test/tb.fst" "$job/test/output"
+done < input.txt
+exit 0
