@@ -306,6 +306,21 @@ let cmd_debugcov args =
   0
 ;;
 
+(* directed [--dut rtl|pgsim]: the directed pio cases (Directed.all and Directed.halt_all). *)
+let cmd_directed args =
+  let dut = dut_name_of (flag args "--dut" "rtl") in
+  let fails = ref 0 in
+  List.iter
+    (fun (name, mk) ->
+      match check ~dut (mk ()) with
+      | Lockstep.Pass _ -> Printf.printf "directed %s on %s: pass\n" name dut
+      | Lockstep.Fail f ->
+        incr fails;
+        Printf.printf "directed %s on %s: %s\n" name dut (Lockstep.report f))
+    (Directed.all @ Directed.halt_all);
+  if !fails = 0 then 0 else 1
+;;
+
 let cmd_write_cases args dir =
   let count = int_flag args "--count" 20 in
   let seed = int_flag args "--seed" 1 in
@@ -349,6 +364,7 @@ let () =
     | _ :: "corpus" :: args -> cmd_corpus args
     | _ :: "mutants" :: args -> cmd_mutants args
     | _ :: "write-cases" :: dir :: args -> cmd_write_cases args dir
+    | _ :: "directed" :: args -> cmd_directed args
     | _ :: "rtl-probe" :: args -> cmd_rtl_probe args
     | _ :: "triage" :: args -> cmd_triage args
     | _ :: "coverage" :: args -> cmd_coverage args

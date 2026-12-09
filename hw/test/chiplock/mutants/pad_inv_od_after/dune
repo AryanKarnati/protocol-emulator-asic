@@ -1,0 +1,19 @@
+; Chip mutant: PAD_INV is applied after open-drain (chip.md 9.2): with PAD_OD set, OUT_INV still drives the pad.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "if od = 0 then uio_out := !uio_out lor (po lsl i);" "uio_out := !uio_out lor (((if od = 0 then bit pins_out i else 0) lxor bit t.pad_inv i) lsl i);")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_pad_inv_od_after)
+ (modules chip)
+ (flags (:standard -w -69))
+ (libraries polyglot_pgsim))

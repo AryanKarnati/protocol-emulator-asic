@@ -41,9 +41,31 @@ let () =
                (Chip_lockstep.describe f))
       done)
     configs;
+  (* The directed chip cases (block 4), at each configuration. *)
+  List.iter
+    (fun (num_sms, imem_depth) ->
+      List.iter
+        (fun (name, mk) ->
+          match Chip_lockstep.run (mk ~num_sms ~imem_depth) with
+          | Chip_lockstep.Pass _ -> ()
+          | Chip_lockstep.Fail f ->
+            failwith (Printf.sprintf "directed chip case %s at %d SMs, IMEM %d: %s" name num_sms imem_depth (Chip_lockstep.describe f)))
+        Chip_gen.Directed.all)
+    configs;
   List.iter
     (fun (name, model) ->
       let caught = ref false in
+      (* The directed cases first: they target the slow mutants (bus wrap, HOSTIRQ_EN bits). *)
+      List.iter
+        (fun (num_sms, imem_depth) ->
+          List.iter
+            (fun (_, mk) ->
+              if not !caught then (
+                match Chip_lockstep.run ~model (mk ~num_sms ~imem_depth) with
+                | Chip_lockstep.Fail _ -> caught := true
+                | Chip_lockstep.Pass _ -> ()))
+            Chip_gen.Directed.all)
+        configs;
       let i = ref 0 in
       while (not !caught) && !i < cases_per_mutant do
         List.iter
