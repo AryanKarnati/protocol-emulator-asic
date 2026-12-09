@@ -7,7 +7,7 @@ This report asks how many deliberate one-net bugs in the shipped chip the test b
 - **Netlist.** The chip as shipped: 3 SMs and a 64-word IMEM, with its debug ports. It comes from block 4 RTL at b4-integ `d64ed97`, which includes the three wire reductions and the HALT, STEP and `PAD_INV` logic. `formal/mcy/gen_chip.ml` writes it, and `config.mcy` reads it with `prep -top chip`.
 - **Mutants.** 299 single-net mutants from mcy's default kinds: a net tied to 0 or 1 (`const0`, `const1`), a net inverted (`inv`), and a net tied to 0 or 1 only when another net is set (`cnot0`, `cnot1`).
 - **The two benches.** Each mutant runs on both:
-  - **cocotb.** `test/test.py`, run on the mutated netlist with Icarus Verilog: the host-link, register, pin and debug tests. 26 tests ran. Seven depth-32 tests were left out by name (`cocotb_exclude.txt`), because when the run started `test/` still expected the old 32-word chip. Those tests have since been converted to 64 words, and future runs use all of them.
+  - **cocotb.** `test/test.py`, run on the mutated netlist with Icarus Verilog: the host-link, register, pin and debug tests. 26 tests ran. Seven depth-32 tests were left out by name (`cocotb_exclude.txt`), because when the run started `test/` still expected the old 32-word chip. Those tests have since been converted to 64 words. The exclude list is now empty, and the control passes with the whole suite (67 tests on 2026-12-09), so a future run uses all of them.
   - **Lockstep.** Each mutant is built with Verilator and replayed against the whole-chip model (`vlock.ml`), cycle by cycle, on whole-chip cases from the `chip_cli` generator, with the comparison rules of the chip lockstep (`Chip_lockstep.run`). The cases use seeds 1 to 48, with a budget of 600 s per mutant. A difference on any compared port fails the mutant.
 - **Control.** Both benches pass on the unmutated netlist.
 
@@ -80,6 +80,11 @@ The outputs go to `formal/mcy/build/` (git-ignored): `summary.txt`, `lockstep_ca
 
 ## Caveats
 
-- **Netlist source.** The mutated netlist comes from `gen_chip.ml`, not from `src/polyglot.v` itself. At 3/32 the checker showed that the two have the same modules (by hash) and that ABC proves them equivalent. That check has not yet been repeated at 3/64.
+- **Netlist source.** The mutated netlist is the `chip` module from `gen_chip.ml`, not the shipped top in `src/polyglot.v`. At 3/64 its five modules (`decode`, `clkdiv_dbg`, `sm`, `fifo_join`, `pio_block`) are byte-identical to those in `src/polyglot.v` (md5, 2026-12-09).
+  - The shipped top also has a Tiny Tapeout wrapper (chip.md §10) that the netlist lacks: the two-flop reset synchroniser, and a synchroniser on `ui_in[7]`.
+  - So the netlist and the top are not equivalent at the pins:
+    - `dsec` says not equivalent;
+    - 300,000 random cycles with random reset pulses give 22 mismatches, all on MISO (`uo_out[7]`) around reset release, which the synchroniser delays.
+  - The mutation numbers describe the chip behind its pins. The wrapper itself is not mutated here. It is covered by the cocotb tests on the shipped top and by the gate-level tests.
 - **Abort rule.** A mutant that makes Verilator abort on a `parallel_case` violation is counted as an abort, not a kill. A mutant that aborts after an observed difference is a kill.
 - **Lockstep budget.** The lockstep stops at its 600 s budget. A slow mutant may therefore run fewer than 48 cases. The per-mutant counts are in `lockstep_cases.log`.
