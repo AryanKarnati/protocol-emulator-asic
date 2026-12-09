@@ -79,7 +79,8 @@ async def test_dbg_ctrl_mask(dut):
 async def test_halt_holds_and_step_is_one_tick(dut):
     """engine.md 10 (R16). PINSDEMO on SM 0 at clk/1 with HALT set before enabling: no ticks.
     One write of HALT = 1 and STEP = 1 (0x11) gives one tick. Each instruction has delay 1, so
-    it needs two steps: the first runs it (pins change), the second ends its delay (PC moves).
+    it takes two steps (1 + d): the first executes it (pins change, PC advances), the second
+    ends the delay.
     """
     link = await start(dut)
     await link.write(imem(0), *PINSDEMO)
@@ -97,14 +98,24 @@ async def test_halt_holds_and_step_is_one_tick(dut):
     check(link, "pins still 0 after 200 more cycles", pins_of(await link.reg(A_PAD_OUT)), 0)
     check(link, "DBG_CNT unchanged while halted", await link.reg(sm(0, O_DBG_CNT)), cnt0)
 
-    # (ADDR, pins) after each STEP: instruction 0 = set pins,1 [1] (steps 1, 2), instruction 1 =
-    # set pins,30 [1] (steps 3, 4), instruction 2 = set pins,21 [1] (steps 5, 6, wrap to 0).
-    expected = [(0, 1), (1, 1), (1, 30), (2, 30), (2, 21), (0, 21)]
-    for i, (pc, pins) in enumerate(expected):
+    # engine.md 6 (delay counter): an instruction executes on a tick and the PC moves on that
+    # tick, with DBG_CNT.delay = d (DBG_CNT[20:16]). The next d ticks only count the delay down,
+    # and the next instruction is attempted on the first tick with delay 0. So with delay 1,
+    # each instruction is two steps: the first executes it (PC already at the next one), the
+    # second ends the delay. Instruction 0 = set pins,1 [1], instruction 1 = set pins,30 [1],
+    # instruction 2 = set pins,21 [1] (wrap to 0).
+    # (ADDR, pins, DBG_CNT.delay) after each STEP.
+    expected = [
+        (1, 1, 1), (1, 1, 0),
+        (2, 30, 1), (2, 30, 0),
+        (0, 21, 1), (0, 21, 0),
+    ]
+    for i, (pc, pins, delay) in enumerate(expected):
         await link.write(A_DBG_CTRL, 0x11)  # HALT stays 1, STEP pulse
         await ClockCycles(dut.clk, 4)
         check(link, f"step {i + 1}: PC", await link.reg(sm(0, O_ADDR)), pc)
         check(link, f"step {i + 1}: pins 8..12", pins_of(await link.reg(A_PAD_OUT)), pins)
+        check(link, f"step {i + 1}: DBG_CNT.delay", (await link.reg(sm(0, O_DBG_CNT)) >> 16) & 0x1F, delay)
         check(link, f"step {i + 1}: pins hold with no further ticks", pins_of(await link.reg(A_PAD_OUT)), pins)
     await ClockCycles(dut.clk, 100)
     check(link, "no extra ticks after the steps", await link.reg(sm(0, O_ADDR)), 0)
@@ -115,7 +126,7 @@ async def test_halt_holds_and_step_is_one_tick(dut):
     for _ in range(40):
         await ClockCycles(dut.clk, 3)
         seen.add(pins_of(await link.reg(A_PAD_OUT)))
-    if not seen - {0, 1, 30, 21}:
+    if len(seen) < 2:  # the program's pin values are 1, 30 and 21 (and 0 before the first)
         raise AssertionError(f"after HALT is released, pins never moved: {sorted(seen)}")
     await link.write(A_CTRL, 0x00)
 
