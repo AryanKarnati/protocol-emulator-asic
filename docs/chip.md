@@ -207,7 +207,7 @@ While `rst_n` is low, every `hostlink` flop holds its reset value. So `miso` is 
 
 ### 8.1 Addresses
 
-All addresses are byte addresses. Anything not listed reads 0 and ignores writes. "RP2040 layout" means the field layout of the RP2040 register of the same name (datasheet §3.7). RW registers store only the bits in their write mask, and every other bit reads 0.
+All addresses are byte addresses. Anything not listed reads 0 and ignores writes. "RP2040 layout" means the field layout of the RP2040 register of the same name (datasheet §3.7). RW registers store only the bits in their write mask, and every other bit reads 0, except where a row says a bit is read-only (EXECCTRL bit 31, `LCU_CFG` [31:24]).
 
 | Address | Name | Access | Reset | Write mask or meaning |
 | --- | --- | --- | --- | --- |
