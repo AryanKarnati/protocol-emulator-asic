@@ -4,7 +4,7 @@
 #   make -C formal gen        the Verilog, including the debug netlists
 #   make -C formal prove      all SymbiYosys proofs and covers
 #   make -C formal decode     decoder: Cyclesim and Verilator enumeration, and its mutants
-#   make -C formal mutants    all mutant checks (needs `make gen`; runs `selftest` first)
+#   make -C formal mutants    the mutant checks except host link (needs `make gen`; runs `selftest` first)
 #   make -C formal selftest   the runner's preflight rejects the planted bad mutants
 #
 # OPAM_EXEC runs dune inside the OCaml environment. Locally, set it to your switch, e.g.
@@ -90,12 +90,15 @@ decode: gen
 selftest: gen
 	@out=$$(MUTANT_DIR=mutants_selftest ./run_mutants.sh 2>&1); rc=$$?; echo "$$out"; \
 	if [ $$rc -ne 2 ]; then echo "selftest: expected exit 2, got $$rc"; exit 1; fi; \
-	for m in fifo__selftest_noop fifo__selftest_wrong_net fifo__selftest_dead_net; do \
+	for m in fifo__selftest_noop fifo__selftest_wrong_net fifo__selftest_dead_net \
+	         fifo__selftest_other_net_same_line fifo__selftest_comment_only; do \
 	  echo "$$out" | grep -q "BAD MUTANT $$m" || { echo "selftest: $$m was not rejected"; exit 1; }; \
 	done; echo "selftest: all planted bad mutants rejected"
 
+# The host-link mutants (hostlink__, hostlink_slice__) are run by the hostlink target, not here,
+# so each mutant runs once in CI (the mutants and hostlink jobs both call make).
 mutants: gen selftest
-	./run_mutants.sh
+	EXCLUDE=hostlink_ ./run_mutants.sh
 
 # Host link (block 3): bounded BMC to 72 cycles, the 184-cycle cover, the negative check
 # (the hold rule without the host obligations must fail), and the hostlink mutants.

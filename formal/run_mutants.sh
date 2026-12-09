@@ -23,8 +23,10 @@
 # Each mutant declares the net it is meant to change, on a first line "# net: NAME". The
 # preflight checks, for every selected mutant and before any solver runs, that
 #   1. the sed script changes the netlist (else: no change);
-#   2. it changes exactly one line of the netlist (a line replaced by one line);
-#   3. that line mentions NAME as a whole word (else: it changes another net);
+#   2. it changes exactly one line of the netlist (a line replaced by one line), and the change
+#      is to the code, not to a comment (a comment-only edit is rejected);
+#   3. the tokens that differ between the old and new code (comments ignored) include NAME as a
+#      whole word (else: it changes another net, even if NAME is on the same line);
 #   4. NAME is read by some other line, so the change can reach an output (else: dead net).
 # A mutant that fails any check is a BAD mutant: the script prints it to stderr and exits 2.
 # Selecting no mutants also exits 2. The check does not prove that a rewrite changes behaviour:
@@ -117,6 +119,13 @@ slice_assertion() {
 }
 
 selected() {
+  # EXCLUDE=prefix drops mutants whose name starts with it (the mutants job leaves the host-link
+  # mutants to the hostlink job, so each mutant runs once).
+  if [ -n "${EXCLUDE:-}" ]; then
+    case "$1" in
+      ${EXCLUDE}*) return 1 ;;
+    esac
+  fi
   case "$1" in
     ${ONLY:-}*) return 0 ;;
     *) return 1 ;;
@@ -204,8 +213,30 @@ for sedf in $MUTANT_DIR/*.sed; do
   fi
   lnum=$(printf '%s\n' "$d" | sed -n 's/^\([0-9][0-9]*\)[acd].*/\1/p' | head -1)
   oldline=$(printf '%s\n' "$d" | sed -n 's/^< //p')
-  if ! printf '%s\n' "$oldline" | grep -q -w -- "$net"; then
-    echo "BAD MUTANT $name: the changed line does not mention declared net $net: $oldline" >&2
+  newline=$(printf '%s\n' "$d" | sed -n 's/^> //p')
+  # Code only: a comment is not netlist behaviour, so a change inside a comment does not count.
+  oldc=$(printf '%s\n' "$oldline" | sed -e 's://.*$::' -e 's/[[:space:]]*$//')
+  newc=$(printf '%s\n' "$newline" | sed -e 's://.*$::' -e 's/[[:space:]]*$//')
+  if [ -z "$(printf '%s' "$oldc" | tr -d ' \t')" ] || [ -z "$(printf '%s' "$newc" | tr -d ' \t')" ]; then
+    echo "BAD MUTANT $name: the changed line is a comment in $src: $oldline" >&2
+    bad=1
+    continue
+  fi
+  if [ "$oldc" = "$newc" ]; then
+    echo "BAD MUTANT $name: comment-only edit (the code of the changed line is the same) in $src" >&2
+    bad=1
+    continue
+  fi
+  # The changed line must be the declared net's own driver or read, not an unrelated net on the
+  # same line: the net is the target of the line (the identifier after an optional 'assign'), or
+  # it is among the code tokens that differ between the old and new line (a wrong-net mutant on
+  # a line that also mentions NAME fails both).
+  printf '%s\n' "$oldc" | tr -cs 'A-Za-z0-9_$' '\n' | grep -v '^$' | sort -u > "$tmp.old"
+  printf '%s\n' "$newc" | tr -cs 'A-Za-z0-9_$' '\n' | grep -v '^$' | sort -u > "$tmp.new"
+  changed=$(comm -3 "$tmp.old" "$tmp.new" | tr -d '\t')
+  target=$(printf '%s\n' "$oldc" | sed -n 's/^[[:space:]]*\(assign[[:space:]][[:space:]]*\)\{0,1\}\([A-Za-z_][A-Za-z0-9_$]*\).*/\2/p')
+  if [ "$target" != "$net" ] && ! printf '%s\n' "$changed" | grep -q -x -- "$net"; then
+    echo "BAD MUTANT $name: declared net $net is neither the target of the changed line (\"$target\") nor among its changed tokens (\"$(printf '%s' "$changed" | tr '\n' ' ')\"): $oldline" >&2
     bad=1
     continue
   fi
@@ -218,7 +249,7 @@ for sedf in $MUTANT_DIR/*.sed; do
   fi
 done
 if [ "$bad" -ne 0 ]; then
-  echo "ERROR: bad mutant(s) above: the net names in the netlist have changed. Re-anchor the sed scripts." >&2
+  echo "ERROR: bad mutant(s) above (see the BAD MUTANT lines). Fix the mutant's sed script or its '# net:' line; the netlist itself is generated and must not be edited." >&2
   exit 2
 fi
 if [ "$n_selected" -eq 0 ]; then
