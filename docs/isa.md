@@ -164,8 +164,11 @@ The field must lie in `2.0` to `65535.9375` cycles, the raw values 32 to 1048575
 
 ### 6.3 IDLE_BITS and the window
 
-IDLE asserts when `16·I ≥ (IDLE_BITS + 1) · 2 · PERIOD` (lcu.md §4.7), so the idle window is
-`2 · (IDLE_BITS + 1)` bit times. With stuffing on, a run of `STUFF_N` equal bits can be that long
+IDLE asserts when `I ≥ (IDLE_BITS + 1) · 2` (lcu.md §4.7), where I counts DPLL wraps, which
+are bit periods, since the last edge (lcu.md §4.6, ruling 13). So the idle window is
+`2 · (IDLE_BITS + 1)` bit times. With RX_RESYNC (§6) every edge restarts the phase, and the count
+is exact in whole bit periods. Without RX_RESYNC the phase runs free, and IDLE can assert up to
+one bit period early. A program that depends on the exact end of a frame sets RX_RESYNC. With stuffing on, a run of `STUFF_N` equal bits can be that long
 with no edge, so a window no longer than `STUFF_N` can assert in the middle of a stuffed frame.
 For CAN (STUFF_N 5) IDLE_BITS 1 gives a 4-bit window, and it fires after five equal bits plus the
 stuff bit. `.lcu` warns about this:
