@@ -1,0 +1,19 @@
+; Chip mutant isr_bit31_read_dropped: the DBG ISR window reads bit 31 as 0 (engine.md 3, chip.md 8.1).
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "| 0x34 -> plain (dbg (fun d -> d.Pgsim.isr))" "| 0x34 -> plain (dbg (fun d -> d.Pgsim.isr) land 0x7FFF_FFFF)")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_isr_bit31_read_dropped)
+ (modules chip)
+ (flags (:standard -w -69))
+ (libraries polyglot_pgsim))

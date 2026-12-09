@@ -147,17 +147,22 @@ let cmd_coverage args =
   let cycles = int_flag args "--cycles" 3000 in
   let hits = Hashtbl.create 16 in
   let total = ref 0 in
+  let p1 = ref 0 in
   for i = 0 to count - 1 do
     let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + i) ~imem_depth ~num_sms:sms () in
     total := !total + Array.length c.Chip_case.cycles;
+    let flags, (page1_cycles, _) = Chip_gen.chip_scenarios_full c in
+    p1 := !p1 + page1_cycles;
     List.iter
       (fun (name, hit) -> if hit then Hashtbl.replace hits name (1 + Option.value ~default:0 (Hashtbl.find_opt hits name)))
-      (Chip_gen.chip_scenarios c)
+      flags
   done;
   Printf.printf "chip coverage over %d cases at %d SMs, IMEM %d (seed %d, %d cycles):\n" count sms imem_depth seed !total;
   List.iter
     (fun name -> Printf.printf "  %-55s %5d\n" name (Option.value ~default:0 (Hashtbl.find_opt hits name)))
     Chip_gen.chip_scenario_names;
+  Printf.printf "  cycles with an enabled SM executing from page 1: %d of %d (%.1f%%)\n" !p1 !total
+    (100.0 *. float_of_int !p1 /. float_of_int (max 1 !total));
   0
 ;;
 

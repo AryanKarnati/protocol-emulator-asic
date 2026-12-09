@@ -1,0 +1,19 @@
+; Chip mutant page1_ignored: SMn_EXT's PAGE bit is not applied to the engine: page 1 runs as page 0 (chip.md 8.3, engine.md F8).
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "Pgsim.set_page pio n r.ext);" "Pgsim.set_page pio n (r.ext land 0));")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_page1_ignored)
+ (modules chip)
+ (flags (:standard -w -69))
+ (libraries polyglot_pgsim))

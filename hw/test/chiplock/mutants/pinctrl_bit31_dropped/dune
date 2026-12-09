@@ -1,0 +1,19 @@
+; Chip mutant pinctrl_bit31_dropped: PINCTRL bit 31 (SIDESET_COUNT bit 2) is not stored.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "| 0x14 -> later (fun () -> r.pinctrl <- data land m32)" "| 0x14 -> later (fun () -> r.pinctrl <- data land 0x7FFF_FFFF)")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_pinctrl_bit31_dropped)
+ (modules chip)
+ (flags (:standard -w -69))
+ (libraries polyglot_pgsim))
