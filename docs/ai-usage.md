@@ -193,3 +193,8 @@ These are in the block 5 contract ([lcu.md](lcu.md) §10), which the orchestrato
 9. **A raw `out pins, 1` also feeds the TX CRC** when CRC_EN is set, so SPI-style links (SD cards, CRC7) get the CRC without the line coder.
 
 The orchestrator checked §5's CRC algorithm, as written in the contract, against the five catalogue check values and `zlib.crc32` before committing it. The Model lane checks them again independently.
+10. **A Manchester code violation sets IDLE, not ERR.** Every frame ends in a violation, so as DESIGN had it ERR would be set by every clean frame. ERR now means a stuffing error or a staging overrun.
+11. **`pio_block` outputs the LCU's internal state** (staging, runs, DPLL phase, counters, flags) for the `pio_block` lockstep. `chip` leaves the ports unconnected, so synthesis removes them and they cost no wires.
+12. **A stuff bit is due when the run length is at least N**, with a 3-bit saturating length, so lowering N under a live run cannot leave it stuck.
+
+Rulings 10 to 12 and the other fixes in the contract's second version came from the contract checker (Sonnet). It wrote a Python model of the LCU from the contract alone and listed every place it had to guess: 4 blockers (the `in lcu` autopush order, the run after a bad stuff bit, the run width under a changed N, which code owns which TX state), 8 should-fix items and 9 nits. Its loopback tests (USB-like, CAN-like, 10BASE-T-like) also showed that DESIGN's ±1.5-cycle Manchester margin applies to the interval between edges, so per-edge jitter must stay under about 0.5 cycle at PERIOD 6.

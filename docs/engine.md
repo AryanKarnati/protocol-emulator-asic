@@ -95,6 +95,7 @@ Ports exist for 4 SMs whatever `num_sms` is. For an SM `i ≥ num_sms` there is 
 | `dbg_phase0`…`3` | 25 | Clock divider phase register, in units of 1/256 cycle (§6, R10) |
 | `dbg_instr0`…`3` | 16 | Combinational. The IMEM word at the SM's fetch address (§9) in this cycle, whatever the SM is doing. `SMn_INSTR` reads it. (Block 3.) |
 | `dbg_word0`…`3` | 32 | Combinational in `dbg_sel`, same cycle. The readable word of SM i at SM offset 4 × `dbg_sel` (below). 0 for i ≥ num_sms. (Block 4.) |
+| `dbg_lcu_flags0`…`3`, `dbg_lcu_stage0`…`3` [32], `dbg_lcu_p0`…`3` [21], `dbg_lcu_t0`…`3` [17], `dbg_lcu_i0`…`3` [20] | | LCU state for the lockstep ([lcu.md](lcu.md) §3). 0 with `lcu = false`. `chip` leaves them unconnected. (Block 5.) |
 
 `dbg_word`i by `dbg_sel` (chip.md §8.1 offsets from the SM block):
 
@@ -275,6 +276,7 @@ These are compared for the whole block:
 - `pins_out`, `pins_oe`, `irq`, `fstat`, `flevel`, `fdebug`.
 - `rxf_data` in every cycle (block 3; block 2 compared it only in cycles that present `rxf_pop`).
 - `dbg_instr` for each SM `i < num_sms` (block 3).
+- With `lcu = true` (block 5): `dbg_lcu_flags`, `dbg_lcu_stage`, `dbg_lcu_p`, `dbg_lcu_t` and `dbg_lcu_i` for each SM `i < num_sms`, and `dbg_word`i at the `dbg_sel` the harness presents, which it varies over 7 to 10 ([lcu.md](lcu.md) §3).
 
 A run fails on the first difference. The report gives the cycle, the port, both values, and the shrunk program, configuration and stimulus that reproduce it. Failures go to the RTL lane as shrunk cases, never as model code.
 

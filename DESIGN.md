@@ -452,7 +452,7 @@ The CRC is a serial LFSR that processes one bit per data bit consumed (TX) or de
 **RX** runs on the system clock, independent of the SM's divider, once RX_EN is set.
 
 - **NRZ and NRZI:** a phase accumulator (PERIOD in 16.4 fixed point, in cycles per bit) samples at mid-bit. With RX_RESYNC, every input edge resets the phase. Stuffing guarantees edges (USB: at least one every 7 bits; CAN: every 6), which covers the ±1.5% tolerance of USB low-speed.
-- **Manchester:** an edge more than ¾·PERIOD after the last accepted mid-bit edge (or the first edge after arming) counts as a new mid-bit edge. It emits bit = level after the edge, XOR MANCH_INV, and re-phases. Edges in between are boundary edges and are ignored. If no mid-bit edge arrives within 1¼·PERIOD, that's a code violation: it sets ERR and IDLE, which signals end of frame. The 10BASE-T preamble (`1010…`) has only mid-bit edges, so lock-on is clean. At PERIOD = 6 the margin is ±1.5 cycles (±25 ns).
+- **Manchester:** an edge more than ¾·PERIOD after the last accepted mid-bit edge (or the first edge after arming) counts as a new mid-bit edge. It emits bit = level after the edge, XOR MANCH_INV, and re-phases. Edges in between are boundary edges and are ignored. If no mid-bit edge arrives within 1¼·PERIOD, that's a code violation: it sets IDLE, which signals end of frame (not ERR, because every frame ends in one: [docs/lcu.md](docs/lcu.md) ruling 10). The 10BASE-T preamble (`1010…`) has only mid-bit edges, so lock-on is clean. At PERIOD = 6 the margin is ±1.5 cycles (±25 ns) on the interval between edges, so under ±0.75 cycle of jitter on each edge, and in practice under ±0.5 once the input is synchronised (lcu.md §4.6).
 - **Decode chain:** NRZI decode, then unstuff (a bit after N-run is dropped, and if it isn't the complement, ERR is set), then CRC, then a 32-bit staging register. `IN LCU, n` takes bits from the staging register.
 
 #### 10.4 Virtual pins
@@ -463,7 +463,7 @@ Each SM sees its own LCU's status on pins 24–31:
 | --- | --- |
 | 24 | SE0: RX_PIN and RX_PIN+1 both low (synchronized). USB end of packet. |
 | 25 | BITRDY: staging holds at least 1 decoded bit |
-| 26 | ERR: sticky stuffing error or Manchester code violation, cleared by `set lcu` with CLR |
+| 26 | ERR: sticky stuffing error or staging overrun, cleared by `set lcu` with CLR |
 | 27 | IDLE: no RX edge for the IDLE_BITS window. End of frame for 10BASE-T and CAN. |
 | 28–31 | Reserved, read 0 |
 
