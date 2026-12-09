@@ -38,7 +38,10 @@ UART_TX_EXECCTRL = (1 << 30) | (3 << 12)  # SIDE_EN (side-set is "optional" in u
 UART_TX_SHIFTCTRL = 0x000C_0000  # reset: OUT shifts right, no autopull
 
 
-RATE_TOL = 0.02  # the measured bit time must be within 2% of nominal (protocols.md section 5)
+# The bit time on the pin must be within 2% of nominal (protocols.md section 5). The frame-grid check
+# below is the binding limit in practice: it is stricter than 2%. The checker measured a 1.5% bit
+# time error failing at the stop bit of byte 1; the 2% rate check alone would have passed it.
+RATE_TOL = 0.02
 
 
 def _check_rate(tx, baud, name):

@@ -18,7 +18,7 @@ Protocol tests marked for sigrok are decoded by `sigrok-cli` (`sigrok_check.py`)
 make proto-sigrok
 ```
 
-Each test checks the chip on its own pins in Python first (the bytes, the bit time and SCK/SCL period measured on the pin, and the frame grid); the sigrok decode is a second, independent decoder on the same waveform. A decode lists the annotation classes it checks: `uart` rx-data and rx-warnings (no frame error), `spi` mosi-data and miso-data (per mode, with `cpol` and `cpha`), and `i2c` start, address, ack, nack, stop and data.
+Each test checks the chip on its own pins in Python first (the bytes, the bit time and SCK/SCL period measured on the pin, and the frame grid). The rate checks allow 2% on the median period, but for UART the frame-grid check is the binding limit: it is stricter than 2% (a 1.5% bit-time error fails at the stop bit of byte 1); the sigrok decode is a second, independent decoder on the same waveform. A decode lists the annotation classes it checks: `uart` rx-data and rx-warnings (no frame error), `spi` mosi-data and miso-data (per mode, with `cpol` and `cpha`), and `i2c` start, address, ack, nack, stop and data.
 
 Two decodes are stimulus checks, not chip checks. `test_uart_rx_115200` decodes the far end's own `UartSource` waveform on pin 19 (rx-data), and `test_spi_target_mode0_1mhz` decodes the far end's MOSI from its `SpiMaster` (mosi-data, pin 17). They confirm the far end's waveform and the decoder, and they say nothing about the chip beyond what the Python assertions in the same tests check. The other decodes read the chip's own pins.
 
