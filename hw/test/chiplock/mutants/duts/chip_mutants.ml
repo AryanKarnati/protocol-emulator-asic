@@ -52,5 +52,10 @@ let models : (string * (module Chip_lockstep.MODEL)) list =
   ; "halt_step_only_keeps_halt", (module Pgsim_mut_chip_halt_step_only_keeps_halt.Chip)
   ; "r16_step_cycle_k", (module Pgsim_mut_chip_r16_step_cycle_k.Chip)
   ; "r16_divider_stops_halted", (module Pgsim_mut_chip_r16_divider_stops_halted.Chip)
+  ; "absent_dbg_x_nonzero", (module Pgsim_mut_chip_absent_dbg_x_nonzero.Chip)
+  ; "page1_ignored", (module Pgsim_mut_chip_page1_ignored.Chip)
+  ; "isr_bit31_read_dropped", (module Pgsim_mut_chip_isr_bit31_read_dropped.Chip)
+  ; "pinctrl_bit31_dropped", (module Pgsim_mut_chip_pinctrl_bit31_dropped.Chip)
+  ; "clkdiv_int_bit14_dropped", (module Pgsim_mut_chip_clkdiv_int_bit14_dropped.Chip)
   ]
 ;;

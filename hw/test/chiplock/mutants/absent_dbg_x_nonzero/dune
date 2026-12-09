@@ -1,0 +1,19 @@
+; Chip mutant absent_dbg_x_nonzero: absent SM's DBG window word at offset 0x2C (X) reads 1 (chip.md 8.1: absent blocks read 0).
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "| _ when not (present t sm_n) -> plain 0" "| _ when not (present t sm_n) -> plain (if off = 0x2C then 1 else 0)")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_absent_dbg_x_nonzero)
+ (modules chip)
+ (flags (:standard -w -69))
+ (libraries polyglot_pgsim))

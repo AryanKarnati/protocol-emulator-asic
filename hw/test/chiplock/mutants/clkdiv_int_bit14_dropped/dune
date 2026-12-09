@@ -1,0 +1,19 @@
+; Chip mutant clkdiv_int_bit14_dropped: CLKDIV integer bit 14 is not stored, so a slow divider runs fast (engine.md 2).
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "r.clkdiv <- data land clkdiv_mask)" "r.clkdiv <- data land (clkdiv_mask land lnot 0x4000_0000))")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_clkdiv_int_bit14_dropped)
+ (modules chip)
+ (flags (:standard -w -69))
+ (libraries polyglot_pgsim))
