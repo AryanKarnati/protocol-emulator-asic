@@ -4,13 +4,9 @@
 # spi_cpha1, on SCK 8 (uo_out[0], side-set), MOSI 9 (uo_out[1], OUT) and MISO 16 (ui_in[0], IN).
 # CPOL = 1 (modes 2 and 3) is the inverted SCK output of PAD_INV (OUT_INV bit 8).
 #
-# The far end is a target built on cocotbext-spi's SpiSlaveBase (SpiFarEnd below). The base class
-# gives the bus wiring and the SpiConfig; the bit loop is overridden, for two reasons. The program
-# has no chip select, so the base class's CS framing is not used (tb.v's spic_cs_n is a dummy reg
-# held active). And SpiSlaveBase._shift cannot express CPHA 0: it drives MISO one bit late and
-# does not preload the first bit before the first leading edge. The override follows the mode:
-# CPHA 0 samples on the leading edge and drives on the trailing edge, with the first bit preloaded;
-# CPHA 1 drives on the leading edge and samples on the trailing edge.
+# The far end is a target built on cocotbext-spi's SpiSlaveBase (SpiFarEnd below): it frames on
+# the chip select the test drives, and shifts with the base class's _shift. The one piece of our
+# own code is the MISO alignment for CPHA 0, documented on SpiFarEnd.
 #
 # The rate is measured on the pin: the median SCK period is checked against 1 / f (2%), so a
 # divider error fails the test instead of setting the far end's expectations.
@@ -20,7 +16,8 @@
 
 import statistics
 
-from cocotb.triggers import ClockCycles, Event, FallingEdge
+from cocotb.triggers import ClockCycles, Event, Timer
+from cocotb.utils import get_sim_time
 from cocotbext.spi import SpiBus, SpiConfig, SpiSlaveBase
 
 from proto_common import (
@@ -40,7 +37,7 @@ from proto_common import (
 
 A_PAD_INV = 0x03C
 RATE_TOL = 0.02  # SCK period on the pin within 2% of 1 / f (protocols.md section 5)
-HOST_POLLS = 20_000  # bound on the host loop: a stalled transfer fails, it does not hang
+HOST_POLLS = 2_000  # bound on the host loop: a stalled transfer fails, it does not hang
 FAR_END_CYCLES = 200_000  # bound on the wait for the far end after the host finishes
 
 # programs/spi/spi.pioasm.json, programs spi_cpha0 and spi_cpha1 (loaded at 0)
@@ -53,50 +50,51 @@ SCK_PIN_OUT_INV = 1 << 8  # PAD_INV OUT_INV for program pin 8 (SCK), for CPOL = 
 
 
 class SpiFarEnd(SpiSlaveBase):
-    """A target on the probe pins, built on cocotbext-spi's SpiSlaveBase: it samples MOSI, drives
-    MISO from tx_bits (MSB first, 1s after the data), and records nbits MOSI bits in rx_bits."""
+    """A target on the probe pins, built on cocotbext-spi's SpiSlaveBase. It runs the stock _run and
+    _shift, framed by the chip select the test drives, and records the MOSI bits in rx_bits.
 
-    def __init__(self, bus, cpol, cpha, tx_bits, nbits):
+    The one piece of our own code is the MISO alignment in _transaction. The stock _shift samples
+    MOSI on the first edge and drives TX bit k on the trailing edge. For CPHA 0 that is one bit late,
+    and bit 0 is not on MISO before the first edge. So for CPHA 0 this preloads bit 0 at the frame
+    start, and passes _shift each byte shifted left by one, with the next byte's MSB as the filler
+    (1 after the last byte). For CPHA 1 the stock _shift drives bit k on the leading edge and needs
+    no adjustment.
+    """
+
+    def __init__(self, bus, cpol, cpha, tx_bytes, nbytes):
         self._config = SpiConfig(
             word_width=8,
             sclk_freq=1e6,  # not used: the clock is the controller's
             cpol=bool(cpol),
             cpha=bool(cpha),
             msb_first=True,
-            frame_spacing_ns=0,
+            frame_spacing_ns=1,  # the base class's _run waits Timer(frame_spacing_ns), which must be > 0
             data_output_idle=0,
             cs_active_low=True,
         )
-        self._tx_bits = list(tx_bits)
-        self._nbits = nbits
+        self._tx = list(tx_bytes)
+        self._nbytes = nbytes
         self.rx_bits = []
+        self.end_ps = None  # sim time of the last trailing edge of the frame
         self.done = Event()
-        super().__init__(bus)  # starts _run
+        super().__init__(bus)  # starts the base class's _run
 
-    def _bit(self, i):
-        return self._tx_bits[i] if i < len(self._tx_bits) else 1
+    def _byte(self, i):
+        return self._tx[i] if i < len(self._tx) else 0xFF
 
     async def _transaction(self, frame_start, frame_end):
-        raise NotImplementedError("no chip select on this controller: _run is overridden")
-
-    async def _run(self):
+        await frame_start
         cpha = int(self._config.cpha)
-        lead_level = 1 - int(self._config.cpol)  # the leading edge moves SCK away from idle
-        # The frame starts when the test drives CS active (after configuration, before enable).
-        await FallingEdge(self._cs)
         if not cpha:
-            self._miso.value = self._bit(0)  # preload: the first bit is on MISO before the first edge
-        n = 0
-        while n < self._nbits:
-            await self._sclk.value_change
-            leading = int(self._sclk.value) == lead_level
-            if leading == (not cpha):
-                # the sample edge: CPHA 0 on the leading edge, CPHA 1 on the trailing edge
-                self.rx_bits.append(int(self._mosi.value))
-                n += 1
+            self._miso.value = (self._byte(0) >> 7) & 1  # preload: bit 0 is on MISO before the first edge
+        for i in range(self._nbytes):
+            if cpha:
+                tx = self._byte(i)
             else:
-                # the drive edge: MISO changes only here, never on the edge the controller samples
-                self._miso.value = self._bit(n)
+                tx = ((self._byte(i) << 1) | (self._byte(i + 1) >> 7)) & 0xFF
+            rx = await self._shift(8, tx)
+            self.rx_bits += [(rx >> (7 - k)) & 1 for k in range(8)]
+        self.end_ps = get_sim_time("ps")
         self.done.set()
 
 
@@ -109,13 +107,6 @@ def execctrl(cpha):
 def divider(f_sck_mhz):
     """60 MHz / (4 x f_SCK): 15 at 1 MHz, 3 at 5 MHz (protocols.md 3)."""
     return {1: 15, 5: 3}[f_sck_mhz]
-
-
-def bits_of(byte_list):
-    out = []
-    for byte in byte_list:
-        out += [(byte >> (7 - k)) & 1 for k in range(8)]
-    return out
 
 
 def bytes_of(bit_list):
@@ -170,9 +161,10 @@ async def run_spi_controller(dut, name, cpha, cpol, f_sck_mhz, tx_bytes, miso_by
         cs_name="spic_cs_n",
     )
     dut.spic_en.value = 1  # ui_in[0] now comes from spic_miso (tb.v)
-    far = SpiFarEnd(bus, cpol, cpha, bits_of(miso_bytes), nbits)
+    far = SpiFarEnd(bus, cpol, cpha, miso_bytes, len(tx_bytes))
     sck = EdgeLog(dut.probe_spi_sck).start()
     mode = f"mode {2 * cpol + cpha} at {f_sck_mhz} MHz"
+    await Timer(10, unit="ns")  # the far end is running before CS falls
     # Frame the transfer: CS active after the chip is configured (PINCTRL, PAD_INV, pin init) and
     # at least one SCK half period (6 clocks at 5 MHz) before the first edge. The PAD_INV setup edge on
     # SCK happens before this, so it is outside the frame. This is stimulus framing, not a chip
@@ -203,10 +195,22 @@ async def run_spi_controller(dut, name, cpha, cpol, f_sck_mhz, tx_bytes, miso_by
         await ClockCycles(dut.clk, 16)
         waited += 16
     await ClockCycles(dut.clk, 40)  # the last edge and a half period
+    # SCK must be back at idle (CPOL) before CS rises, and must not toggle after the last trailing
+    # edge: a stray edge after the frame is a failure, not something the median rate hides.
+    idle_err = None
+    if far.done.is_set():
+        lvl = sck.level_at(get_sim_time("ps"))
+        late = [t for t, _ in sck.changes if far.end_ps is not None and t > far.end_ps]
+        if lvl != cpol:
+            idle_err = f"SCK is {lvl} before CS rises, CPOL is {cpol}"
+        elif late:
+            idle_err = f"{len(late)} SCK edges after the last trailing edge (first at {late[0]} ps)"
     dut.spic_cs_n.value = 1  # frame closed
     sck.stop()
     if not far.done.is_set():
         raise AssertionError(f"{name} ({mode}): far end saw {len(far.rx_bits)} of {nbits} bits")
+    if idle_err is not None:
+        raise AssertionError(f"{name} ({mode}): SCK not idle after the frame: {idle_err}")
     seen = bytes_of(far.rx_bits)
     if seen != list(tx_bytes):
         raise AssertionError(

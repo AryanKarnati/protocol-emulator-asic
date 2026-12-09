@@ -43,7 +43,7 @@ SPI_TARGET_EXECCTRL = 0x1200_F000  # JMP_PIN 18, wrap 15 to 0
 SET_PINDIRS_1 = 0xE081  # set pindirs, 1: MISO (pin 10) is an output
 
 FILLER = 0xFF
-RX_POLLS = 20_000  # bound on each RX wait: a missing word fails, it does not hang
+RX_POLLS = 5_000  # bound on each RX wait: a missing word fails with a named assertion before the sim timeout
 
 
 def _config(freq_hz, cpha):
