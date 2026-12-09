@@ -12,6 +12,7 @@ module I = struct
     ; pins_out : 'a [@bits 32]
     ; pins_oe : 'a [@bits 32]
     ; pad_od : 'a [@bits 8]
+    ; pad_inv : 'a [@bits 24]
     ; sync_bypass : 'a [@bits 24]
     ; hostirq_en : 'a [@bits 12]
     ; irq : 'a [@bits 8]
@@ -54,13 +55,17 @@ let create ~num_sms (i : _ I.t) =
      bit i of HOSTIRQ_EN. *)
   let sources = List.init 4 (bitof i.irq) @ rxnempty @ txnfull in
   let host_irq = any (i.hostirq_en &: concat_msb (List.rev sources)) in
+  (* PAD_INV (chip.md 9.2): lvl = pins_out ^ OUT_INV for pins 0 to 14, and the uio
+     direction is pins_oe ^ OE_INV. Inversion comes before open-drain. *)
+  let lvl = select i.pins_out 14 0 ^: select i.pad_inv 14 0 in
+  let oe = select i.pins_oe 7 0 ^: select i.pad_inv 23 16 in
   (* uo_out (9.2). uo_out[6] is HOST_IRQ while any HOSTIRQ_EN bit is set. *)
-  let uo6 = mux2 (any i.hostirq_en) host_irq (bitof i.pins_out 14) in
-  let uo_out = concat_msb [ i.miso; uo6; select i.pins_out 13 8 ] in
+  let uo6 = mux2 (any i.hostirq_en) host_irq (bitof lvl 14) in
+  let uo_out = concat_msb [ i.miso; uo6; select lvl 13 8 ] in
   (* uio (9.2): PAD_OD drives 0 in place of the value, and releases the pad. *)
-  let pins_out_lo = select i.pins_out 7 0 in
-  let uio_out = pins_out_lo &: ~:(i.pad_od) in
-  let uio_oe = select i.pins_oe 7 0 &: ~:(i.pad_od &: pins_out_lo) in
+  let lvl_lo = select lvl 7 0 in
+  let uio_out = lvl_lo &: ~:(i.pad_od) in
+  let uio_oe = oe &: ~:(i.pad_od &: lvl_lo) in
   (* Input vector (9.1). Pins 8 to 15 are this cycle's uo_out. *)
   let pins_in = concat_msb [ zero 8; i.ui_in; uo_out; i.uio_in ] in
   { O.uo_out

@@ -1,0 +1,221 @@
+; Checks for spi_target (see NOTES.md in this directory). `dune test --root .` runs them.
+
+; 1. pgasm assembles spi_target.pio to the committed spi_target.json.
+(rule
+ (target spi_target.actual.json)
+ (deps spi_target.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} spi_target.pio))))
+
+(rule
+ (alias runtest)
+ (deps spi_target.json spi_target.actual.json)
+ (action
+  (diff spi_target.json spi_target.actual.json)))
+
+; 2. The committed pgasm JSON equals the JSON the official pioasm 2.3.1 wrote.
+(rule
+ (alias runtest)
+ (deps spi_target.json spi_target.pioasm.json)
+ (action
+  (diff spi_target.pioasm.json spi_target.json)))
+
+; 3. pgsim, with the fixed configuration in spi_target.config.json and the stimulus in
+;    NOTES.md (4 frames, 760 cycles), gives the committed per-cycle trace.
+(rule
+ (target spi_target.actual.trace)
+ (deps spi_target.json spi_target.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{exe:../../sw/pgsim/cli/pgsim_cli.exe}
+    --program
+    spi_target.json
+    --config
+    spi_target.config.json
+    --init-instr
+    e081
+    --tx
+    0xa5000000
+    --tx
+    0x3c000000
+    --at
+    540:tx:0:0x7e000000
+    --pins
+    0:0x40000
+    --pins
+    100:0x0
+    --pins
+    106:0x10000
+    --pins
+    112:0x20000
+    --pins
+    118:0x30000
+    --pins
+    124:0x0
+    --pins
+    130:0x10000
+    --pins
+    136:0x20000
+    --pins
+    142:0x30000
+    --pins
+    148:0x20000
+    --pins
+    154:0x30000
+    --pins
+    160:0x0
+    --pins
+    166:0x10000
+    --pins
+    172:0x20000
+    --pins
+    178:0x30000
+    --pins
+    184:0x0
+    --pins
+    190:0x10000
+    --pins
+    196:0x20000
+    --pins
+    202:0x30000
+    --pins
+    208:0x20000
+    --pins
+    214:0x30000
+    --pins
+    220:0x0
+    --pins
+    226:0x10000
+    --pins
+    232:0x0
+    --pins
+    238:0x10000
+    --pins
+    244:0x0
+    --pins
+    250:0x10000
+    --pins
+    256:0x0
+    --pins
+    262:0x10000
+    --pins
+    268:0x20000
+    --pins
+    274:0x30000
+    --pins
+    280:0x20000
+    --pins
+    286:0x30000
+    --pins
+    292:0x20000
+    --pins
+    300:0x40000
+    --pins
+    399:0x60000
+    --pins
+    400:0x20000
+    --pins
+    406:0x30000
+    --pins
+    412:0x0
+    --pins
+    418:0x10000
+    --pins
+    424:0x0
+    --pins
+    430:0x10000
+    --pins
+    436:0x0
+    --pins
+    442:0x10000
+    --pins
+    448:0x0
+    --pins
+    454:0x10000
+    --pins
+    460:0x0
+    --pins
+    466:0x10000
+    --pins
+    472:0x0
+    --pins
+    478:0x10000
+    --pins
+    484:0x20000
+    --pins
+    490:0x30000
+    --pins
+    496:0x20000
+    --pins
+    500:0x40000
+    --pins
+    519:0x60000
+    --pins
+    520:0x20000
+    --pins
+    526:0x30000
+    --pins
+    532:0x20000
+    --pins
+    538:0x30000
+    --pins
+    544:0x20000
+    --pins
+    550:0x30000
+    --pins
+    556:0x0
+    --pins
+    560:0x40000
+    --pins
+    574:0x50000
+    --pins
+    580:0x40000
+    --pins
+    620:0x0
+    --pins
+    626:0x10000
+    --pins
+    632:0x20000
+    --pins
+    638:0x30000
+    --pins
+    644:0x20000
+    --pins
+    650:0x30000
+    --pins
+    656:0x0
+    --pins
+    662:0x10000
+    --pins
+    668:0x20000
+    --pins
+    674:0x30000
+    --pins
+    680:0x0
+    --pins
+    686:0x10000
+    --pins
+    692:0x20000
+    --pins
+    698:0x30000
+    --pins
+    704:0x20000
+    --pins
+    710:0x30000
+    --pins
+    716:0x20000
+    --pins
+    720:0x40000
+    --cycles
+    760
+    --trace))))
+
+(rule
+ (alias runtest)
+ (deps spi_target.trace spi_target.actual.trace)
+ (action
+  (diff spi_target.trace spi_target.actual.trace)))

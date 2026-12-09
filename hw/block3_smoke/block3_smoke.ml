@@ -422,7 +422,7 @@ let test_regs () =
   level rg "fstat" (fstat_rx 0);
   (* R1: reset values (chip.md 8.1). *)
   expect_int "R1 ID" (rd rg 0x000) 0x504C4754;
-  expect_int "R1 HWCFG (4 SMs, IMEM 64, version 1)" (rd rg 0x004) 0x10400404;
+  expect_int "R1 HWCFG (4 SMs, IMEM 64, version 2)" (rd rg 0x004) 0x20400404;
   expect_int "R1 CTRL" (rd rg 0x008) 0;
   expect_int "R1 FSTAT is the pio level" (rd rg 0x00C) (fstat_rx 0);
   expect_int "R1 IRQ" (rd rg 0x018) 0;
@@ -462,7 +462,8 @@ let test_regs () =
   expect_int "R2 IRQ_FORCE reads 0" (rd rg 0x01C) 0;
   expect_int "R2 TXF0 reads 0" (rd rg 0x040) 0;
   ignore (wr rg 0x060 0xFF);
-  expect_int "R2 DBG_CTRL ignores writes" (rd rg 0x060) 0;
+  (* Block 4 (engine.md R16): HALT [3:0] is stored; STEP [7:4] is a pulse and reads 0. *)
+  expect_int "R2 DBG_CTRL stores HALT, STEP reads 0" (rd rg 0x060) 0x0F;
   ignore (wr rg 0x21C 0xFFFF);
   expect_int "R2 LCU_CFG reads 0" (rd rg 0x21C) 0;
   ignore (wr rg 0x228 0xFFFF);
@@ -576,24 +577,25 @@ let test_regs () =
   let o = wr rg 0x21C 0x0 in
   expect_int "R6 LCU write sends no pulse" (out_of o "instr_write") 0;
   (* R7: DBG reads. EXECCTRL was masked to 0x7FFFFF9F above. *)
-  level rg "dbg_x0" 0xDEAD;
-  level rg "dbg_pc0" 0x1F;
-  level rg "dbg_instr0" 0xE0A1;
-  level rg "dbg_exec_stalled0" 1;
-  level rg "dbg_cnt0" 0x01020304;
-  level rg "dbg_isr1" 0x77;
-  expect_int "R7 DBG_X" (rd rg 0x22C) 0xDEAD;
-  expect_int "R7 ADDR is the PC" (rd rg 0x20C) 0x1F;
-  expect_int "R7 INSTR reads the fetch word" (rd rg 0x210) 0xE0A1;
-  expect_int "R7 EXECCTRL bit 31 reads EXEC_STALLED" (rd rg 0x204) 0xFFFFFF9F;
-  expect_int "R7 DBG_CNT" (rd rg 0x23C) 0x01020304;
-  expect_int "R7 SM1 DBG_ISR" (rd rg 0x274) 0x77;
+  (* The engine's dbg_word0..3 (pio_block, selected by the bus address) are set per read,
+     as the chip does. The register block ORs in the configuration bits, which are 0 here. *)
+  let dbg_read k word addr =
+    level rg (Printf.sprintf "dbg_word%d" k) word;
+    rd rg addr
+  in
+  expect_int "R7 DBG_X" (dbg_read 0 0xDEAD 0x22C) 0xDEAD;
+  expect_int "R7 ADDR is the PC" (dbg_read 0 0x1F 0x20C) 0x1F;
+  expect_int "R7 INSTR reads the fetch word" (dbg_read 0 0xE0A1 0x210) 0xE0A1;
+  expect_int "R7 EXECCTRL bit 31 reads EXEC_STALLED" (dbg_read 0 0x80000000 0x204) 0xFFFFFF9F;
+  expect_int "R7 DBG_CNT" (dbg_read 0 0x01020304 0x23C) 0x01020304;
+  expect_int "R7 SM1 DBG_ISR" (dbg_read 1 0x77 0x274) 0x77;
+  List.iter (fun k -> level rg (Printf.sprintf "dbg_word%d" k) 0) [ 0; 1; 2; 3 ];
   level rg "dbg_exec_stalled0" 0;
   expect_int "R7 EXECCTRL bit 31 follows the stall" (rd rg 0x204) 0x7FFFFF9F;
   (* R8: absent SMs, with 2 SMs. *)
   let rg2 = regs_make ~num_sms:2 ~imem_depth:64 in
   level rg2 "fstat" (fstat_rx 0);
-  expect_int "R8 HWCFG has 2 SMs" (rd rg2 0x004) 0x10400204;
+  expect_int "R8 HWCFG has 2 SMs" (rd rg2 0x004) 0x20400204;
   let o = wr rg2 0x008 0xFFF in
   expect_int "R8 CTRL keeps 2 enable bits" (rd rg2 0x008) 0x3;
   expect_int "R8 CTRL restart pulses only for SMs 0 and 1" (out_of o "sm_restart") 0x3;
@@ -626,7 +628,7 @@ let test_regs () =
   expect_int "R9 IMEM[40] gives no write with depth 32" (out_of o "imem_write") 0;
   let o = wr rg3 0x150 0x1 in
   expect_int "R9 IMEM[20] writes with depth 32" (out_of o "imem_write") 1;
-  expect_int "R9 HWCFG IMEM depth 32" (rd rg3 0x004) 0x10200404;
+  expect_int "R9 HWCFG IMEM depth 32" (rd rg3 0x004) 0x20200404;
   ignore (wr rg3 0x218 0x1);
   expect_int "R9 EXT mask is 0 with depth 32" (rd rg3 0x218) 0;
   expect_int "R9 ext0 stays 0" (out_of (rcycle rg3 ()) "ext0") 0
@@ -834,7 +836,7 @@ let test_chip () =
   (* C6: a chip with 1 SM and a 32-word IMEM. The host sees 1 SM and 32 words in HWCFG,
      the absent SMs read 0, and the SM that exists runs its program. *)
   let c = chip_make ~num_sms:1 ~imem_depth:32 () in
-  expect_int "C6 HWCFG with 1 SM and IMEM 32" (List.hd (chip_read c ~addr:0x004 1)) 0x10200104;
+  expect_int "C6 HWCFG with 1 SM and IMEM 32" (List.hd (chip_read c ~addr:0x004 1)) 0x20200104;
   expect_int "C6 absent SM1 CLKDIV reads 0" (List.hd (chip_read c ~addr:0x240 1)) 0;
   chip_write c ~addr:0x100 [ 0xE09F; 0xE015; 0x0002 ];
   chip_write c ~addr:0x008 [ 0x1 ];

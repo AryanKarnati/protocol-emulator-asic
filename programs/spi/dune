@@ -1,0 +1,87 @@
+; Checks for spi (see NOTES.md in this directory). `dune test --root .` runs them.
+; The file has four programs; spi_cpha0 and spi_cpha1 are the two of §3 (the *_cs programs are
+; not used by the library and are only in the JSON).
+
+; 1. pgasm assembles spi.pio to the committed spi.json (all four programs).
+(rule
+ (target spi.actual.json)
+ (deps spi.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} spi.pio))))
+
+(rule
+ (alias runtest)
+ (deps spi.json spi.actual.json)
+ (action
+  (diff spi.json spi.actual.json)))
+
+; 2. The committed pgasm JSON equals the JSON the official pioasm 2.3.1 wrote.
+(rule
+ (alias runtest)
+ (deps spi.json spi.pioasm.json)
+ (action
+  (diff spi.pioasm.json spi.json)))
+
+; 3. pgsim, with the configuration of each program and the stimulus in NOTES.md, gives the
+;    committed trace. The pad trace has no CPOL: PAD_INV (chip level) is not in pgsim.
+(rule
+ (target spi_cpha0.actual.trace)
+ (deps spi.json spi_cpha0.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{exe:../../sw/pgsim/cli/pgsim_cli.exe}
+    --program
+    spi.json
+    --name
+    spi_cpha0
+    --config
+    spi_cpha0.config.json
+    --init-instr
+    e083
+    --tx
+    0xa5000000
+    --tx
+    0x3c000000
+    --cycles
+    1200
+    --trace))))
+
+(rule
+ (alias runtest)
+ (deps spi_cpha0.trace spi_cpha0.actual.trace)
+ (action
+  (diff spi_cpha0.trace spi_cpha0.actual.trace)))
+
+(rule
+ (target spi_cpha1.actual.trace)
+ (deps spi.json spi_cpha1.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{exe:../../sw/pgsim/cli/pgsim_cli.exe}
+    --program
+    spi.json
+    --name
+    spi_cpha1
+    --config
+    spi_cpha1.config.json
+    --init-instr
+    e083
+    --tx
+    0xa5000000
+    --tx
+    0x3c000000
+    --cycles
+    1200
+    --trace))))
+
+(rule
+ (alias runtest)
+ (deps spi_cpha1.trace spi_cpha1.actual.trace)
+ (action
+  (diff spi_cpha1.trace spi_cpha1.actual.trace)))

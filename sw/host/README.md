@@ -184,7 +184,8 @@ at H = 2. **10 MHz (H = 3) is the safe default**: it passes three system cycles 
 - `id() -> int`, `hwcfg() -> dict` (`fifo_depth`, `num_sms`, `imem_depth`, `lcu`, `sram`, `version`, `raw`).
   `num_sms` and `imem_depth` come from HWCFG, read on first use and kept (`reload()` reads them again).
   They set the limits: SM indices and FLEVEL indices must be below `num_sms`, and a program must fit in
-  `imem_depth` words. The shipped chip reads 3 SMs and 32 words (`raw` = `0x10200304`).
+  `imem_depth` words. The shipped chip reads 3 SMs and 32 words (`raw` = `0x20200304`, version 2; the block 3 chip read
+  `0x10200304`, version 1, and both are accepted).
 - `check() -> bool`: reads ID and SCRATCH. If either is wrong (a deselection loses all state), it
   writes a new SCRATCH nonce and replays the recorded configuration (IMEM, SM registers, pin setup,
   enables). Returns True when the design was present. The nonce is written with the first
@@ -198,7 +199,21 @@ at H = 2. **10 MHz (H = 3) is the safe default**: it passes three system cycles 
   IMEM index), `.words` and `.program`.
 - `fifo_levels(n) -> (tx, rx)`: from FLEVEL. `n` must be below `num_sms`.
 - `sm(n) -> StateMachine`, n = 0 to `num_sms` - 1 (0 to 2 on the shipped chip). Other n raise `ValueError`.
-- `halt()`, `step()`: raise `NotImplementedError`. DBG_CTRL is block 4 work (chip.md section 2).
+- `halt(sm)`, `resume(sm)`, `is_halted(sm)`: HALT, DBG_CTRL [3:0] (chip.md 8.1, engine.md 10). A halted SM
+  takes no ticks; only `step` moves it. They need HWCFG version 2 (`ChipError` on version 1).
+- `step(sm, ticks=1)`: one STEP write per tick (DBG_CTRL [7:4]). The SM must be halted (`ChipError`
+  otherwise). One STEP is one tick, not one instruction.
+- `step_instruction(sm, max_ticks=10000) -> int`: steps one whole instruction and returns the number of ticks
+  it used. Those ticks include any delay left over from the previous instruction, which is run out first, so
+  the count is 1 + delay only when no delay is pending. A stalled attempt keeps stepping until it succeeds. It
+  reads DBG_CNT (delay in [20:16], stall reason in [27:24]) after each tick. `ChipError` if the SM is not halted
+  or not enabled (no ticks would happen), and after `max_ticks`.
+- `set_pad_inv(out_mask, oe_mask=0)`: PAD_INV (chip.md 8.1, 9.2): `out_mask` bits 14:0 (OUT_INV), `oe_mask`
+  bits 7:0 (OE_INV on uio). Version 2 only.
+- `gpio_set_outover(pin, invert)`, `gpio_set_oeover(pin, invert)`: the pico-sdk calls, one PAD_INV bit each.
+  With `invert` false on a version 1 chip they are no-ops (every pad is NORMAL there).
+- `input_sync_bypass(values, mask)`: INPUT_SYNC_BYPASS, pico-sdk's `pio_set_input_sync_bypass_with_mask`.
+- `irq() -> int`, `irq_clear(mask)`: IRQ flags [7:0] (RW1C).
 
 ### StateMachine (modelled on MicroPython's `rp2.StateMachine`)
 
@@ -236,7 +251,12 @@ at H = 2. **10 MHz (H = 3) is the safe default**: it passes three system cycles 
   the hardware does. Check `rx_fifo()` first if you need to tell an empty read from a zero word.
 - `tx_fifo()`, `rx_fifo()`: FIFO levels from FLEVEL.
 - `regs() -> dict`: CLKDIV, EXECCTRL, SHIFTCTRL, ADDR, PINCTRL, EXT, and DBG_X, Y, ISR, OSR, CNT.
-- `halt()`, `step()`: raise `NotImplementedError`.
+- `set_pins_with_mask(values, mask)`, `set_pindirs_with_mask(values, mask)`: pico-sdk's calls, by forced SETs
+  (the SM must be disabled, as at init). Replayed by `reload()`.
+- `set_autopush(on)`: SHIFTCTRL AUTOPUSH in place, as `pio_i2c_rx_enable` does (no FIFO flush).
+- `halt()`, `resume()`, `step(ticks=1)`, `step_instruction(max_ticks=10000)`: the Chip methods for this SM.
+- `init(..., entry=None)`: the start PC is `offset + entry` (the program's entry point, e.g. the i2c
+  `entry_point`). The default starts at the program's first instruction.
 
 Constants: `PIO_SHIFT_LEFT`, `PIO_SHIFT_RIGHT`, `PIO_JOIN_NONE`, `PIO_JOIN_TX`, `PIO_JOIN_RX`,
 `CHIP_HZ` (60 MHz), `ID_VALUE`.
@@ -353,6 +373,16 @@ missing. The test groups:
 - `test_cosim.py`: the library's `Chip` over the closed loop with the chip model: H = 2 to 6, host costs 20
   and 1000 cycles, both clock phases, and the board-delay margins above.
 - `test_sim_transport.py`: `SimTransport` against a stand-in server (the protocol and error paths).
+- `test_debug.py`: HALT, resume, STEP, `step_instruction` (with scripted DBG_CNT), PAD_INV, the gpio and sync
+  helpers, the HWCFG versions 1 and 2 (3 is refused), the refusals on version 1, and the replay of HALT and
+  PAD_INV on `reload()` (STEP is never replayed). Against the fake, which models DBG_CTRL, PAD_INV and DBG_CNT.
+- `test_debug_e2e.py`: HALT, STEP, `step_instruction`, resume and PAD_INV on `pgsim chip-serve`. These skip
+  with "waiting for the Model lane" until chip-serve reports HWCFG version 2 (DBG_CTRL and PAD_INV).
+- `test_prog_uart.py`, `test_prog_ws2812_la.py`, `test_prog_spi.py`, `test_prog_i2c.py`: the programs'
+  `host.py` scripts (see `programs/<name>/NOTES.md`). On `chip-serve`, with a cycle-level peripheral in the
+  test where the protocol needs one (the SPI target, the uart and logic analyser pads). The C helper loops of
+  SPI and I2C run against a FIFO stand-in (`progtest.py`). The I2C and the SPI modes 2 and 3 bus tests skip
+  until chip-serve has PAD_INV. `progtest.py` holds the shared helpers.
 - `test_end_to_end.py`: the library through `SimTransport` to the real `pgsim chip-serve`: ID and HWCFG
   (3 SMs and 32 words, and 4 and 64 on the 64-word fixture), STATUS after reset, `check()` replaying after a
   SCRATCH write, a program loaded into page 1 of the 64-word chip (page 1 refused on the shipped chip), `init` and

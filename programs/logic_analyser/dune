@@ -1,0 +1,81 @@
+; Checks for logic_analyser (see NOTES.md in this directory). `dune test --root .` runs them.
+
+; 1. pgasm assembles logic_analyser.pio to the committed logic_analyser.json.
+(rule
+ (target logic_analyser.actual.json)
+ (deps logic_analyser.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} logic_analyser.pio))))
+
+(rule
+ (alias runtest)
+ (deps logic_analyser.json logic_analyser.actual.json)
+ (action
+  (diff logic_analyser.json logic_analyser.actual.json)))
+
+; 2. The committed pgasm JSON equals the JSON the official pioasm 2.3.1 wrote.
+(rule
+ (alias runtest)
+ (deps logic_analyser.json logic_analyser.pioasm.json)
+ (action
+  (diff logic_analyser.pioasm.json logic_analyser.json)))
+
+; 3. pgsim, with the configuration in logic_analyser.config.json, the forced WAIT GPIO 16 armed
+;    as --init-instr, and the pad stimulus in NOTES.md, gives the committed trace.
+(rule
+ (target logic_analyser.actual.trace)
+ (deps logic_analyser.json logic_analyser.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{exe:../../sw/pgsim/cli/pgsim_cli.exe}
+    --program
+    logic_analyser.json
+    --config
+    logic_analyser.config.json
+    --init-instr
+    2090
+    --pins
+    100:0
+    --pins
+    110:327680
+    --pins
+    120:655360
+    --pins
+    130:983040
+    --pins
+    140:262144
+    --pins
+    150:589824
+    --pins
+    160:917504
+    --pins
+    170:196608
+    --pins
+    180:524288
+    --pins
+    190:851968
+    --pins
+    200:131072
+    --pins
+    210:458752
+    --pins
+    220:786432
+    --pins
+    230:65536
+    --pins
+    240:393216
+    --pins
+    250:720896
+    --cycles
+    300
+    --trace))))
+
+(rule
+ (alias runtest)
+ (deps logic_analyser.trace logic_analyser.actual.trace)
+ (action
+  (diff logic_analyser.trace logic_analyser.actual.trace)))
