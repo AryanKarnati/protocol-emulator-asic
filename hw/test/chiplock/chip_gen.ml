@@ -292,7 +292,9 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
   (* PAGE change (engine.md F8): SMn_EXT with a random bit. *)
   let page_op () =
     let sm = sm_pick () in
-    write_op (0x218 + (0x40 * sm)) (rint 2)
+    (* Page 1 is chosen in 70% of the switches (gap 2: SMs run from words 32 to 63 and switch while
+       running). *)
+    write_op (0x218 + (0x40 * sm)) (if chance 0.7 then 1 else 0)
   in
   let status_poll () = frame (Array.init 8 (fun _ -> rint 2)) in
   (* DBG_CTRL (chip.md 8.1, engine.md 10): HALT on a random set of SMs (bits of absent SMs are
@@ -378,7 +380,9 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
       if chance 0.7
       then (
         write_op (0x200 + (0x40 * sm)) (((1 + rint 8) lsl 16) lor (rint 256 lsl 8));
-        write_op (0x208 + (0x40 * sm)) ((rint 3 lsl 30) lor (r32 () land 0x3FFF_0000)))
+        write_op (0x208 + (0x40 * sm)) ((rint 3 lsl 30) lor (r32 () land 0x3FFF_0000)));
+      (* At 64 words, most SMs start from page 1 (SMn_EXT bit 0), where the program is loaded. *)
+      if imem_depth = 64 && chance 0.7 then write_op (0x218 + (0x40 * sm)) 1
     done;
     write_op 0x008 (if chance 0.7 then 1 + rint 15 else 0xF));
   (* Gap 1 (chip.md 8.1): the DBG window of every absent SM is read at every offset in every case
