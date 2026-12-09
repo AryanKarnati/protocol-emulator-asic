@@ -45,6 +45,9 @@ module I = struct
     ; page : 'a
     ; halt : 'a
     ; step : 'a
+    ; lcu_wr : 'a
+    ; lcu_reg : 'a [@bits 2]
+    ; lcu_wdata : 'a [@bits 32]
     }
   [@@deriving hardcaml]
 end
@@ -71,6 +74,10 @@ module O = struct
     ; dbg_cnt : 'a [@bits 32]
     ; exec_stalled : 'a
     ; phase : 'a [@bits 25]
+    ; lcu_cfg_rd : 'a [@bits 32]
+    ; lcu_poly_rd : 'a [@bits 32]
+    ; lcu_rxcfg_rd : 'a [@bits 32]
+    ; lcu_crc_rd : 'a [@bits 32]
     }
   [@@deriving hardcaml]
 end
@@ -123,7 +130,7 @@ let onehot8 idx en =
   concat_msb (List.rev (List.init 8 (fun k -> en &: (idx ==: c3 k))))
 ;;
 
-let create (scope : Scope.t) (i : _ I.t) =
+let create_with ~lcu (scope : Scope.t) (i : _ I.t) =
   let mkr ~width ~reset_to =
     ignore width;
     Reg_spec.override
@@ -132,6 +139,19 @@ let create (scope : Scope.t) (i : _ I.t) =
       ~reset_edge:Edge.Falling
       ~reset_to
   in
+  (* The LCU (lcu.md 3, 4.7). Its virtual pins 24 to 31 replace the pin vector's top byte
+     for this engine. With lcu = false they are 0. The LCU's outputs are wires, driven
+     below, so that the instruction logic can refer to them first. *)
+  let lcu_vpins = wire 8 in
+  let lcu_stuff_out = wire 1 in
+  let lcu_no_shift = wire 1 in
+  let lcu_coded = wire 1 in
+  let lcu_level = wire 1 in
+  let lcu_dm = wire 32 in
+  let lcu_in_val = wire 32 in
+  let lcu_in_short = wire 1 in
+  let lcu_crc = wire 32 in
+  let in_sel = concat_msb [ lcu_vpins; select i.in_sel 23 0 ] -- "in_sel" in
   let ex = i.execctrl in
   let sh = i.shiftctrl in
   let pcfg = i.pinctrl in
@@ -249,7 +269,7 @@ let create (scope : Scope.t) (i : _ I.t) =
   in
   (* engine.md R12: the LCU encodings are reserved in block 2. Reserved words run as a
      NOP and set ILLEGAL. *)
-  let ok = (dec.Decode.O.legal &: ~:uses_lcu) -- "ok" in
+  let ok = (dec.Decode.O.legal &: (~:uses_lcu |: (if lcu then vdd else gnd))) -- "ok" in
   let now c = (attempt &: ok &: c) in
   (* Fields of the word. *)
   let w_low5 = select word 4 0 in
@@ -272,7 +292,6 @@ let create (scope : Scope.t) (i : _ I.t) =
   let set_dst = select word 7 5 in
   let set_data = select word 4 0 in
   (* The pin bus of IN and MOV PINS: bit j is pin IN_BASE + j (datasheet 3.5.6.2). *)
-  let in_sel = i.in_sel in
   let in_sel_bit k = bitof in_sel k in
   let bus = rotr_var in_sel in_base in
   let bus_bit k = bitof bus k in
@@ -319,8 +338,12 @@ let create (scope : Scope.t) (i : _ I.t) =
   let wait_code = mux wait_src [ c4 4; c4 5; c4 6; c4 6 ] in
   let wait_irq_clr = (wait_done &: (wait_src ==: c2 2) &: wait_pol) -- "wait_irq_clr" in
   (* ---- IN (datasheet 3.4.4.2, 3.5.4.1) ---- *)
-  let in_now = now is_in in
-  let in_src_val = mux in_src [ bus; x; y; zero32; zero32; zero32; isr; osr ] in
+  (* IN lcu, n (lcu.md 4.3): it stalls with reason 8 while the staging count is below n. *)
+  let in_now_all = now is_in in
+  let in_lcu = (in_now_all &: (in_src ==: c3 4)) -- "in_lcu" in
+  let lcu_short = (in_lcu &: lcu_in_short) -- "lcu_short" in
+  let in_now = (in_now_all &: ~:lcu_short) -- "in_now" in
+  let in_src_val = mux in_src [ bus; x; y; zero32; lcu_in_val; zero32; isr; osr ] in
   let in_n = bit_count in
   (* IN and OUT both count bit_count, so one mask serves both. *)
   let bit_mask = thermo32 bit_count in
@@ -347,6 +370,8 @@ let create (scope : Scope.t) (i : _ I.t) =
   let in_stall = (in_now &: in_thr_hit &: i.I.rx_full) -- "in_stall" in
   let in_push = (in_now &: in_thr_hit &: ~:(i.I.rx_full)) -- "in_push" in
   let in_shift = (in_now &: ~:in_thr_hit) -- "in_shift" in
+  (* The staging bits leave when the IN completes (lcu.md 4.3). *)
+  let in_fire = (in_lcu &: ~:lcu_short &: ~:in_stall) -- "in_fire" in
   (* ---- PUSH (datasheet 3.4.6.2, engine.md R7) ---- *)
   let push_now = now is_push in
   let push_noop = (push_now &: push_iffull &: (isr_cnt <: push_thr)) -- "push_noop" in
@@ -373,15 +398,22 @@ let create (scope : Scope.t) (i : _ I.t) =
   let out_now = now is_out in
   let out_n = bit_count in
   let autopull_hit = (autopull &: (osr_cnt >=: pull_thr)) -- "autopull_hit" in
-  let out_hit = (out_now &: autopull_hit) -- "out_hit" in
+  (* A coded OUT PINS, 1 (lcu.md 4.4) that sends a stuff bit never stalls (ruling 3). The
+     stall is then off, and the LCU's stuff_out says so. *)
+  let out_pins1 = (out_now &: (out_dst ==: c3 0) &: (out_n ==: one 6)) -- "out_pins1" in
+  let out_hit = (out_now &: autopull_hit &: ~:lcu_stuff_out) -- "out_hit" in
   let out_refill_stall = (out_hit &: ~:(i.I.tx_empty)) -- "out_refill_stall" in
   let out_empty_stall = (out_hit &: i.I.tx_empty) -- "out_empty_stall" in
-  let out_run = (out_now &: ~:autopull_hit) -- "out_run" in
+  (* The OUT completes: pins and the other destinations are written. *)
+  let out_run = (out_now &: ~:out_hit) -- "out_run" in
+  (* The OUT shifts the OSR, unless a coded OUT is a stuff bit or a first Manchester half
+     (lcu.md 4.4). *)
+  let out_shift = (out_run &: ~:lcu_no_shift) -- "out_shift" in
   let out_data = mux2 out_right (osr &: bit_mask) shift_b_out -- "out_data" in
   let osr_shifted = shift_a_out -- "osr_shifted" in
   let osr_cnt_after = sat_add osr_cnt out_n -- "osr_cnt_after" in
   let out_refill_after =
-    (out_run &: autopull &: (osr_cnt_after >=: pull_thr) &: ~:(i.I.tx_empty))
+    (out_shift &: autopull &: (osr_cnt_after >=: pull_thr) &: ~:(i.I.tx_empty))
     -- "out_refill_after"
   in
   let out_pins = (out_run &: (out_dst ==: c3 0)) -- "out_pins" in
@@ -401,7 +433,7 @@ let create (scope : Scope.t) (i : _ I.t) =
   let mov_src_val =
     mux
       mov_src
-      [ bus; x; y; zero32; zero32; repeat status_bit 32; isr; osr ]
+      [ bus; x; y; zero32; lcu_crc; repeat status_bit 32; isr; osr ]
     -- "mov_src_val"
   in
   let mov_data =
@@ -426,11 +458,60 @@ let create (scope : Scope.t) (i : _ I.t) =
   let irq_set_now = (irq_set_form &: ~:irq_state) -- "irq_set_now" in
   (* ---- SET (datasheet 3.4.10.2) ---- *)
   let set_now = now is_set in
+  (* set lcu (lcu.md 4.1): the enable bits, and CLR with imm5[4]. *)
+  let set_lcu_fire = (set_now &: (set_dst ==: c3 3)) -- "set_lcu_fire" in
   let set_pins = (set_now &: (set_dst ==: c3 0)) -- "set_pins" in
   let set_x = (set_now &: (set_dst ==: c3 1)) -- "set_x" in
   let set_y = (set_now &: (set_dst ==: c3 2)) -- "set_y" in
   let set_dirs = (set_now &: (set_dst ==: c3 4)) -- "set_dirs" in
   let set_d32 = uresize set_data 32 in
+  (* ---- LCU (lcu.md 4, lcu = true only). Its outputs are constants when lcu = false, so the
+     engine's logic is the block 4 logic. ---- *)
+  let lcu_o : Signal.t Lcu.O.t =
+    if lcu
+    then
+      Lcu.hierarchical
+        scope
+        { Lcu.I.clk = i.clk
+        ; rst_n = i.rst_n
+        ; wr = i.lcu_wr
+        ; wr_reg = i.lcu_reg
+        ; wdata = i.lcu_wdata
+        ; pins = i.in_sel
+        ; set_fire = set_lcu_fire
+        ; set_imm = set_data
+        ; out_pins1
+        ; out_proc = out_run
+        ; out_base
+        ; out_data0 = bitof out_data 0
+        ; in_fire
+        ; in_n = bit_count
+        ; in_right
+        }
+    else
+      { Lcu.O.vpins = zero 8
+      ; stuff_out = gnd
+      ; no_shift = gnd
+      ; coded = gnd
+      ; level = gnd
+      ; dm = zero 32
+      ; in_val = zero 32
+      ; in_short = gnd
+      ; crc = zero 32
+      ; cfg_rd = zero 32
+      ; poly_rd = zero 32
+      ; rxcfg_rd = zero 32
+      }
+  in
+  lcu_vpins <== lcu_o.vpins;
+  lcu_stuff_out <== lcu_o.stuff_out;
+  lcu_no_shift <== lcu_o.no_shift;
+  lcu_coded <== lcu_o.coded;
+  lcu_level <== lcu_o.level;
+  lcu_dm <== lcu_o.dm;
+  lcu_in_val <== lcu_o.in_val;
+  lcu_in_short <== lcu_o.in_short;
+  lcu_crc <== lcu_o.crc;
   (* ---- Pin writes (datasheet 3.5.6, engine.md R2) ---- *)
   (* One mask rotator and one value rotator serve OUT, MOV PINS and SET. The source, the
      count and the base are selected first, then rotated once. At most one of these
@@ -439,15 +520,22 @@ let create (scope : Scope.t) (i : _ I.t) =
   let set_write = (set_pins |: set_dirs) -- "set_write" in
   let pin_base = mux2 set_write set_base out_base in
   let pin_count = mux2 set_write set_count6 out_count6 in
-  let pin_data = mux2 mov_pins mov_data (mux2 set_write set_d32 out_data) in
+  let pin_data =
+    mux2 lcu_coded (uresize lcu_level 32) (mux2 mov_pins mov_data (mux2 set_write set_d32 out_data))
+    -- "pin_data"
+  in
   let pin_mask = rotl_var (thermo32 pin_count) pin_base -- "pin_mask" in
   let pin_val = (rotl_var pin_data pin_base &: pin_mask) -- "pin_val" in
   let m_of f m = repeat f 32 &: m in
   (* A completed pin write replaces the OUT_STICKY record even when its pin count is 0
      (the record is then empty). *)
   let lvl_write_now = (out_pins |: mov_pins |: set_pins) -- "lvl_write_now" in
-  let lvl_new_mask = m_of lvl_write_now pin_mask -- "lvl_new_mask" in
-  let lvl_new_val = m_of lvl_write_now pin_val -- "lvl_new_val" in
+  (* TX_DIFF (lcu.md 4.4): the complement goes to OUT_BASE+1 in the same write. *)
+  let lvl_new_mask = m_of lvl_write_now (pin_mask |: lcu_dm) -- "lvl_new_mask" in
+  let lvl_new_val =
+    m_of lvl_write_now ((pin_val &: ~:lcu_dm) |: (lcu_dm &: repeat (~:lcu_level) 32))
+    -- "lvl_new_val"
+  in
   let dir_write_now = (out_dirs |: set_dirs) -- "dir_write_now" in
   let dir_new_mask = m_of dir_write_now pin_mask -- "dir_new_mask" in
   let dir_new_val = m_of dir_write_now pin_val -- "dir_new_val" in
@@ -491,10 +579,14 @@ let create (scope : Scope.t) (i : _ I.t) =
   let dir_val_out = (ss_dir_val |: (dir_eff_val &: ~:ss_dir_mask)) -- "dir_val_out" in
   (* ---- Stalls and completion ---- *)
   let stall =
-    (push_stall |: pull_stall |: in_stall |: out_hit |: wait_stall |: irq_stall) -- "stall"
+    (push_stall |: pull_stall |: in_stall |: lcu_short |: out_hit |: wait_stall |: irq_stall)
+    -- "stall"
   in
   let stall_code =
     mux2
+      lcu_short
+      (c4 8)
+      (mux2
       (push_stall |: in_stall)
       (c4 2)
       (mux2
@@ -503,7 +595,7 @@ let create (scope : Scope.t) (i : _ I.t) =
          (mux2
             out_hit
             (c4 3)
-            (mux2 wait_stall wait_code (mux2 irq_stall (c4 7) (zero 4)))))
+            (mux2 wait_stall wait_code (mux2 irq_stall (c4 7) (zero 4))))))
     -- "stall_code"
   in
   let complete = (attempt &: ~:stall) -- "complete" in
@@ -541,7 +633,7 @@ let create (scope : Scope.t) (i : _ I.t) =
   let tx_pop_refill =
     (* engine.md R5, "on any enabled tick that is not an OUT": refill when the threshold is
        reached and TX has data. A PULL or MOV OSR that just cleared the count is excluded. *)
-    (autopull &: tick_en &: ~:forced_act &: ~:out_now &: (osr_cnt >=: pull_thr)
+    (autopull &: tick_en &: ~:forced_act &: (~:out_now |: lcu_stuff_out) &: (osr_cnt >=: pull_thr)
      &: ~:(i.I.tx_empty) &: ~:pull_clr &: ~:mov_osr)
     -- "tx_pop_refill"
   in
@@ -582,14 +674,14 @@ let create (scope : Scope.t) (i : _ I.t) =
       osr_refill_val
       (i.I.tx_head)
       (mux2
-         out_run
+         out_shift
          osr_shifted
          (mux2 pull_nb_empty x (mux2 mov_osr mov_data osr)))
     -- "osr_next"
   in
   let osr_cnt_next =
     mux2
-      out_run
+      out_shift
       (mux2 out_refill_after (c6 0) osr_cnt_after)
       (mux2
          (out_refill_stall |: pull_clr |: mov_osr |: tx_pop_refill)
@@ -797,9 +889,16 @@ let create (scope : Scope.t) (i : _ I.t) =
   ; dbg_cnt
   ; exec_stalled = reg_exec_stalled
   ; phase = clk_out.phase
+  ; lcu_cfg_rd = lcu_o.cfg_rd
+  ; lcu_poly_rd = lcu_o.poly_rd
+  ; lcu_rxcfg_rd = lcu_o.rxcfg_rd
+  ; lcu_crc_rd = lcu_crc
   }
 ;;
 
+let create scope i = create_with ~lcu:false scope i
+
 module Hier = Hierarchy.In_scope (I) (O)
 
-let hierarchical scope i = Hier.hierarchical ~scope ~name:"sm" create i
+(* The engine as module [sm]. [lcu] adds its line coding unit (lcu.md). *)
+let hierarchical ?(lcu = false) scope i = Hier.hierarchical ~scope ~name:"sm" (create_with ~lcu) i

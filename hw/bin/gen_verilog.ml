@@ -8,6 +8,7 @@
    - pio_block: the block with 4 engines;
    - pio_block1: the block with 1 engine.
    Each prints the module with all of its submodules.
+   --lcu builds the LCU in (block 5, lcu.md 1); --no-lcu (the default) does not.
    Block 3 (chip.md section 3):
    - hostlink: the SPI host link alone;
    - chip: the chip with 4 engines, 64 words and the debug ports;
@@ -20,13 +21,13 @@
 open Hardcaml
 
 let usage () =
-  prerr_endline "usage: gen_verilog [decode | pio_block | pio_block1 | hostlink | chip | top_sram | top [--num-sms N] [--imem-depth D]]";
+  prerr_endline "usage: gen_verilog [--lcu | --no-lcu] [decode | pio_block | pio_block1 | hostlink | chip | top_sram | top [--num-sms N] [--imem-depth D]]";
   exit 2
 ;;
 
 (* The options of the [top] subcommand: --num-sms N and --imem-depth D, in either order,
    each given at most once. *)
-let top_options args =
+let top_options args ~lcu =
   let num_sms = ref 3 and imem_depth = ref 64 in
   let rec go = function
     | [] -> ()
@@ -43,37 +44,54 @@ let top_options args =
   then (
     prerr_endline "gen_verilog top: --num-sms must be 1 to 4, --imem-depth 32 or 64";
     exit 2);
-  !num_sms, !imem_depth
+  !num_sms, !imem_depth, lcu
 ;;
 
 let () =
-  match Sys.argv with
-  | [| _ |] ->
+  (* --lcu and --no-lcu (block 5, lcu.md 1) may go anywhere; the last one wins. The default
+     is --no-lcu, so the committed top is unchanged. *)
+  let args = List.tl (Array.to_list Sys.argv) in
+  let lcu = ref false in
+  let args =
+    List.filter
+      (fun a ->
+         match a with
+         | "--lcu" -> lcu := true; false
+         | "--no-lcu" -> lcu := false; false
+         | _ -> true)
+      args
+  in
+  let lcu = !lcu in
+  match args with
+  | [] ->
     let circuit, database =
-      Polyglot_hw.Top.circuit ~num_sms:3 ~imem_depth:64 ~sram:false ()
+      Polyglot_hw.Top.circuit ~num_sms:3 ~imem_depth:64 ~lcu ~sram:false ()
     in
     Rtl.print ~database Rtl.Language.Verilog circuit
-  | _ when Array.length Sys.argv >= 2 && Sys.argv.(1) = "top" ->
-    let num_sms, imem_depth =
-      top_options (List.tl (List.tl (Array.to_list Sys.argv)))
+  | "top" :: rest ->
+    let num_sms, imem_depth, lcu = top_options rest ~lcu in
+    let circuit, database =
+      Polyglot_hw.Top.circuit ~num_sms ~imem_depth ~lcu ~sram:false ()
     in
-    let circuit, database = Polyglot_hw.Top.circuit ~num_sms ~imem_depth ~sram:false () in
     Rtl.print ~database Rtl.Language.Verilog circuit
-  | [| _; "top_sram" |] ->
+  | [ "top_sram" ] ->
     let circuit, database = Polyglot_hw.Top.circuit ~sram:true () in
     Rtl.print ~database Rtl.Language.Verilog circuit
-  | [| _; "decode" |] ->
-    Rtl.print Rtl.Language.Verilog (Polyglot_hw.Decode.circuit ())
-  | [| _; "pio_block" |] ->
-    let circuit, database = Polyglot_hw.Pio_block.circuit_with_database ~num_sms:4 ~imem_depth:64 in
-    Rtl.print ~database Rtl.Language.Verilog circuit
-  | [| _; "pio_block1" |] ->
-    let circuit, database = Polyglot_hw.Pio_block.circuit_with_database ~num_sms:1 ~imem_depth:64 in
-    Rtl.print ~database Rtl.Language.Verilog circuit
-  | [| _; "hostlink" |] -> Rtl.print Rtl.Language.Verilog (Polyglot_hw.Hostlink.circuit ())
-  | [| _; "chip" |] ->
+  | [ "decode" ] -> Rtl.print Rtl.Language.Verilog (Polyglot_hw.Decode.circuit ())
+  | [ "pio_block" ] ->
     let circuit, database =
-      Polyglot_hw.Chip.circuit_with_database ~num_sms:4 ~imem_depth:64 ~sram:false
+      Polyglot_hw.Pio_block.circuit_with_database_lcu ~lcu ~num_sms:4 ~imem_depth:64
+    in
+    Rtl.print ~database Rtl.Language.Verilog circuit
+  | [ "pio_block1" ] ->
+    let circuit, database =
+      Polyglot_hw.Pio_block.circuit_with_database_lcu ~lcu ~num_sms:1 ~imem_depth:64
+    in
+    Rtl.print ~database Rtl.Language.Verilog circuit
+  | [ "hostlink" ] -> Rtl.print Rtl.Language.Verilog (Polyglot_hw.Hostlink.circuit ())
+  | [ "chip" ] ->
+    let circuit, database =
+      Polyglot_hw.Chip.circuit_with_database_lcu ~lcu ~num_sms:4 ~imem_depth:64 ~sram:false
     in
     Rtl.print ~database Rtl.Language.Verilog circuit
   | _ -> usage ()

@@ -1,5 +1,5 @@
 (* Cyclesim checks for the block 4 RTL: HALT and STEP (docs/engine.md section 10), the
-   DBG_CTRL and PAD_INV registers and HWCFG version 2 (docs/chip.md sections 8.1 and 8.2),
+   DBG_CTRL and PAD_INV registers and HWCFG version 3 (docs/chip.md sections 8.1 and 8.2),
    and the pad equations with PAD_INV (docs/chip.md section 9.2).
 
    Expected values are worked out by hand from the contracts. Cycle c is counted from the
@@ -338,7 +338,7 @@ let test_regs () =
   let b = regs_box ~num_sms:3 in
   expect_int "R1 DBG_CTRL reset" (rd b 0x060) 0;
   expect_int "R1 PAD_INV reset" (rd b 0x03C) 0;
-  expect_int "R1 HWCFG version 2, 3 SMs, 32 words" (rd b 0x004) 0x20200304;
+  expect_int "R1 HWCFG version 3, 3 SMs, 32 words" (rd b 0x004) 0x30200304;
   let o = wr b 0x060 0xFF in
   expect_int "R2 STEP write-1 pulse in the write cycle (3 SMs)" (out_of o "step") 0x7;
   let o = cycle b in
@@ -607,16 +607,16 @@ let test_chip () =
   (* C1. HWCFG on the shipped top and on the shipped chip under it (3 SMs, 64 words). *)
   let top = host_make (top_circuit ()) in
   expect_int
-    "C1 HWCFG reads 0x20400304 on the shipped top"
+    "C1 HWCFG reads 0x30400304 on the shipped top"
     (List.hd (chip_read top ~addr:0x004 1))
-    0x20400304;
+    0x30400304;
   let h =
     host_make (Polyglot_hw.Chip.circuit ~num_sms:3 ~imem_depth:64 ~sram:false)
   in
   expect_int
-    "C1 HWCFG reads 0x20400304 on the chip"
+    "C1 HWCFG reads 0x30400304 on the chip"
     (List.hd (chip_read h ~addr:0x004 1))
-    0x20400304;
+    0x30400304;
   (* C2. One write of HALT = 1 and STEP = 1 (0x11) to a running SM. The program is set
      pins 1; set pins 0; jmp 0, and the SM ticks every cycle. The write is seen in cycle t
      (dbg_bus_write), so the SM ticks once more in t+1, and then stops. *)

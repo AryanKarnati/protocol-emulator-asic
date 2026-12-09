@@ -81,7 +81,7 @@ let bitof x k = select x k k
 
 (* The chip, with pio_block instantiated in [scope]. The sub-blocks of the link, the
    register block and the pins are flat. *)
-let create ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.t) =
+let create ?(lcu = false) ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.t) =
   (* Forward references. *)
   let pio_o = Pio_block.O.Of_signal.wires () in
   let pins_in_w = wire 32 in
@@ -101,6 +101,7 @@ let create ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.t) =
   in
   let regs =
     Regs.create
+      ~lcu
       ~num_sms
       ~imem_depth
       ~sram
@@ -185,6 +186,7 @@ let create ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.t) =
   (* pio_block. Its ext inputs are 32 bits, and only bit 0 (PAGE) is ever set. *)
   let pio =
     Pio_block.hierarchical
+      ~lcu
       ~num_sms
       ~imem_depth
       scope
@@ -234,6 +236,9 @@ let create ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.t) =
       ; halt = regs.halt
       ; step = regs.step
       ; dbg_sel = select link.bus_addr 5 2
+      ; lcu_write = regs.lcu_write
+      ; lcu_reg = regs.lcu_reg
+      ; lcu_wdata = regs.lcu_wdata
       }
   in
   ignore (Pio_block.O.map2 pio_o pio ~f:(fun w s -> w <== s));
@@ -294,14 +299,20 @@ let create ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.t) =
 module Circuit_io = Circuit.With_interface (I) (O)
 
 (* The chip for the Verilog printer: pio_block stays a module of its own. *)
-let circuit_with_database ~num_sms ~imem_depth ~sram =
+let circuit_with_database_lcu ~lcu ~num_sms ~imem_depth ~sram =
   let scope = Scope.create () in
-  let circuit = Circuit_io.create_exn ~name:"chip" (create ~num_sms ~imem_depth ~sram scope) in
+  let circuit = Circuit_io.create_exn ~name:"chip" (create ~lcu ~num_sms ~imem_depth ~sram scope) in
   circuit, Scope.circuit_database scope
 ;;
 
+let circuit_with_database ~num_sms ~imem_depth ~sram =
+  circuit_with_database_lcu ~lcu:false ~num_sms ~imem_depth ~sram
+;;
+
 (* The chip for Cyclesim: every submodule is inlined. *)
-let circuit ~num_sms ~imem_depth ~sram =
+let circuit_lcu ~lcu ~num_sms ~imem_depth ~sram =
   let scope = Scope.create ~flatten_design:true () in
-  Circuit_io.create_exn ~name:"chip" (create ~num_sms ~imem_depth ~sram scope)
+  Circuit_io.create_exn ~name:"chip" (create ~lcu ~num_sms ~imem_depth ~sram scope)
+
+let circuit ~num_sms ~imem_depth ~sram = circuit_lcu ~lcu:false ~num_sms ~imem_depth ~sram
 ;;

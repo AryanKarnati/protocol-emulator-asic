@@ -58,6 +58,9 @@ module I = struct
     ; halt : 'a [@bits 4]
     ; step : 'a [@bits 4]
     ; dbg_sel : 'a [@bits 4]
+    ; lcu_write : 'a [@bits 4]
+    ; lcu_reg : 'a [@bits 2]
+    ; lcu_wdata : 'a [@bits 32]
     }
   [@@deriving hardcaml]
 end
@@ -123,7 +126,7 @@ type engine =
   ; fifo : Signal.t Fifo_join.O.t
   }
 
-let create ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
+let create ?(lcu = false) ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
   if num_sms < 1 || num_sms > 4
   then invalid_arg (Printf.sprintf "pio_block: num_sms must be 1 to 4, got %d" num_sms);
   if imem_depth <> 32 && imem_depth <> 64
@@ -176,6 +179,7 @@ let create ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
     let sh = shiftctrls.(k) in
     let sm =
       Sm.hierarchical
+        ~lcu
         scope
         { Sm.I.clk = i.clock
         ; rst_n = i.rst_n
@@ -202,6 +206,9 @@ let create ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
         ; page = (if paged then bitof exts.(k) 0 else gnd)
         ; halt = bitof i.halt k
         ; step = bitof i.step k
+        ; lcu_wr = bitof i.lcu_write k
+        ; lcu_reg = i.lcu_reg
+        ; lcu_wdata = i.lcu_wdata
         }
     in
     (* Fetch address: {PAGE, PC} with depth 64 (PAGE is ext bit 0, this cycle), PC alone
@@ -330,7 +337,15 @@ let create ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
            if k < n then None else Some (uresize (concat_msb [ bitof i.halt k; bitof i.step k ]) 32))
         [ 0; 1; 2; 3 ]
     in
-    List.fold_left (fun acc s -> acc ^: s) (zero 32) (absent @ absent_dbg)
+    (* The LCU write port (lcu.md 3). With lcu = false the port is unused, and an absent
+       engine's write bit is unused. *)
+    let absent_lcu =
+      (if lcu then [] else [ i.lcu_wdata; uresize (concat_msb [ i.lcu_reg; i.lcu_write ]) 32 ])
+      @ List.filter_map
+          (fun k -> if k < n then None else Some (uresize (bitof i.lcu_write k) 32))
+          [ 0; 1; 2; 3 ]
+    in
+    List.fold_left (fun acc s -> acc ^: s) (zero 32) (absent @ absent_dbg @ absent_lcu)
   in
   let absent_zero w = (uresize absent_sink w ^: uresize absent_sink w) in
   let pick k w f = if k < n then f (eng k).sm else absent_zero w in
@@ -350,6 +365,11 @@ let create ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
       e.(1) <- concat_msb [ s.Sm.O.exec_stalled; zero 31 ];
       e.(3) <- uresize s.pc 32;
       e.(4) <- uresize fetch_words.(k) 32;
+      (* The LCU registers (lcu.md 3): LCU_CFG, LCU_POLY, LCU_RXCFG, LCU_CRC. *)
+      e.(7) <- s.Sm.O.lcu_cfg_rd;
+      e.(8) <- s.lcu_poly_rd;
+      e.(9) <- s.lcu_rxcfg_rd;
+      e.(10) <- s.lcu_crc_rd;
       e.(11) <- s.x;
       e.(12) <- s.y;
       e.(13) <- s.isr;
@@ -412,27 +432,34 @@ module Hier = Hierarchy.In_scope (I) (O)
 
 (* The block as a submodule of a larger design (chip.ml). Its own submodules appear as
    separate modules, as in [circuit_with_database]. *)
-let hierarchical ~num_sms ~imem_depth scope i =
-  Hier.hierarchical ~scope ~name:"pio_block" (create ~num_sms ~imem_depth) i
+let hierarchical ?(lcu = false) ~num_sms ~imem_depth scope i =
+  Hier.hierarchical ~scope ~name:"pio_block" (create ~lcu ~num_sms ~imem_depth) i
 ;;
 
 (* The block, and the database of its submodules (sm, decode, fifo_join, clkdiv_dbg).
    The database is what the Verilog printer needs to emit the whole hierarchy. *)
-let circuit_with_database ~num_sms ~imem_depth =
+let circuit_with_database_lcu ~lcu ~num_sms ~imem_depth =
   let scope = Scope.create () in
   let circuit =
-    Circuit_io.create_exn ~name:"pio_block" (create ~num_sms ~imem_depth scope)
+    Circuit_io.create_exn ~name:"pio_block" (create ~lcu ~num_sms ~imem_depth scope)
   in
   circuit, Scope.circuit_database scope
+;;
+
+let circuit_with_database ~num_sms ~imem_depth =
+  circuit_with_database_lcu ~lcu:false ~num_sms ~imem_depth
 ;;
 
 (* The block for simulation. Its submodules are inlined (flatten_design), because Cyclesim
    treats a hierarchical instance as combinational from every input to every output, which
    makes the engine's PC look like a loop through the IMEM read. The logic is the same
    code as [circuit_with_database]. *)
-let circuit_with ~num_sms ~imem_depth =
+let circuit_with_lcu ~lcu ~num_sms ~imem_depth =
   let scope = Scope.create ~flatten_design:true () in
-  Circuit_io.create_exn ~name:"pio_block" (create ~num_sms ~imem_depth scope)
+  Circuit_io.create_exn ~name:"pio_block" (create ~lcu ~num_sms ~imem_depth scope)
+;;
+
+let circuit_with ~num_sms ~imem_depth = circuit_with_lcu ~lcu:false ~num_sms ~imem_depth
 ;;
 
 (* Block 3 default: 64 words, two pages (engine.md section 9). *)
