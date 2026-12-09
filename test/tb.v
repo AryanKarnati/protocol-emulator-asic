@@ -49,7 +49,13 @@ module tb ();
   reg [4:0] ext_ui;
   reg [7:0] ext_uio;
 
-  wire [7:0] ui_in = {spi_cs_n, spi_mosi, spi_sck, ext_ui};
+  // spi_target far end (protocols.md 3): when spit_en is 1, ui_in[2:0] (pins 16, 17, 18) come from
+  // these 1-bit regs, so cocotbext-spi's SpiMaster can drive them as signal handles. Otherwise the
+  // pins are ext_ui as before, so the other tests are unchanged.
+  reg spit_en = 1'b0;
+  reg spit_sck = 1'b0, spit_mosi = 1'b0, spit_cs_n = 1'b1;
+  wire [4:0] ext_ui_drv = spit_en ? {ext_ui[4:3], spit_cs_n, spit_mosi, spit_sck} : ext_ui;
+  wire [7:0] ui_in = {spi_cs_n, spi_mosi, spi_sck, ext_ui_drv};
   wire [7:0] uo_out;
   wire [7:0] uio_out;
   wire [7:0] uio_oe;
