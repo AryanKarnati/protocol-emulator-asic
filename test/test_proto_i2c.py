@@ -10,8 +10,12 @@
 # INVERT), so the chip needs PAD_INV OE_INV bits 0 and 1 (chip.md 8.1, 9.2). The bits are set
 # after the pins are made outputs, as i2c_program_init does.
 
+import logging
+
 from cocotb.triggers import ClockCycles
 from cocotbext.i2c import I2cMemory
+
+cocotb_log = logging.getLogger("cocotb.i2c_test")
 
 from proto_common import (
     A_FDEBUG,
@@ -21,6 +25,7 @@ from proto_common import (
     CLK_HZ_NOMINAL,
     ExtBit,
     O_ADDR,
+    O_DBG_CNT,
     O_PINCTRL,
     O_SHIFTCTRL,
     clkdiv_word,
@@ -58,7 +63,10 @@ SC1_SD0 = 0xFF80
 SC1_SD1 = 0xFF81
 MOV_ISR_NULL = 0xA0C3
 ESCAPE2 = 2 << 10  # three table words follow (START or STOP)
-PULL_NOBLOCK = 0x8080
+# out null, 32 (0x6060). With AUTOPULL on, a PULL is a no-op while the OSR is full (engine.md R4),
+# and the i2c SM always has AUTOPULL, so the drain discards TX words with OUT instead (as
+# pio_sm_drain_tx_fifo does when SHIFTCTRL.AUTOPULL is set).
+OUT_NULL_32 = 0x6060
 JMP_ENTRY = I2C_ENTRY  # JMP to the entry point, as the resume does at the wrap bottom
 A_FSTAT = 0x00C
 FDEBUG_TXSTALL = 1 << 24  # TXSTALL of SM 0 (FDEBUG bit 24 + n)
@@ -165,13 +173,23 @@ class I2cController:
         raise AssertionError(await self._dump("wait_idle (TXSTALL)"))
 
     async def _resume_after_error(self):
-        """pio_i2c_resume_after_error: drain TX (PULL noblock), jump to the entry, clear the flag."""
+        """pio_i2c_resume_after_error: drain TX (out null, 32 under autopull), jump to the entry,
+        clear the flag."""
         for _ in range(64):
             if (await self.link.reg(A_FSTAT)) & (TXEMPTY_SM0 << self.n):
                 break
-            await force(self.link, self.n, PULL_NOBLOCK)
+            await force(self.link, self.n, OUT_NULL_32)
         else:
             raise AssertionError(await self._dump("resume (TX drain)"))
+        # V1 item c observation: DBG_CNT.OSR count (bits [13:8]) right after the drain. 0 means the
+        # OSR is full (the last drained word, refilled by autopull, is still in it). 32 means empty.
+        # With 0, one more out null, 32 empties it, so the entry's out x, 6 cannot read it as a
+        # command. With 32, that OUT would stall, and the JMP's INSTR write replaces the latch (H7).
+        cnt = await self.link.reg(sm(self.n, O_DBG_CNT))
+        osr = (cnt >> 8) & 0x3F
+        cocotb_log.info("absent_nack: after the drain DBG_CNT=%#x, OSR count=%d", cnt, osr)
+        if osr == 0:
+            await force(self.link, self.n, OUT_NULL_32)
         await force(self.link, self.n, JMP_ENTRY)
         await self.link.write(A_IRQ, IRQ_SM0 << self.n)
 
