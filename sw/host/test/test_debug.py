@@ -40,8 +40,9 @@ def test_hwcfg_version_1_is_still_accepted_for_the_block_3_features():
     assert fake.regs[0x008] & 1 == 1
 
 
-def test_hwcfg_version_3_is_refused():
-    fake, chip = make(version=3)
+def test_hwcfg_version_4_is_refused():
+    # version 3 is block 5 (LCU, docs/lcu.md 1) and is accepted; see test_lcu.py
+    fake, chip = make(version=4)
     with pytest.raises(pg.ChipError, match="unexpected HWCFG"):
         chip.halt(0)  # the config is validated on first use
 
