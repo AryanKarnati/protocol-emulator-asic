@@ -1,12 +1,11 @@
-(* gen_chip: prints the whole chip with 3 SMs and a 32-word IMEM, with its debug ports, as
-   Verilog. This is `gen_verilog chip` (chip.md section 4) at the shipped configuration;
-   bin/gen_verilog's `chip` subcommand is fixed at 4 SMs and 64 words. Its usage is
-     gen_chip [--num-sms N] [--imem-depth D]        (defaults 3 and 32) *)
+(* gen_chip: prints the whole chip with its debug ports, as Verilog, at the shipped configuration
+   (3 SMs and a 64-word IMEM, owner ruling of 2026-12-08). Usage:
+     gen_chip [--num-sms N] [--imem-depth D]        (defaults 3 and 64) *)
 
 open Hardcaml
 
 let () =
-  let num_sms = ref 3 and imem_depth = ref 32 in
+  let num_sms = ref 3 and imem_depth = ref 64 in
   let rec go = function
     | [] -> ()
     | "--num-sms" :: n :: rest ->

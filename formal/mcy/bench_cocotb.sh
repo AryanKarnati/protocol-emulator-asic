@@ -13,6 +13,12 @@ export LD_PRELOAD=/lib/x86_64-linux-gnu/libexpat.so.1
 # PYTHONEXECUTABLE, PYTHONNOUSERSITE). Inherited, they break the cocotb venv's python3 (wrong stdlib,
 # or cocotb_tools missing), so every job became an ERROR. Clear them for the venv used here.
 unset PYTHONHOME PYTHONPATH PYTHONEXECUTABLE PYTHONNOUSERSITE
+# The tests run and their expected count come from run.sh's reference check (excluded tests are
+# the ones named in cocotb_exclude.txt; they need another HWCFG or depth).
+expected=$(cat "$POLY_MCY/build/cocotb_expected.txt")
+# The kept test names, comma-separated (COCOTB_TESTCASE on make's command line; a regex filter
+# with parentheses would break the shell line cocotb builds).
+tests=$(cat "$POLY_MCY/build/cocotb_tests.txt")
 here=$(pwd)
 while read -r idx mut; do
   args=${mut#mutate }
@@ -28,13 +34,14 @@ while read -r idx mut; do
   cat "$POLY_MCY/wrap_polyglot.v" "$job/mutated.v" > "$job/src/polyglot.v"
   cp -r "$POLY_REPO/test/." "$job/test/"
   rm -rf "$job/test/sim_build" "$job/test/results.xml"
-  (cd "$job/test" && timeout 900 make SRC_DIR="$job/src" > make.log 2>&1)
+  (cd "$job/test" && timeout 900 make SRC_DIR="$job/src" COCOTB_TESTCASE="$tests" > make.log 2>&1)
   rc=$?
   if [ $rc -eq 124 ]; then
     verdict=FAIL
     echo "TIMEOUT" > "$job/verdict.txt"
-  elif [ ! -f "$job/test/results.xml" ] || [ "$(grep -c '<testcase' "$job/test/results.xml")" != 33 ]; then
-    # No results, or not all 33 tests ran (the suite of the unmutated chip has 33).
+  elif [ ! -f "$job/test/results.xml" ] || [ "$(( $(grep -c '<testcase' "$job/test/results.xml") - $(grep -c '<skipped' "$job/test/results.xml") ))" != "$expected" ]; then
+    # No results, or not every selected test ran (the count is the unmutated chip's; the tests
+    # left out by COCOTB_TESTCASE are recorded as skipped and are not counted).
     verdict=ERROR
   elif (cd "$job/test" && python -m cocotb_tools.check_results results.xml > check.log 2>&1); then
     verdict=PASS

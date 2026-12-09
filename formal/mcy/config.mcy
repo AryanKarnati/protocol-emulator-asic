@@ -1,13 +1,13 @@
 [options]
 size 300
-tags KILLED KILLED_COCOTB KILLED_LOCKSTEP KILLED_BOTH SURVIVED ERRORS
+tags KILLED KILLED_COCOTB KILLED_LOCKSTEP KILLED_BOTH ABORT SURVIVED ERRORS
 
 [script]
-read_verilog -sv chip_3_32.v
+read_verilog -sv chip_3_64.v
 prep -top chip
 
 [files]
-chip_3_32.v
+chip_3_64.v
 
 [logic]
 co = result("cocotb")
@@ -20,6 +20,8 @@ if co == "FAIL" or ls == "FAIL":
         tag("KILLED_COCOTB")
     else:
         tag("KILLED_LOCKSTEP")
+elif ls == "ABORT":
+    tag("ABORT")
 elif co == "ERROR" or ls == "ERROR":
     tag("ERRORS")
 else:
@@ -27,8 +29,7 @@ else:
 
 [report]
 print("mutants: %d" % tags())
-print("killed by cocotb: %d, by lockstep: %d, by both: %d" % (tags("KILLED_COCOTB") + tags("KILLED_BOTH") , tags("KILLED_LOCKSTEP") + tags("KILLED_BOTH"), tags("KILLED_BOTH")))
-print("killed: %d, survived: %d, errors: %d" % (tags("KILLED"), tags("SURVIVED"), tags("ERRORS")))
+print("strict kills: %d, aborts (lockstep, no output difference): %d, survived: %d, errors: %d" % (tags("KILLED"), tags("ABORT"), tags("SURVIVED"), tags("ERRORS")))
 
 [test cocotb]
 maxbatchsize 1
@@ -37,5 +38,5 @@ run bash $PRJDIR/bench_cocotb.sh
 
 [test lockstep]
 maxbatchsize 1
-expect PASS FAIL ERROR
+expect PASS FAIL ABORT ERROR
 run bash $PRJDIR/bench_lockstep.sh
