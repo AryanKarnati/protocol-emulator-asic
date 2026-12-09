@@ -16,6 +16,8 @@ let shiftctrl_mask = 0xFFFF_0000
 let hostirq_mask = 0x0FFF
 let sync_mask = 0x00FF_FFFF
 let id_value = 0x504C_4754
+let pad_inv_mask = 0x00FF_7FFF (* chip.md 8.1, PAD_INV (block 4) *)
+let hwcfg_version = 2 (* chip.md 8.1: version 2 adds DBG_CTRL and PAD_INV *)
 
 (* The FDEBUG flags that exist: RP2040 3.7 layout with ILLEGAL at [31:28]. *)
 let fdebug_layout = 0xFF0F_0F0F
@@ -74,6 +76,8 @@ type t =
   ; mutable ctrl_en : int
   ; mutable hostirq_en : int
   ; mutable pad_od : int
+  ; mutable pad_inv : int (** PAD_INV, masked (chip.md 8.1, 9.2) *)
+  ; mutable halt : int (** DBG_CTRL.HALT, with the absent SMs' bits 0 (chip.md 8.1) *)
   ; mutable sync_bypass : int
   ; mutable scratch : int
   ; sck : int array (** s1, s2, s3 (6.1) *)
@@ -107,6 +111,8 @@ let create ?(num_sms = 4) ?(imem_depth = 64) () =
   ; ctrl_en = 0
   ; hostirq_en = 0
   ; pad_od = 0
+  ; pad_inv = 0
+  ; halt = 0
   ; sync_bypass = 0
   ; scratch = 0
   ; sck = [| 0; 0; 0 |]
@@ -149,6 +155,7 @@ let configure t =
       Pgsim.set_page pio n r.ext);
     Pgsim.set_enabled pio n (present t n && bit t.ctrl_en n = 1)
   done;
+  Pgsim.set_halt pio (t.halt land sm_mask ~num_sms:t.num_sms (fun n -> 1 lsl n));
   pio.Pgsim.sync_bypass <- t.sync_bypass
 ;;
 
@@ -195,20 +202,24 @@ let view t =
   let pins_out = Pgsim.pins_out pio in
   let pins_oe = Pgsim.pins_oe pio in
   let miso = (t.miso_sr lsr 31) land 1 in
+  (* PAD_INV (9.2): lvl[i] = pins_out[i] ^ PAD_INV[i] for pins 0 to 14, and oe[i] = pins_oe[i] ^
+     PAD_INV[16 + i] for uio. The registers PAD_OUT and PAD_OE and the compared pio ports are raw. *)
+  let lvl = (pins_out lxor t.pad_inv) land 0x7FFF in
+  let oe_pad = (pins_oe lxor (t.pad_inv lsr 16)) land 0xFF in
   (* Pads (9.2): uio_out is 0 where PAD_OD is set; the enable drops on an open-drain 0. *)
   let uio_out = ref 0 in
   let uio_oe = ref 0 in
   for i = 0 to 7 do
     let od = bit t.pad_od i in
-    let po = bit pins_out i in
+    let po = bit lvl i in
     if od = 0 then uio_out := !uio_out lor (po lsl i);
-    if bit pins_oe i = 1 && not (od = 1 && po = 1) then uio_oe := !uio_oe lor (1 lsl i)
+    if bit oe_pad i = 1 && not (od = 1 && po = 1) then uio_oe := !uio_oe lor (1 lsl i)
   done;
   (* HOST_IRQ (9.3): sources irq[3:0], RXNEMPTY at 7:4 and TXNFULL at 11:8. *)
   let src = irq land 0xF lor (nonempty_bits t fst lsl 4) lor (notfull_bits t fst lsl 8) in
   let host_irq = t.hostirq_en land src <> 0 in
-  let uo6 = if t.hostirq_en <> 0 then Bool.to_int host_irq else bit pins_out 14 in
-  let uo_out = (pins_out lsr 8) land 0x3F lor (uo6 lsl 6) lor (miso lsl 7) in
+  let uo6 = if t.hostirq_en <> 0 then Bool.to_int host_irq else bit lvl 14 in
+  let uo_out = (lvl lsr 8) land 0x3F lor (uo6 lsl 6) lor (miso lsl 7) in
   { fst
   ; fdb
   ; flv
@@ -241,7 +252,7 @@ let read_value t v ~ui_in ~uio_ext ~addr =
   let dbg f = if sm_block && present t sm_n then f (Pgsim.debug pio sm_n) else 0 in
   let plain x = x, None in
   if a = 0x000 then plain id_value
-  else if a = 0x004 then plain (4 lor (t.num_sms lsl 8) lor (t.imem_depth lsl 16) lor (1 lsl 28))
+  else if a = 0x004 then plain (4 lor (t.num_sms lsl 8) lor (t.imem_depth lsl 16) lor (hwcfg_version lsl 28))
   else if a = 0x008 then plain t.ctrl_en
   else if a = 0x00C then plain v.fst
   else if a = 0x010 then plain v.fdb
@@ -255,6 +266,8 @@ let read_value t v ~ui_in ~uio_ext ~addr =
   else if a = 0x030 then plain v.pins_out
   else if a = 0x034 then plain v.pins_oe
   else if a = 0x038 then plain t.scratch
+  else if a = 0x03C then plain t.pad_inv
+  else if a = 0x060 then plain t.halt
   else if a >= 0x050 && a < 0x060
   then (
     let n = (a - 0x50) / 4 in
@@ -290,7 +303,7 @@ let read_value t v ~ui_in ~uio_ext ~addr =
 (* Is [addr] a mapped register (8.1)? SRAM is absent here. *)
 let mapped t addr =
   let a = addr land 0xFFFC in
-  List.mem a [ 0x000; 0x004; 0x008; 0x00C; 0x010; 0x014; 0x018; 0x01C; 0x020; 0x024; 0x028; 0x02C; 0x030; 0x034; 0x038; 0x060 ]
+  List.mem a [ 0x000; 0x004; 0x008; 0x00C; 0x010; 0x014; 0x018; 0x01C; 0x020; 0x024; 0x028; 0x02C; 0x030; 0x034; 0x038; 0x03C; 0x060 ]
   || (a >= 0x040 && a < 0x060)
   || (a >= 0x100 && a < 0x100 + (4 * t.imem_depth))
   || (a >= 0x200 && a < 0x300)
@@ -340,6 +353,17 @@ let bus_write t ~addr ~data ~pulses ~updates =
   then later (fun () -> t.sync_bypass <- data land sync_mask)
   else if a = 0x038
   then later (fun () -> t.scratch <- data land m32)
+  else if a = 0x03C
+  then later (fun () -> t.pad_inv <- data land pad_inv_mask)
+  else if a = 0x060
+  then (
+    (* DBG_CTRL (8.1): HALT is a level, stored for the present SMs; STEP is a pulse in this
+       cycle for the present SMs, and reads 0. *)
+    let present_mask = sm_mask ~num_sms:t.num_sms (fun n -> 1 lsl n) in
+    let h = data land 0xF land present_mask in
+    let st = (data lsr 4) land 0xF land present_mask in
+    later (fun () -> t.halt <- h);
+    if st <> 0 then pulse (Pgsim.Host_op.Step st))
   else if a >= 0x040 && a < 0x050
   then (
     let n = (a - 0x40) / 4 in
@@ -493,6 +517,8 @@ let reset t =
   t.pad_od <- 0;
   t.sync_bypass <- 0;
   t.scratch <- 0;
+  t.pad_inv <- 0;
+  t.halt <- 0;
   Array.fill t.sck 0 3 0;
   Array.fill t.mosi 0 3 0;
   Array.fill t.csn 0 3 1;

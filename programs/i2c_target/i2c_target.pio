@@ -1,0 +1,67 @@
+; i2c_target: an I2C target (7-bit address, host-dispatched), one state machine, 32 words.
+; Own program (not from pico-examples). See NOTES.md for the host word format, the PC labels,
+; the timing limits and the latency budget.
+;
+; Pins: SDA = pin 2 (IN, OUT and SET base), SCL = pin 3 (side-set base, JMP pin).
+; Open drain: the pad level is always 0; the pin direction does the driving (1 = drive low,
+; 0 = release). `out pindirs` drives SDA. Side-set drives SCL (side 1 = stretch SCL low).
+; EXECCTRL WRAP_TOP = 4, WRAP_BOTTOM = 2: only idle's last word wraps (back to `idle`).
+
+.program i2c_target
+.side_set 1 opt pindirs
+
+; 0 edge: reached when SDA changes while SCL is high (from `poll`). x = SDA after the change:
+;   0 = START or repeated START (to `start`), 1 = STOP (falls through to `txchk`).
+public edge:    jmp !x start
+
+; 1 txchk: after a read byte. The controller ACKed (x = 0) -> send the next byte. x = 1 (NACK,
+;   or STOP from `edge`) -> falls through to `idle`.
+public txchk:   jmp !x byte
+
+; 2 idle: wait for START (SDA falls while SCL is high). Wraps to `idle` when SCL is low.
+.wrap_target
+public idle:    wait 1 gpio 2
+                wait 0 gpio 2
+                jmp pin start
+.wrap
+
+; 5 start: SCL falls after START. Clear the OSR (drive bits of an unfinished byte), then push
+;   the START marker 0xFFFFFFFF into RX ahead of the address byte. `push block` stretches SCL
+;   low while RX is full (SCL is already low here).
+public start:   wait 0 gpio 3
+                mov osr, null
+                mov isr, ~null
+                push block side 1
+
+; 9 byte: drive bit 7, then wait for SCL high and sample it (the first-bit window).
+public byte:    out pindirs, 1 [7]
+                wait 1 gpio 3 side 0
+                mov isr, null
+                in pins, 1
+                mov y, isr                 ; y = bit 7 as sampled at the rising edge
+
+; 14 poll: while SCL is high, watch SDA. A change means START or STOP (the byte boundary).
+poll:           mov isr, null
+                in pins, 1
+                mov x, isr
+                jmp x!=y edge
+                jmp pin poll               ; SCL still high: keep watching
+
+; 19 bit 6 .. bit 0: the ISR holds bit 7 (count 1) from the last poll sample.
+                set x, 6 [7]
+bit:            out pindirs, 1
+                wait 1 gpio 3
+                in pins, 1                 ; autopush at the eighth bit
+                wait 0 gpio 3 [7]
+                jmp x-- bit
+
+; 25 ack: stretch SCL low until the host pushes its word for this byte.
+;   Word: bit 31 = ACK drive (1 = ACK), bits 30:26 = next PC, bits 25:18 = drive bits for
+;   the next byte (1 = drive low, 0 = release).
+                pull block side 1
+                out pindirs, 1 [7]         ; drive the ACK bit (SCL still low)
+                wait 1 gpio 3 side 0       ; release SCL: the controller samples the ACK clock
+                in pins, 1                 ; sample SDA during the high phase
+                wait 0 gpio 3 [7]
+                mov x, isr                 ; x = 0 if the controller ACKed (SDA low), 1 if NACK
+                out pc, 5                  ; host-chosen next PC (from the word)

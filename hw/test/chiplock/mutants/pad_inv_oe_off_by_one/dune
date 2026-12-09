@@ -1,0 +1,19 @@
+; Chip mutant: OE_INV of uio[i] reads PAD_INV bit 15 + i, one bit low (chip.md 9.2).
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/chip.ml chip.ml
+   "let oe_pad = (pins_oe lxor (t.pad_inv lsr 16)) land 0xFF in" "let oe_pad = (pins_oe lxor (t.pad_inv lsr 15)) land 0xFF in")))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_pad_inv_oe_off_by_one)
+ (modules chip)
+ (flags (:standard -w -69))
+ (libraries polyglot_pgsim))

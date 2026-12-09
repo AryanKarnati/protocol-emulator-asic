@@ -34,8 +34,8 @@ let server ?(num_sms = 4) ?(imem_depth = 64) () =
 let registers () =
   let s = server () in
   check "ID" (read_word s 0x000 = 0x504C_4754);
-  check "HWCFG with 4 SMs and IMEM 64" (read_word s 0x004 = 0x1040_0404);
-  check "HWCFG with 1 SM" (read_word (server ~num_sms:1 ()) 0x004 = 0x1040_0104);
+  check "HWCFG with 4 SMs and IMEM 64" (read_word s 0x004 = 0x2040_0404);
+  check "HWCFG with 1 SM" (read_word (server ~num_sms:1 ()) 0x004 = 0x2040_0104);
   write_frame s 0x038 0xDEAD_BEEF;
   check "SCRATCH round trip" (read_word s 0x038 = 0xDEAD_BEEF);
   (* Reset values of the SM block (8.1). *)
@@ -60,7 +60,7 @@ let absent () =
    a write to word 32 or above has no effect, EXT reads 0, and SM3 is absent. *)
 let shipped_3_32 () =
   let s = server ~num_sms:3 ~imem_depth:32 () in
-  check "HWCFG with 3 SMs and IMEM 32" (read_word s 0x004 = 0x1020_0304);
+  check "HWCFG with 3 SMs and IMEM 32" (read_word s 0x004 = 0x2020_0304);
   write_frame s 0x100 0xE101;
   write_frame s 0x180 0xE11F;
   check "a write to IMEM word 32 has no effect (word 0 unchanged)"
@@ -291,6 +291,157 @@ let rxf_values () =
     ((read_word s 0x014 lsr 4) land 0xF = 0 && (read_word s 0x010 lsr 8) land 0xF = 1)
 ;;
 
+(* Block 4, chip.md 8.1: DBG_CTRL. HALT is stored for the present SMs and reads back; STEP is a
+   pulse that reads 0; bits of absent SMs read 0 (3 SMs here). *)
+let dbg_ctrl_regs () =
+  let s = server ~num_sms:3 ~imem_depth:32 () in
+  write_frame s 0x060 0x08;
+  check "DBG_CTRL bit of absent SM3 is not stored" (read_word s 0x060 = 0);
+  write_frame s 0x060 0xF7;
+  check "DBG_CTRL HALT reads back for SM0 to SM2, STEP reads 0" (read_word s 0x060 = 0x7);
+  write_frame s 0x060 0xF0;
+  check "a write with HALT 0 releases all three, STEP only" (read_word s 0x060 = 0)
+;;
+
+(* Block 4, chip.md 8.1 and engine.md 10: DBG_CTRL HALT then a STEP write on a running program.
+   The STEP write presents one tick in the cycle after the write's commit. *)
+let dbg_ctrl_step () =
+  let s = server ~num_sms:4 ~imem_depth:64 () in
+  write_frame s 0x100 (enc (Polyglot_isa.Isa.Set { delay_side = 0; dest = Set_pins; data = 1 }));
+  write_frame s 0x104 (enc (Polyglot_isa.Isa.Set { delay_side = 0; dest = Set_pins; data = 0 }));
+  write_frame s 0x060 0x01;
+  write_frame s 0x008 0x01;
+  ignore (Chip_serve.drive s ~sck:0 ~mosi:0 ~csn:1);
+  check "halted SM0 does not run" (read_word s 0x20C = 0);
+  write_frame s 0x060 0x11;
+  check "one STEP gives one tick: SM0 at word 1" (read_word s 0x20C = 1);
+  check "the stepped instruction set pin 0" (read_word s 0x030 land 1 = 1);
+  ignore (Chip_serve.drive s ~sck:0 ~mosi:0 ~csn:1);
+  check "no tick without a STEP" (read_word s 0x20C = 1);
+  write_frame s 0x060 0x11;
+  check "the next STEP runs word 1" (read_word s 0x20C = 2);
+  check "and clears pin 0" (read_word s 0x030 land 1 = 0)
+;;
+
+(* Block 4, chip.md 8.1 and 9.2: PAD_INV reads its mask, and inverts the pads. The pad values are
+   read from [pads] (uo_out, uio_out, uio_oe) with SM0 driving pins as the host sets them. *)
+let pads_of s =
+  match String.split_on_char ' ' (fst (Chip_serve.command s "pads")) with
+  | [ "ok"; uo; uout; uoe ] ->
+    int_of_string ("0x" ^ uo), int_of_string ("0x" ^ uout), int_of_string ("0x" ^ uoe)
+  | _ -> failwith "pads reply"
+;;
+
+let pad_inv () =
+  let s = server () in
+  write_frame s 0x03C 0xFFFF_FFFF;
+  check "PAD_INV mask 0x00FF7FFF" (read_word s 0x03C = 0x00FF_7FFF);
+  write_frame s 0x03C 0x0000_8000;
+  check "PAD_INV bit 15 is not stored" (read_word s 0x03C = 0);
+  (* uio pad 0 driven high, output-only. *)
+  force_set s ~base:0 ~level:1 ~dir:1;
+  let uo, uout, uoe = pads_of s in
+  check "pad 0 drives 1 without PAD_INV" (uout land 1 = 1 && uoe land 1 = 1);
+  ignore uo;
+  write_frame s 0x03C 0x0001;
+  let _, uout, uoe = pads_of s in
+  check "OUT_INV inverts uio[0] to 0" (uout land 1 = 0);
+  check "OUT_INV leaves the enable" (uoe land 1 = 1);
+  write_frame s 0x03C 0x0001_0000;
+  let _, uout, uoe = pads_of s in
+  check "OE_INV drops the enable of uio[0]" (uoe land 1 = 0);
+  check "OE_INV leaves the level" (uout land 1 = 1);
+  (* Open-drain with OUT_INV (9.2): the program writes 1 to pull the pad low. *)
+  write_frame s 0x03C 0x0001;
+  write_frame s 0x024 0x01;
+  let _, uout, uoe = pads_of s in
+  check "open-drain, OUT_INV: program 1 pulls the pad low" (uout land 1 = 0 && uoe land 1 = 1);
+  write_frame s 0x03C 0;
+  let _, _, uoe = pads_of s in
+  check "open-drain, no PAD_INV: program 1 releases the pad" (uoe land 1 = 0);
+  write_frame s 0x024 0;
+  (* uo_out[0] is pin 8: OUT_INV bit 8 (mask bit 8) inverts it. *)
+  force_set s ~base:8 ~level:1 ~dir:1;
+  let uo, _, _ = pads_of s in
+  check "pin 8 drives uo_out[0] high" (uo land 1 = 1);
+  write_frame s 0x03C 0x0100;
+  let uo, _, _ = pads_of s in
+  check "PAD_INV bit 8 inverts uo_out[0]" (uo land 1 = 0);
+  write_frame s 0x03C 0
+;;
+
+(* Block 4, chip.md 8.1 and engine.md 10: one DBG_CTRL write with HALT and STEP to a running SM
+   (HALT was 0). A slow divider keeps the window free of divider ticks, so the one tick is the
+   STEP: it falls in the next cycle, and from then on the SM is halted and does not move. *)
+let dbg_ctrl_step_from_running () =
+  let s = server ~num_sms:4 ~imem_depth:64 () in
+  write_frame s 0x100 (enc (Polyglot_isa.Isa.Set { delay_side = 0; dest = Set_pins; data = 1 }));
+  write_frame s 0x104 (enc (Polyglot_isa.Isa.Set { delay_side = 0; dest = Set_pins; data = 0 }));
+  write_frame s 0x104 (enc (Polyglot_isa.Isa.Set { delay_side = 0; dest = Set_pins; data = 0 }));
+  write_frame s 0x200 (0xFFFF lsl 16);
+  write_frame s 0x008 0x01;
+  check "running SM0 has not ticked yet" (read_word s 0x20C = 0);
+  write_frame s 0x060 0x11;
+  check "HALT with STEP from halt 0: one tick, PC 1" (read_word s 0x20C = 1);
+  check "HALT reads 1 after the write" (read_word s 0x060 = 0x1);
+  ignore (Chip_serve.drive s ~sck:0 ~mosi:0 ~csn:1);
+  for _ = 1 to 200 do ignore (Chip_serve.drive s ~sck:0 ~mosi:0 ~csn:1) done;
+  check "halted: no further tick" (read_word s 0x20C = 1);
+  (* STEP-only write (HALT bits 0) releases HALT (8.1: HALT is the level of [3:0]). *)
+  write_frame s 0x060 0x10;
+  check "STEP-only write releases HALT" (read_word s 0x060 = 0)
+;;
+
+(* Block 4, PAD_IN (chip.md 8.1, 9.1, 9.2): the read-back of an inverted pad on pins 8 to 14 is the
+   inverted level (PAD_IN bit 8 + i is uo_out[i]). *)
+let pad_in_inverted_pins () =
+  let s = server () in
+  force_set s ~base:8 ~level:1 ~dir:1;
+  let v0 = read_word s 0x02C in
+  check "PAD_IN bit 8 is 1 without PAD_INV" ((v0 lsr 8) land 1 = 1);
+  write_frame s 0x03C 0x0100;
+  let v1 = read_word s 0x02C in
+  check "PAD_IN bit 8 reads the inverted level 0" ((v1 lsr 8) land 1 = 0);
+  check "PAD_OUT stays raw (chip.md 8.1)" ((read_word s 0x030 lsr 8) land 1 = 1);
+  write_frame s 0x03C 0
+;;
+
+(* Block 4, pin 14 (chip.md 9.2): with HOSTIRQ_EN set, uo_out[6] is HOST_IRQ and the inversion of
+   pin 14 does not reach it (the claim wins). Without HOSTIRQ_EN it is the inverted level. *)
+let pin14_inverted_hostirq () =
+  let s = server () in
+  force_set s ~base:14 ~level:1 ~dir:1;
+  write_frame s 0x03C 0x4000;
+  let uo, _, _ = pads_of s in
+  check "pin 14 inverted, no HOSTIRQ: uo_out[6] is the inverted level 0" ((uo lsr 6) land 1 = 0);
+  write_frame s 0x020 0x001;
+  write_frame s 0x01C 0x01;
+  let uo, _, _ = pads_of s in
+  check "HOSTIRQ high with the pin inverted: uo_out[6] is 1" ((uo lsr 6) land 1 = 1);
+  write_frame s 0x018 0x01;
+  let uo, _, _ = pads_of s in
+  check "HOSTIRQ low with the pin inverted: uo_out[6] is 0" ((uo lsr 6) land 1 = 0);
+  write_frame s 0x020 0;
+  write_frame s 0x03C 0
+;;
+
+(* Block 4, OE_INV with PAD_OD (chip.md 9.2): an open-drain 0 drives the pad low (enable on) unless
+   OE_INV turns the enable off. OE_INV of uio[2] is mask bit 18. *)
+let oe_inv_with_pad_od () =
+  let s = server () in
+  force_set s ~base:2 ~level:0 ~dir:1;
+  write_frame s 0x024 0x04;
+  let _, uout, uoe = pads_of s in
+  check "open-drain 0 drives the pad low: enable on" (uoe land 4 = 4);
+  check "open-drain pad level is 0" (uout land 4 = 0);
+  write_frame s 0x03C 0x40000;
+  let _, uout, uoe = pads_of s in
+  check "OE_INV releases the open-drain pad" (uoe land 4 = 0);
+  check "released pad level stays 0 (PAD_OD)" (uout land 4 = 0);
+  write_frame s 0x03C 0x40000;
+  write_frame s 0x024 0
+;;
+
 let () =
   registers ();
   rxf_values ();
@@ -308,5 +459,12 @@ let () =
   back_to_back ();
   rx_read_cut ();
   rx_burst_stop ();
+  dbg_ctrl_regs ();
+  dbg_ctrl_step ();
+  pad_inv ();
+  dbg_ctrl_step_from_running ();
+  pad_in_inverted_pins ();
+  pin14_inverted_hostirq ();
+  oe_inv_with_pad_od ();
   print_endline "chip directed checks: passed"
 ;;

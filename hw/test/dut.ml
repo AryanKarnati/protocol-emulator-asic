@@ -64,11 +64,14 @@ let pgsim (module P : PGSIM) ~name ~pads_from_pins_in ~num_sms : port_dut =
       P.set_page !t_ref sm i.sm_ext.(sm)
     done
   in
+  (* HALT is a level of the cycle (engine.md 10), applied before the cycle's outputs are read. *)
+  let apply_halt (i : Ports.inputs) = P.set_halt !t_ref (i.halt land ((1 lsl num_sms) - 1)) in
   let regs (i : Ports.inputs) : Ports.outputs =
     if i.rst_n
     then (
       apply_config i;
-      apply_page i);
+      apply_page i;
+      apply_halt i);
     let t = !t_ref in
     let per f = Array.init 4 (fun i -> if i < num_sms then f i else 0) in
     let dbg i = P.debug t i in
@@ -119,6 +122,8 @@ let pgsim (module P : PGSIM) ~name ~pads_from_pins_in ~num_sms : port_dut =
     if fd <> 0 then add (P.Host_op.Fdebug_clear fd);
     let fs = i.fdebug_set land Ports.sm_mask ~num_sms Ports.fdebug_bits in
     if fs <> 0 then add (P.Host_op.Fdebug_set fs);
+    let st = i.step land smask in
+    if st <> 0 then add (P.Host_op.Step st);
     List.rev !ops
   in
   let cycle (i : Ports.inputs) : int =
@@ -129,6 +134,7 @@ let pgsim (module P : PGSIM) ~name ~pads_from_pins_in ~num_sms : port_dut =
     else (
       apply_config i;
       apply_page i;
+      apply_halt i;
       let t = !t_ref in
       let rx = if i.rxf_sm < num_sms then P.rx_head t i.rxf_sm else 0 in
       for sm = 0 to num_sms - 1 do
@@ -143,7 +149,8 @@ let pgsim (module P : PGSIM) ~name ~pads_from_pins_in ~num_sms : port_dut =
     if i.rst_n
     then (
       apply_config i;
-      apply_page i);
+      apply_page i;
+      apply_halt i);
     let t = !t_ref in
     let dbg n = P.debug t n in
     let per f = Array.init 4 (fun n -> n < num_sms && f n) in

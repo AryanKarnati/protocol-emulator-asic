@@ -57,10 +57,10 @@ def test_id_and_hwcfg():
     cfg = chip.hwcfg()
     assert cfg["fifo_depth"] == 4
     assert cfg["num_sms"] == 3
-    assert cfg["imem_depth"] == 32
-    assert cfg["raw"] == 0x1020_0304
+    assert cfg["imem_depth"] == 64
+    assert cfg["raw"] == 0x2040_0304  # the shipped chip: 3 SMs, 64 words, version 2 (chip.md 8.1)
     assert cfg["lcu"] == 0
-    assert cfg["version"] == 1
+    assert cfg["version"] == 2
 
 
 def test_load_writes_relocated_words_to_imem():
@@ -102,12 +102,15 @@ def test_load_rejects_overlap_and_overrun():
         chip.load(pg.Program([0xE001] * 5, name="g"), page=0, offset=30)
 
 
-def test_load_page_one_needs_64_words():
-    # The shipped chip has one 32-word page: page 1 is refused, and automatic placement stays on 0.
-    fake, chip = make()
+def test_load_page_one_is_refused_on_a_32_word_chip():
+    # The 32-word build (imem_depth=32) has one page: page 1 is refused, and placement stays on 0.
+    fake, chip = make(FakeChip(imem_depth=32, version=2))
     with pytest.raises(ValueError):
         chip.load(simple_prog(), page=1)
     assert chip.load(simple_prog(), page=0).start == 29
+    # Automatic placement tries page 0 only: a 32-word program has no room there, and no page 1 exists.
+    with pytest.raises(MemoryError):
+        chip.load(pg.Program([0xE001] * 32, name="full"))
 
 
 def test_hwcfg_is_read_once_and_sets_the_limits():
@@ -125,21 +128,35 @@ def test_hwcfg_is_read_once_and_sets_the_limits():
     assert len(hwcfg_reads) == 2
 
 
-def test_shipped_chip_limits_are_3_sms_and_one_32_word_page():
+def test_shipped_chip_limits_are_3_sms_and_two_32_word_pages():
     fake, chip = make()
     assert chip.num_sms == 3
+    assert chip.hwcfg()["imem_depth"] == 64
     for bad in (3, -1):
         with pytest.raises(ValueError):
             chip.sm(bad)
         with pytest.raises(ValueError):
             chip.fifo_levels(bad)
     assert chip.fifo_levels(2) == (0, 0)  # the last SM is readable
-    # One page of 32 words: a 32-word program fills IMEM, and a longer one does not load.
-    assert chip.load(pg.Program([0xE001] * 32, name="full"), page=0).start == 0
-    with pytest.raises(ValueError):
-        chip.load(pg.Program([0xE001] * 33, name="too long"))
+    # Two pages of 32 words. Page 1 is accepted, and a full page fills only that page.
+    assert chip.load(pg.Program([0xE001] * 32, name="full1"), page=1).start == 32
+    assert fake.imem[32] == 0xE001 and fake.imem[63] == 0xE001
+    assert chip.load(pg.Program([0xE001] * 32, name="full0"), page=0).start == 0
     with pytest.raises(MemoryError):
         chip.load(pg.Program([0xE001], name="no room"))
+    # A program is at most one page: a 33-word program is refused whatever the page.
+    with pytest.raises(ValueError):
+        chip.load(pg.Program([0xE001] * 33, name="too long"))
+    with pytest.raises(ValueError):
+        chip.load(pg.Program([0xE001] * 33, name="too long"), page=1)
+
+
+def test_automatic_placement_uses_page_1_when_page_0_is_full():
+    fake, chip = make()
+    chip.load(pg.Program([0xE001] * 32, name="full0"), page=0)
+    h = chip.load(simple_prog(), name="auto")
+    assert h.page == 1 and h.offset == 29 and h.start == 61  # the highest free run of page 1
+    assert fake.imem[61] == 0xE001
 
 
 def test_absent_sm3_block_ignores_writes_and_reads_zero():
@@ -286,18 +303,6 @@ def test_sm_put_get_and_fifo_levels():
     assert fake.tx[-1] == (0, 0xAABBCCDD)
     fake.regs[0x050] = 0x12345678
     assert sm0.get() == 0x12345678
-
-
-def test_halt_and_step_are_not_implemented():
-    fake, chip = make()
-    with pytest.raises(NotImplementedError):
-        chip.halt()
-    with pytest.raises(NotImplementedError):
-        chip.step()
-    with pytest.raises(NotImplementedError):
-        chip.sm(0).halt()
-    with pytest.raises(NotImplementedError):
-        chip.sm(0).step()
 
 
 def test_check_reloads_after_deselection_and_passes_when_good():

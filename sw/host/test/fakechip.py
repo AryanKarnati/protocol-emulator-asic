@@ -17,18 +17,23 @@ IMEM_BASE = 0x100
 
 
 class FakeChip(object):
-    """The shipped chip by default: 3 SMs and a 32-word IMEM (chip.md 3). Pass num_sms=4,
-    imem_depth=64 for the 4-SM, 64-word chip."""
+    """The shipped chip by default: 3 SMs and a 64-word IMEM in two pages (chip.md 3). Pass
+    imem_depth=32 for the 32-word build, and num_sms=4 for the 4-SM chip."""
 
-    def __init__(self, num_sms=3, imem_depth=32):
+    def __init__(self, num_sms=3, imem_depth=64, version=2):
         self.num_sms = num_sms
         self.imem_depth = imem_depth
+        self.version = version  # HWCFG version: 1 (block 3) has no DBG_CTRL or PAD_INV
         self.reset()
 
     def reset(self):
         """Power-on state: what a deselection leaves behind (SCRATCH 0, no config)."""
-        hwcfg = 4 | (self.num_sms << 8) | (self.imem_depth << 16) | (1 << 28)
+        hwcfg = 4 | (self.num_sms << 8) | (self.imem_depth << 16) | (self.version << 28)
         self.regs = {0x000: ID, 0x004: hwcfg}
+        self.dbg_cnt = {}  # SM -> (delay, stall reason) that DBG_CNT reads
+        self.step_script = {}  # SM -> list of (delay, stall) that each STEP pulse yields, in order
+        self.steps = []  # (SM, count) for each STEP pulse that reached an SM
+        self.dbg_writes = []  # DBG_CTRL values in arrival order
         self.imem = {}
         self.writes = []  # (addr, value) in arrival order, for every word written
         self.tx = []
@@ -62,6 +67,9 @@ class FakeChip(object):
         return bytes(len(data))
 
     def read(self, a):
+        if a >= 0x200 and ((a - 0x200) & 0x3F) == 0x3C and ((a - 0x200) >> 6) < self.num_sms:
+            delay, stall = self.dbg_cnt.get((a - 0x200) >> 6, (0, 0))
+            return ((delay & 0x1F) << 16) | ((stall & 0xF) << 24)
         return self.regs.get(a, 0)
 
     def write(self, a, v):
@@ -88,5 +96,19 @@ class FakeChip(object):
             self.regs[a] = v & ((1 << self.num_sms) - 1)
             return
         if a in (0x010, 0x018, 0x01C):
+            return
+        if a == 0x060:
+            # DBG_CTRL: HALT (bits 3:0) is a level, STEP (bits 7:4) a pulse that reads 0 (chip.md 8.1).
+            self.dbg_writes.append(v)
+            for n in range(4):
+                if (v >> (4 + n)) & 1 and (v >> n) & 1 and n < self.num_sms:
+                    self.steps.append(n)
+                    script = self.step_script.get(n, [])
+                    if script:
+                        self.dbg_cnt[n] = script.pop(0)
+            self.regs[a] = v & 0x0F
+            return
+        if a == 0x03C:
+            self.regs[a] = v & 0x00FF7FFF
             return
         self.regs[a] = v

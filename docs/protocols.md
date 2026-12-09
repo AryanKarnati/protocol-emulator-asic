@@ -35,11 +35,11 @@ Without `PAD_INV` neither program runs unmodified, and running third-party progr
 
 ### 2.3 `HWCFG` version 2
 
-`HWCFG[31:28]` = 2. For the shipped chip `HWCFG` = `0x20200304`. The host library accepts version 2 and uses `DBG_CTRL` and `PAD_INV` only when the version is at least 2.
+`HWCFG[31:28]` = 2. For the shipped chip `HWCFG` = `0x20400304`. The host library accepts version 2 and uses `DBG_CTRL` and `PAD_INV` only when the version is at least 2.
 
 ### 2.4 Wire reductions (RTL lane, second worker)
 
-The 3-SM chip with a 64-word IMEM did not route: Metal3, the only horizontal layer, was at 92% with a global-route overflow of 15,898; the shipped 3-SM, 32-word chip is at 70% (DESIGN §15). USB LS needs the 64 words. This work restructures the RTL to use fewer long wires.
+The 3-SM chip with a 64-word IMEM did not route: Metal3, the only horizontal layer, was at 92% with a global-route overflow of 15,898; the 3-SM, 32-word chip, shipped until the owner's 64-word ruling, was at 70% (DESIGN §15). USB LS needs the 64 words. This work restructures the RTL to use fewer long wires.
 
 **Rules:**
 

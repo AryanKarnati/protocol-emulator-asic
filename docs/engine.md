@@ -74,6 +74,7 @@ Ports exist for 4 SMs whatever `num_sms` is. For an SM `i ≥ num_sms` there is 
 | `fdebug_set` | 32 | pulse | Sets FDEBUG flags, in the `fdebug` layout (H8). Bits outside that layout ([7:4], [15:12], [23:20]) and bits of absent SMs are ignored. The register block uses it for RXUNDER (chip.md §8.3). (Block 3.) |
 | `halt` | 4 | level | DBG_CTRL.HALT (§10). (Block 4.) |
 | `step` | 4 | pulse | DBG_CTRL.STEP (§10). (Block 4.) |
+| `dbg_sel` | 4 | level | Bus address bits [5:2] (chip.md §8.1). Selects the word that `dbg_word`i shows. (Block 4.) |
 
 **Outputs**
 
@@ -92,6 +93,18 @@ Ports exist for 4 SMs whatever `num_sms` is. For an SM `i ≥ num_sms` there is 
 | `dbg_exec_stalled0`…`3` | 1 | EXECCTRL.EXEC_STALLED (§6, F4) |
 | `dbg_phase0`…`3` | 25 | Clock divider phase register, in units of 1/256 cycle (§6, R10) |
 | `dbg_instr0`…`3` | 16 | Combinational. The IMEM word at the SM's fetch address (§9) in this cycle, whatever the SM is doing. `SMn_INSTR` reads it. (Block 3.) |
+| `dbg_word0`…`3` | 32 | Combinational in `dbg_sel`, same cycle. The readable word of SM i at SM offset 4 × `dbg_sel` (below). 0 for i ≥ num_sms. (Block 4.) |
+
+`dbg_word`i by `dbg_sel` (chip.md §8.1 offsets from the SM block):
+
+- 0 (+0x00 CLKDIV), 2 (+0x08 SHIFTCTRL), 5 (+0x14 PINCTRL), 6 (+0x18 EXT): 0. The register block supplies these from its own registers.
+- 1 (+0x04 EXECCTRL): `dbg_exec_stalled`i in bit 31, the other bits 0. The register block supplies bits 30:0.
+- 3 (+0x0C ADDR): `dbg_pc`i, zero-extended.
+- 4 (+0x10 INSTR): `dbg_instr`i, zero-extended.
+- 7 to 10 (+0x1C to +0x28, LCU): 0.
+- 11 to 15 (+0x2C to +0x3C): `dbg_x`i, `dbg_y`i, `dbg_isr`i, `dbg_osr`i, `dbg_cnt`i.
+
+The register block's word for SM i is the configuration value OR `dbg_word`i, and its central multiplexer picks among the four SM words.
 
 A FIFO that is disabled because the other one is joined (datasheet §3.7 FJOIN) has capacity 0. It reads as both full and empty, with level 0. Capacity is always a function of the FJOIN inputs in the current cycle. It is not state, and reset does not change it.
 
@@ -266,13 +279,13 @@ A run fails on the first difference. The report gives the cycle, the port, both 
 
 ## 8. Generated Verilog
 
-`hw/bin/gen_verilog.exe` with no argument prints the Tiny Tapeout top, as it does now. Called with `decode`, `pio_block` or `pio_block1`, it prints that module alone. `pio_block` has 4 SMs and `pio_block1` has 1, both with IMEM depth 64. These outputs feed Verilator lint, synthesis estimates and the proofs. Do not commit them. Block 3 adds `chip` and `hostlink` (chip.md §3).
+`hw/bin/gen_verilog.exe` with no argument prints the Tiny Tapeout top with 3 SMs and 64 words (the shipped chip), as it does now. Called with `decode`, `pio_block` or `pio_block1`, it prints that module alone. `pio_block` has 4 SMs and `pio_block1` has 1, both with IMEM depth 64. These outputs feed Verilator lint, synthesis estimates and the proofs. Do not commit them. Block 3 adds `chip` and `hostlink` (chip.md §3).
 
 ## 9. Block 3: the 64-word instruction memory
 
 - `pio_block` takes an IMEM depth of 32 or 64. `hw/pio_block.mli` keeps `val circuit : num_sms:int -> Hardcaml.Circuit.t`, now with depth 64, and adds `val circuit_with : num_sms:int -> imem_depth:int -> Hardcaml.Circuit.t`.
 - With depth 64, SM n fetches `IMEM[{PAGE_n, PC_n}]`, where PAGE_n is bit 0 of `ext`n in the current cycle. PC, JMP targets, WRAP_TOP and WRAP_BOTTOM stay 5 bits and work inside the page (DESIGN §9.3). A change of PAGE takes effect in the cycle it is presented, and abandons the IMEM instruction in progress (F8).
-- With depth 32, SM n fetches `IMEM[PC_n]`, and `ext`n and `imem_addr`[5] are ignored. At chip level this bit never matters: the register block drops host writes to words 32 and above (chip.md §8.1).
+- With depth 32, SM n fetches `IMEM[PC_n]`, and `ext`n and `imem_addr`[5] are ignored. The shipped chip has depth 64, so PAGE is live there. At depth 32 the register block drops host writes to words 32 and above and the EXT mask is 0 (chip.md §8.1).
 - The fetch address is what F7 compares with the write address, and what `dbg_instr` shows.
 - IMEM is not reset (R0). It is write-only from the host (chip.md §8.1), so it needs only the engines' four read ports.
 - With PAGE 0 and the program in words 0 to 31, a depth-64 block behaves exactly like the block 2 block. The block 2 corpus and generator still apply.

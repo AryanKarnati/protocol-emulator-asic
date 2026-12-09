@@ -43,7 +43,38 @@ VERILOG_SOURCES += $(PWD)/tb.v
 TOPLEVEL = tb
 
 # List test modules to run, separated by commas and without the .py suffix:
-COCOTB_TEST_MODULES = test
+COCOTB_TEST_MODULES = test,test_debug,test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la
+
+# Protocol tests (protocols.md section 5). PROTO=1 builds with VCD dumping of the testbench's
+# own signals (tb.vcd), for the sigrok-cli decodes. `make proto-sigrok` runs each test that
+# records a sigrok expectation on its own (one VCD per test), then decodes its VCD with
+# sigrok_check.py. Without sigrok-cli the decode is skipped; with REQUIRE_SIGROK=1 it fails.
+PROTO_SIM_BUILD = sim_build/proto
+PROTO_SIGROK_TESTS ?= test_uart_tx_115200 test_uart_tx_1000000 test_ws2812_800k test_ws2812_reset test_uart_rx_115200 test_spi_controller_mode0_1mhz test_spi_controller_mode1_1mhz test_spi_controller_mode2_1mhz test_spi_controller_mode3_1mhz test_spi_target_mode0_1mhz test_i2c_controller_write_100k test_i2c_target_write_100k
+ifeq ($(PROTO),1)
+COMPILE_ARGS += -DVCD_DUMP
+FST =
+COCOTB_TEST_MODULES = test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la
+SIM_BUILD = $(PROTO_SIM_BUILD)
+endif
 
 # include cocotb's make rules to take care of the simulator setup
 include $(shell cocotb-config --makefiles)/Makefile.sim
+
+# One sigrok-decoded test: its own simulation (so its VCD holds only it), then the decode.
+# The VCD and the expectation are kept under proto_vcd/ and proto_expect/. Defined after the
+# include, so `make` still runs cocotb's default target.
+.PHONY: proto-sigrok
+proto-sigrok:
+	rm -rf proto_vcd proto_results
+	mkdir -p proto_vcd proto_results
+	rc=0; \
+	for t in $(PROTO_SIGROK_TESTS); do \
+		rm -f results.xml tb.vcd; \
+		$(MAKE) PROTO=1 COCOTB_TEST_FILTER="\.$$t$$" || rc=1; \
+		if [ -f results.xml ]; then mv results.xml proto_results/$$t.xml; else rc=1; fi; \
+		if [ -f tb.vcd ]; then mv tb.vcd proto_vcd/$$t.vcd; else rc=1; fi; \
+		python3 sigrok_check.py $$t || rc=1; \
+	done; \
+	python3 merge_results.py proto-results.xml proto_results/*.xml || rc=1; \
+	exit $$rc

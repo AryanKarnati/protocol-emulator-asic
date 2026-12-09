@@ -34,7 +34,7 @@ GL_SUBSET = {
     "test_rx_burst_clk4",
     "test_reset_mid_frame",
     "test_reset_mid_program",
-    "test_program_ignores_ext",
+    "test_program_page1_runs",
     "test_sm3_absent",
 }
 
@@ -92,7 +92,7 @@ def sm(n, off):
 
 # Reset values (chip.md 8.1, engine.md R0)
 ID_VALUE = 0x504C4754
-HWCFG_VALUE = 0x1020_0304  # FIFO depth 4, 3 SMs, IMEM depth 32, no LCU, no SRAM, version 1
+HWCFG_VALUE = 0x2040_0304  # FIFO depth 4, 3 SMs, IMEM depth 64, no LCU, no SRAM, version 2 (chip.md 8.1)
 # SM3 is absent (chip.md 8.1, 9.3): its bits in STATUS and FSTAT read 0.
 STATUS_RESET = 0x70  # TXNFULL[2:0] = 1 (TX empty), TXNFULL[3] = 0 (absent), RXNEMPTY = 0
 FSTAT_RESET = 0x0700_0700  # TXEMPTY and RXEMPTY for SMs 0 to 2
@@ -274,9 +274,101 @@ def check_list(link, what, got, want):
         )
 
 
+# Sim-time timeout per test, in ns: about 10 times the test's normal sim time (measured on the RTL
+# run). A test not listed gets DEFAULT_TIMEOUT_NS. Both chip_test and proto_test use it, so a hung
+# test fails at its limit instead of running on.
+DEFAULT_TIMEOUT_NS = 20_000_000
+TIMEOUT_NS = {
+    "test_addressing": 1813000,
+    "test_clkdiv_restart": 1390000,
+    "test_dbg_ctrl_mask": 1000000,
+    "test_exec_stalled": 1000000,
+    "test_forced_instructions": 1333000,
+    "test_forced_runs_while_halted": 1376000,
+    "test_halt_holds_and_step_is_one_tick": 9130000,
+    "test_halt_is_per_sm": 6101000,
+    "test_halt_set_mid_run": 5662000,
+    "test_host_irq": 1874000,
+    "test_i2c_controller_absent_nack": 11316000,
+    "test_i2c_controller_read_100k": 13859000,
+    "test_i2c_controller_read_400k": 9482000,
+    "test_i2c_controller_write_100k": 9600000,
+    "test_i2c_controller_write_400k": 6166000,
+    "test_i2c_target_addr_nack_100k": 5440000,
+    "test_i2c_target_foreign_address_silent_100k": 7843000,
+    "test_i2c_target_foreign_address_silent_400k": 5007000,
+    "test_i2c_target_stretch_while_tx_empty": 12720000,
+    "test_i2c_target_write_100k": 8548000,
+    "test_i2c_target_write_400k": 5934000,
+    "test_i2c_target_write_read_100k": 14484000,
+    "test_i2c_target_write_read_400k": 8555000,
+    "test_id_clk4": 1000000,
+    "test_id_hwcfg": 1000000,
+    "test_imem_depth64_both_pages_stored": 4877000,
+    "test_in_pins_bypass": 1000000,
+    "test_in_pins_sync": 1000000,
+    "test_logic_analyser_capture_div1": 1648000,
+    "test_logic_analyser_capture_div4": 1698000,
+    "test_open_drain": 1402000,
+    "test_pad_in_pads_out": 1000000,
+    "test_pad_inv_oe_turns_pad_on": 1000000,
+    "test_pad_inv_oe_walk": 1039000,
+    "test_pad_inv_open_drain": 1000000,
+    "test_pad_inv_out_walk": 1994000,
+    "test_pad_inv_output_level": 1000000,
+    "test_pad_inv_register": 1000000,
+    "test_program_page1_runs": 1099000,
+    "test_program_runs": 1124000,
+    "test_reset_mid_frame": 1000000,
+    "test_reset_mid_program": 3456000,
+    "test_reset_values": 3867000,
+    "test_rw_masks_and_unmapped": 5760000,
+    "test_rx_burst_clk4": 1000000,
+    "test_rx_loopback_burst": 2561000,
+    "test_rx_stall_full": 1755000,
+    "test_scratch_write_read": 1317000,
+    "test_sm3_absent": 3721000,
+    "test_sm_each_loopback": 2662000,
+    "test_sm_restart_and_fjoin": 1359000,
+    "test_spi_controller_mode0_1mhz": 2599000,
+    "test_spi_controller_mode0_5mhz": 2599000,
+    "test_spi_controller_mode1_1mhz": 2693000,
+    "test_spi_controller_mode1_5mhz": 2693000,
+    "test_spi_controller_mode2_1mhz": 2693000,
+    "test_spi_controller_mode2_5mhz": 2693000,
+    "test_spi_controller_mode3_1mhz": 2787000,
+    "test_spi_controller_mode3_5mhz": 2787000,
+    "test_spi_target_mode0_1mhz": 3795000,
+    "test_spi_target_mode0_5mhz": 3315000,
+    "test_spi_target_mode1_1mhz": 3795000,
+    "test_spi_target_mode1_5mhz": 3315000,
+    "test_status_one_byte": 1000000,
+    "test_step_on_stalled_instruction": 2456000,
+    "test_step_with_halt_and_sm_disabled_has_no_effect": 1173000,
+    "test_step_without_halt_has_no_effect": 1899000,
+    "test_tx_pull_and_drive": 1791000,
+    "test_uart_rx_1000000": 3595000,
+    "test_uart_rx_115200": 11350000,
+    "test_uart_tx_1000000": 2694000,
+    "test_uart_tx_115200": 12103000,
+    "test_ui_in_walk": 3402000,
+    "test_uio_in_walk": 5090000,
+    "test_uio_out_walk": 3005000,
+    "test_uo_out_walk": 1770000,
+    "test_wait_pin_program": 1000000,
+    "test_write_cut_mid_word": 1000000,
+    "test_ws2812_800k": 2159000,
+    "test_ws2812_reset": 3375000,
+}
+
+
 def chip_test(fn):
-    """A cocotb test that the GATES=yes subset (GL_SUBSET) keeps."""
-    return cocotb.test(skip=GATES and fn.__name__ not in GL_SUBSET)(fn)
+    """A cocotb test that the GATES=yes subset (GL_SUBSET) keeps, with a sim-time timeout."""
+    return cocotb.test(
+        skip=GATES and fn.__name__ not in GL_SUBSET,
+        timeout_time=TIMEOUT_NS.get(fn.__name__, DEFAULT_TIMEOUT_NS),
+        timeout_unit="ns",
+    )(fn)
 
 
 async def set_reset(dut, value):
@@ -532,8 +624,8 @@ async def test_rw_masks_and_unmapped(dut):
         (sm(0, O_EXECCTRL), 0xFFFF_FFFF, 0x7FFF_FF9F, EXECCTRL_RESET),
         (sm(0, O_SHIFTCTRL), 0x3FFF_0000, 0x3FFF_0000, SHIFTCTRL_RESET),
         (sm(0, O_PINCTRL), 0xA5A5_A5A5, 0xA5A5_A5A5, PINCTRL_RESET),
-        # EXT has no PAGE bit with IMEM depth 32 (chip.md 8.1): reads 0 whatever is written.
-        (sm(0, O_EXT), 0xFFFF_FFFF, 0, 0),
+        # EXT.PAGE is bit 0 at IMEM depth 64 (chip.md 8.1, 9.2): the other bits read 0.
+        (sm(0, O_EXT), 0xFFFF_FFFF, 0x1, 0),
     ]
     for addr, wr, want, restore in rows:
         await link.write(addr, wr)
@@ -554,7 +646,8 @@ async def test_rw_masks_and_unmapped(dut):
     check(link, "IMEM[5] reads 0 after a write", await link.reg(imem(5)), 0)
 
     # Unmapped and write-only registers: reads 0, writes ignored.
-    for addr in [0x0FC, A_DBG_CTRL, sm(0, O_LCU), sm(0, O_LCU + 0x0C), 0x300, 0x3FC]:
+    # 0x064 follows DBG_CTRL (0x060, block 4) and is unmapped in block 4 (chip.md 8.1).
+    for addr in [0x0FC, 0x064, sm(0, O_LCU), sm(0, O_LCU + 0x0C), 0x300, 0x3FC]:
         await link.write(addr, 0xFFFF_FFFF)
         check(link, f"unmapped/absent {addr:#05x} reads 0", await link.reg(addr), 0)
     for addr in [A_IRQ_FORCE, txf(0), imem(0)]:
@@ -653,56 +746,59 @@ async def test_program_runs(dut):
 
 
 @chip_test
-async def test_imem_depth32_high_writes_ignored(dut):
-    """IMEM depth 32 (chip.md 8.1, engine.md 9): IMEM[k] is in the register map for k < depth
-    only, so a write to word 32 + j has no effect, and word j keeps its value. Forced JMPs set
-    PC (engine.md F1), and INSTR reads the word at the PC, so the words are checked directly.
-    EXT.PAGE does not change the fetch address."""
+async def test_imem_depth64_both_pages_stored(dut):
+    """IMEM depth 64 (chip.md 8.1, engine.md 9): IMEM[k] is in the register map for k < 64, and
+    the fetch address is {PAGE, PC}. Words 0 to 31 are page 0 and words 32 to 63 are page 1.
+    Each page holds its own words, so a write to word 32 + j does not change word j, and EXT.PAGE
+    selects the page that INSTR reads. Forced JMPs set PC (engine.md F1). INSTR reads the word at
+    {PAGE, PC}, as in the earlier tests. IMEM is write-only and reads 0 (chip.md 8.1)."""
     link = await start(dut)
-    await link.write(imem(0), *PINSDEMO)  # words 0..2
-    await link.write(imem(31), 0xE101)
-    await link.write(imem(32), 0xE11F)  # would be word 0
-    await link.write(imem(33), 0xE11F)  # would be word 1
-    await link.write(imem(63), 0xE11F)  # would be word 31
-    await link.write(sm(0, O_EXT), 1)  # PAGE is ignored at depth 32
-    for pc, want in [(0, PINSDEMO[0]), (1, PINSDEMO[1]), (2, PINSDEMO[2]), (31, 0xE101)]:
+    page1 = [0xE11F, 0xE101, 0xE115]  # words 32..34: distinct from page 0 words 0..2
+    await link.write(imem(0), *PINSDEMO)  # page 0, words 0..2
+    await link.write(imem(31), 0xE101)  # the last word of page 0
+    await link.write(imem(32), *page1)  # page 1, words 32..34
+    await link.write(imem(63), 0xE11F)  # the last word of page 1
+    check(link, "IMEM[32] reads 0 (write-only)", await link.reg(imem(32)), 0)
+    checks = [
+        (0, 0, PINSDEMO[0]), (0, 1, PINSDEMO[1]), (0, 2, PINSDEMO[2]), (0, 31, 0xE101),
+        (1, 0, page1[0]), (1, 1, page1[1]), (1, 2, page1[2]), (1, 31, 0xE11F),
+    ]
+    for page, pc, want in checks:
+        await link.write(sm(0, O_EXT), page)  # PAGE is live at depth 64
         await link.write(sm(0, O_INSTR), pc)  # forced JMP pc (0x0000 | pc), SM disabled
         await settle(dut)
-        check(link, f"ADDR after the forced JMP {pc}", await link.reg(sm(0, O_ADDR)), pc)
-        check(link, f"INSTR at PC {pc}: word {pc} unchanged by the writes to {pc + 32}",
-              await link.reg(sm(0, O_INSTR)), want)
-    # Words 32..63 are not in the map: reads give 0 and writes were ignored above.
-    check(link, "IMEM[32] reads 0", await link.reg(imem(32)), 0)
+        check(link, f"ADDR after the forced JMP {pc} (page {page})", await link.reg(sm(0, O_ADDR)), pc)
+        check(link, f"EXT.PAGE reads {page}", await link.reg(sm(0, O_EXT)), page)
+        check(link, f"INSTR at page {page}, PC {pc}", await link.reg(sm(0, O_INSTR)), want)
+    await link.write(sm(0, O_EXT), 0)
 
 
 @chip_test
-async def test_program_ignores_ext(dut):
-    """At IMEM depth 32 the program in words 0..2 runs whatever EXT.PAGE says (engine.md 9).
-    EXT reads 0, and writes to it, including while the program runs, change nothing."""
+async def test_program_page1_runs(dut):
+    """At IMEM depth 64 the program at words 32..34 runs when EXT.PAGE = 1 (engine.md 9). Words
+    0..2 hold a different program, which must not run. The pins follow page 1's program:
+    1, 30, 21 (the PINSDEMO sequence). EXT.PAGE is set before the SM is enabled."""
     link = await start(dut)
     pads = Pads(dut)
     link.edge_fn = lambda: pads.edge
-    await link.write(imem(0), *PINSDEMO)
+    await link.write(imem(0), 0xE102, 0xE104, 0xE108)  # page 0: pins 2, 4, 8 (must not run)
+    await link.write(imem(32), *PINSDEMO)  # page 1: pins 1, 30, 21
     await link.write(sm(0, O_CLKDIV), 0x0001_0000)  # INT 1: one tick per cycle
     await link.write(sm(0, O_EXECCTRL), wrap(2))
     await link.write(sm(0, O_PINCTRL), PINCTRL_SET_BASE8)
     await link.write(sm(0, O_EXT), 1)
-    check(link, "EXT0 reads 0 with IMEM depth 32", await link.reg(sm(0, O_EXT)), 0)
-    check(link, "INSTR0 reads word 0 (PC 0, PAGE ignored)", await link.reg(sm(0, O_INSTR)), PINSDEMO[0])
+    check(link, "EXT0 reads 1 at depth 64", await link.reg(sm(0, O_EXT)), 1)
+    check(link, "INSTR0 reads page 1 word 0 (PAGE 1)", await link.reg(sm(0, O_INSTR)), PINSDEMO[0])
     first = pads.edge
     await link.write(A_CTRL, 0x1)
-    for _ in range(3):
-        await ClockCycles(dut.clk, 10)
-        await link.write(sm(0, O_EXT), 1)
-        await ClockCycles(dut.clk, 10)
-        await link.write(sm(0, O_EXT), 0)
+    await ClockCycles(dut.clk, 60)
     t = steps(pads, first, 0, 0x1F)
     vals = [v for _, v in t]
     check(link, "pins before the first instruction", vals[0], 0)
-    check_cycle("program in words 0..2 with EXT toggled", vals[1:], [1, 30, 21])
+    check_cycle("page 1 program (words 32..34) runs with PAGE = 1", vals[1:], [1, 30, 21])
     if len(vals) < 20:
         raise AssertionError(f"program ran only {len(vals) - 1} steps")
-    check_gaps("program in words 0..2 with EXT toggled", [e for e, _ in t[1:]], 2)
+    check_gaps("page 1 program runs with PAGE = 1", [e for e, _ in t[1:]], 2)
     pads.stop()
 
 

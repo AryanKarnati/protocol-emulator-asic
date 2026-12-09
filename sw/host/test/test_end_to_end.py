@@ -31,8 +31,19 @@ IDLE = [0x0000]  # jmp 0
 
 @pytest.fixture
 def chip():
-    """The shipped chip: 3 SMs and a 32-word IMEM (the SimTransport defaults)."""
+    """The shipped chip: 3 SMs and a 64-word IMEM in two pages (the SimTransport defaults)."""
     t = pg.SimTransport(pgsim=PGSIM)
+    c = pg.Chip(t)
+    try:
+        yield c
+    finally:
+        t.close()
+
+
+@pytest.fixture
+def chip32():
+    """The 32-word build of the 3-SM chip: one IMEM page (SimTransport imem_depth=32)."""
+    t = pg.SimTransport(pgsim=PGSIM, imem_depth=32)
     c = pg.Chip(t)
     try:
         yield c
@@ -65,16 +76,16 @@ def test_id_and_hwcfg(chip):
     cfg = chip.hwcfg()
     assert cfg["num_sms"] == 3
     assert cfg["fifo_depth"] == 4
-    assert cfg["imem_depth"] == 32
+    assert cfg["imem_depth"] == 64
     assert cfg["lcu"] == 0
-    assert cfg["raw"] == 0x1020_0304
+    assert cfg["raw"] == 0x2040_0304  # the shipped chip: version 2 (chip.md 8.1)
 
 
 def test_hwcfg_of_the_64_word_chip(chip64):
     cfg = chip64.hwcfg()
     assert cfg["num_sms"] == 4
     assert cfg["imem_depth"] == 64
-    assert cfg["raw"] == 0x1040_0404
+    assert cfg["raw"] == 0x2040_0404  # version 2 (block 4 chip.md 8.1): the model reports it
 
 
 def test_status_after_reset(chip):
@@ -102,10 +113,17 @@ def test_check_replays_after_a_deselection(chip):
     assert sm.rx_fifo() == 1
 
 
-def test_page_1_is_refused_on_the_32_word_chip(chip):
+def test_hwcfg_of_the_32_word_build(chip32):
+    cfg = chip32.hwcfg()
+    assert cfg["num_sms"] == 3
+    assert cfg["imem_depth"] == 32
+    assert cfg["raw"] == 0x2020_0304  # the 32-word build: version 2
+
+
+def test_page_1_is_refused_on_the_32_word_chip(chip32):
     prog = pg.Program(ECHO, name="echo")
     with pytest.raises(ValueError):
-        chip.load(prog, page=1, offset=0)
+        chip32.load(prog, page=1, offset=0)
 
 
 def test_load_into_page_1_and_echo(chip64):

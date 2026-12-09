@@ -1,0 +1,8 @@
+# cocotb tests left out of the mcy cocotb bench, one test function name per line ('#' starts a
+# comment). run.sh reads this list, joins the names into a regex, and check_cocotb_ref.py skips
+# those tests in the unmutated control. Excluded tests are not run in the mutant bench either
+# (bench_cocotb.sh gets the kept names from build/cocotb_tests.txt).
+#
+# Empty since 2026-12-09: the test suite (test/test.py, depth-64 chip) passes in full on the
+# shipped 3 SMs / 64 words chip, so no test is excluded. Add a name here only with a reason in a
+# comment on the line above it, and re-run the control (CONTROL_ONLY=1 formal/mcy/run.sh).

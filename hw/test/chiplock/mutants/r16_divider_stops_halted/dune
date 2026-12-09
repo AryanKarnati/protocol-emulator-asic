@@ -1,0 +1,32 @@
+; Chip mutant (block 4, engine.md 10): the divider stops while the SM is halted, so its phase freezes (engine.md R16: the divider keeps running).. The engine is a copy of pgsim with one edit, and the chip
+; model is compiled against it, so the mutant is a whole-chip model.
+(rule
+ (targets pgsim.ml)
+ (deps ../../../../../sw/pgsim/pgsim.ml)
+ (action
+  (run %{exe:../../../mutants/tool/mutate.exe} ../../../../../sw/pgsim/pgsim.ml pgsim.ml
+   "let tick = divider_tick sm in" "let tick = if sm.halted then false else divider_tick sm in")))
+
+(rule
+ (targets pgsim.mli)
+ (deps ../../../../../sw/pgsim/pgsim.mli)
+ (action
+  (copy ../../../../../sw/pgsim/pgsim.mli pgsim.mli)))
+
+(rule
+ (targets chip.ml)
+ (deps ../../../../../sw/pgsim/chip.ml)
+ (action
+  (copy ../../../../../sw/pgsim/chip.ml chip.ml)))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../sw/pgsim/chip.mli)
+ (action
+  (copy ../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(library
+ (name pgsim_mut_chip_r16_divider_stops_halted)
+ (modules pgsim chip)
+ (flags (:standard -w -69))
+ (libraries polyglot_isa))

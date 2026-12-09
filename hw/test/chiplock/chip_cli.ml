@@ -147,17 +147,22 @@ let cmd_coverage args =
   let cycles = int_flag args "--cycles" 3000 in
   let hits = Hashtbl.create 16 in
   let total = ref 0 in
+  let p1 = ref 0 in
   for i = 0 to count - 1 do
     let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + i) ~imem_depth ~num_sms:sms () in
     total := !total + Array.length c.Chip_case.cycles;
+    let flags, (page1_cycles, _) = Chip_gen.chip_scenarios_full c in
+    p1 := !p1 + page1_cycles;
     List.iter
       (fun (name, hit) -> if hit then Hashtbl.replace hits name (1 + Option.value ~default:0 (Hashtbl.find_opt hits name)))
-      (Chip_gen.chip_scenarios c)
+      flags
   done;
   Printf.printf "chip coverage over %d cases at %d SMs, IMEM %d (seed %d, %d cycles):\n" count sms imem_depth seed !total;
   List.iter
     (fun name -> Printf.printf "  %-55s %5d\n" name (Option.value ~default:0 (Hashtbl.find_opt hits name)))
     Chip_gen.chip_scenario_names;
+  Printf.printf "  cycles with an enabled SM executing from page 1: %d of %d (%.1f%%)\n" !p1 !total
+    (100.0 *. float_of_int !p1 /. float_of_int (max 1 !total));
   0
 ;;
 
@@ -193,6 +198,45 @@ let cmd_mutants args =
   if !missed = 0 then 0 else 1
 ;;
 
+(* rxstats --count N --seed S --sms K --imem-depth D [--cycles C]: RX reads that find a word. *)
+let cmd_rxstats args =
+  let count = int_flag args "--count" 200 in
+  let seed = int_flag args "--seed" 1 in
+  let sms = int_flag args "--sms" 4 in
+  let imem_depth = int_flag args "--imem-depth" 64 in
+  let cycles = int_flag args "--cycles" 3000 in
+  let reads = ref 0 and found = ref 0 and cases_with = ref 0 in
+  for i = 0 to count - 1 do
+    let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + i) ~imem_depth ~num_sms:sms () in
+    let r, f = Chip_gen.rx_read_stats c in
+    reads := !reads + r;
+    found := !found + f;
+    if f > 0 then incr cases_with
+  done;
+  Printf.printf "rx reads at %d SMs, IMEM %d (seed %d, %d cases): %d RXF reads, %d found a word (%.1f%%), %d cases with one\n"
+    sms imem_depth seed count !reads !found
+    (if !reads = 0 then 0. else 100. *. float_of_int !found /. float_of_int !reads)
+    !cases_with;
+  0
+;;
+
+(* directed [--sms K] [--imem-depth D]: the directed chip cases (Chip_gen.Directed) against the RTL. *)
+let cmd_directed args =
+  let sms = int_flag args "--sms" 3 in
+  let imem_depth = int_flag args "--imem-depth" 32 in
+  let fails = ref 0 in
+  List.iter
+    (fun (name, mk) ->
+      let c = mk ~num_sms:sms ~imem_depth in
+      match Chip_lockstep.run c with
+      | Chip_lockstep.Pass { cycles } -> Printf.printf "directed %s at %d SMs, IMEM %d: pass, %d cycles\n" name sms imem_depth cycles
+      | Chip_lockstep.Fail f ->
+        incr fails;
+        Printf.printf "directed %s at %d SMs, IMEM %d: %s\n" name sms imem_depth (Chip_lockstep.describe f))
+    Chip_gen.Directed.all;
+  if !fails = 0 then 0 else 1
+;;
+
 let cmd_gen args =
   let seed = int_flag args "--seed" 1 in
   let sms = int_flag args "--sms" 4 in
@@ -205,6 +249,8 @@ let cmd_gen args =
 
 let () =
   let argv = Array.to_list Sys.argv in
+  (* --no-rx-bias: the generator without the RX feed (the before runs of the RX measurement). *)
+  if List.mem "--no-rx-bias" argv then Chip_gen.rx_bias := false;
   let code =
     match argv with
     | _ :: "triage" :: args -> cmd_triage args
@@ -214,6 +260,8 @@ let () =
     | _ :: "gen" :: args -> cmd_gen args
     | _ :: "mutants" :: args -> cmd_mutants args
     | _ :: "coverage" :: args -> cmd_coverage args
+    | _ :: "rxstats" :: args -> cmd_rxstats args
+    | _ :: "directed" :: args -> cmd_directed args
     | _ :: "trace" :: file :: args -> cmd_trace args file
     | _ ->
       prerr_endline "usage: chip_cli (triage|replay FILE|shrink FILE|corpus|gen) [options]";

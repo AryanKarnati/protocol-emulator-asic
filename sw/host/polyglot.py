@@ -39,6 +39,7 @@ REG_PAD_IN = 0x02C
 REG_PAD_OUT = 0x030
 REG_PAD_OE = 0x034
 REG_SCRATCH = 0x038
+REG_PAD_INV = 0x03C  # HWCFG version 2 (chip.md 8.1, 9.2)
 REG_TXF = 0x040
 REG_RXF = 0x050
 REG_DBG_CTRL = 0x060
@@ -61,7 +62,9 @@ SM_DBG_CNT = 0x3C
 
 # The read-write registers that config replay restores (chip.md 8.1). SCRATCH is handled
 # separately (reload writes its nonce).
-RW_SHADOW = (REG_HOSTIRQ_EN, REG_PAD_OD, REG_INPUT_SYNC_BYPASS)
+RW_SHADOW = (REG_HOSTIRQ_EN, REG_PAD_OD, REG_INPUT_SYNC_BYPASS, REG_PAD_INV, REG_DBG_CTRL)
+HWCFG_VERSIONS = (1, 2)  # 1: block 3 chip, no DBG_CTRL or PAD_INV. 2: block 4 (chip.md 8.1)
+HWCFG_V2 = 2  # the first version with DBG_CTRL (HALT, STEP) and PAD_INV
 SM_RW_SHADOW = (SM_CLKDIV, SM_EXECCTRL, SM_SHIFTCTRL, SM_PINCTRL, SM_EXT)
 
 # Field layouts, RP2040 PIO layout (chip.md section 8.1, and the same on RP2350 for these
@@ -527,6 +530,7 @@ class Chip(object):
         self._sm_force = {}  # SM index -> replay items for forced instructions, in order
         self._sms = {}
         self._ctrl_enable = 0
+        self._halt_bits = 0  # DBG_CTRL HALT, bit n for SM n (replayed by reload() through the shadow)
 
     # -- frame layer -------------------------------------------------------
 
@@ -534,7 +538,12 @@ class Chip(object):
         self._t.xfer(frame_write(addr, words, fixed))
         for m in range(len(words)):
             a = addr if fixed else addr + 4 * m
-            if a in RW_SHADOW or _is_sm_rw(a):
+            if a == REG_DBG_CTRL:
+                # Only HALT (bits 3:0) is a level to replay. STEP (bits 7:4) is a pulse: never replayed.
+                # The HALT bits are also what is_halted() reports, so a raw write keeps that current too.
+                self._halt_bits = words[m] & 0x0F
+                self._shadow[a] = self._halt_bits
+            elif a in RW_SHADOW or _is_sm_rw(a):
                 self._shadow[a] = words[m] & 0xFFFFFFFF
 
     def read(self, addr, n=1, fixed=False):
@@ -594,8 +603,8 @@ class Chip(object):
         if raw in (0, 0xFFFF_FFFF):
             raise ChipError("no chip on the bus: HWCFG reads 0x%08x" % raw)
         # LCU (bit 24) and SRAM (bit 25) may be present (block 5 chips); version and FIFO depth must match.
-        if hw["version"] != 1 or hw["fifo_depth"] != FIFO_DEPTH:
-            raise ChipError("unexpected HWCFG 0x%08x (chip.md 8.1: version 1, FIFO depth 4)" % raw)
+        if hw["version"] not in HWCFG_VERSIONS or hw["fifo_depth"] != FIFO_DEPTH:
+            raise ChipError("unexpected HWCFG 0x%08x (chip.md 8.1: version 1 or 2, FIFO depth 4)" % raw)
         if not (1 <= hw["num_sms"] <= SM_SLOTS) or hw["imem_depth"] not in (32, 64):
             raise ChipError("unexpected HWCFG 0x%08x: %d SMs, IMEM %d" % (raw, hw["num_sms"], hw["imem_depth"]))
         return hw
@@ -660,11 +669,155 @@ class Chip(object):
                 self._replay(n, item)
         self._ctrl_write()
 
-    def halt(self):
-        raise NotImplementedError("halt needs DBG_CTRL (chip.md section 2 puts it in block 4)")
+    # -- debug: HALT, STEP, PAD_INV (HWCFG version 2 only; chip.md 8.1, engine.md 10) ----
 
-    def step(self):
-        raise NotImplementedError("step needs DBG_CTRL (chip.md section 2 puts it in block 4)")
+    def _require_v2(self, what):
+        v = self._config()["version"]
+        if v < HWCFG_V2:
+            raise ChipError("%s needs HWCFG version 2 (this chip reads version %d)" % (what, v))
+
+    def _check_sm_index(self, sm):
+        if sm < 0 or sm >= self.num_sms:
+            raise ValueError("SM index must be 0 to %d" % (self.num_sms - 1))
+
+    def _dbg_ctrl(self, value):
+        self.write(REG_DBG_CTRL, [value & 0xFF])
+
+    def halt(self, sm):
+        """Halt SM sm (DBG_CTRL HALT bit). Its divider ticks are discarded from the next cycle on;
+        only step() moves it. Forced instructions still run (engine.md 10, R16)."""
+        self._check_sm_index(sm)
+        self._require_v2("halt")
+        self._halt_bits |= 1 << sm
+        self._dbg_ctrl(self._halt_bits)
+
+    def resume(self, sm):
+        """Release the HALT of SM sm: its divider ticks run again from the next divider tick."""
+        self._check_sm_index(sm)
+        self._require_v2("resume")
+        self._halt_bits &= ~(1 << sm)
+        self._dbg_ctrl(self._halt_bits)
+
+    def is_halted(self, sm):
+        self._check_sm_index(sm)
+        return bool((self._halt_bits >> sm) & 1)
+
+    def step(self, sm, ticks=1):
+        """Give SM sm `ticks` ticks while it is halted: one STEP write per tick (engine.md 10).
+
+        One STEP is one tick, not one instruction. The SM must be halted and enabled, or the STEP
+        has no effect (engine.md 10). The writes are one burst to DBG_CTRL, so each word is a
+        separate bus write and a separate pulse.
+        """
+        self._check_sm_index(sm)
+        self._require_v2("step")
+        if ticks < 0:
+            raise ValueError("ticks must be 0 or more")
+        if not self.is_halted(sm):
+            raise ChipError("SM %d is not halted: call halt(%d) first" % (sm, sm))
+        if ticks:
+            pulse = 1 << (4 + sm)
+            self.write(REG_DBG_CTRL, [(self._halt_bits | pulse) & 0xFF] * ticks, fixed=True)
+
+    def _sm_delay_and_stall(self, sm):
+        """(delay, stall_reason) from DBG_CNT (DESIGN 8.3): delay [20:16], stall reason [27:24]."""
+        v = self.read(REG_SM + SM_STRIDE * sm + SM_DBG_CNT, 1)[0]
+        return (v >> 16) & 0x1F, (v >> 24) & 0xF
+
+    def step_instruction(self, sm, max_ticks=10000):
+        """Step SM sm through one whole instruction and return the number of ticks used.
+
+        An instruction with delay d takes 1 + d ticks (engine.md 10), and a stalled attempt stays
+        stalled until it succeeds. The procedure, with DBG_CNT (delay, stall reason), and ADDR for
+        the program counter:
+
+        1. Any delay left over from the previous instruction is run out first, so the next tick is
+           an attempt at the instruction at ADDR.
+        2. Step until an attempt succeeds (stall reason 0 after the tick). A stalled attempt keeps
+           stepping; it may need the host to push FIFO data, so this can need more ticks.
+        3. Step until the delay has run out.
+
+        Raises ChipError after max_ticks, which is the sign of a stall the host must clear.
+        """
+        self._check_sm_index(sm)
+        self._require_v2("step_instruction")
+        if not self.is_halted(sm):
+            raise ChipError("SM %d is not halted: call halt(%d) first" % (sm, sm))
+        if not (self._ctrl_enable >> sm) & 1:
+            # A disabled SM takes no ticks (engine.md 10), so the loop below could only spin to max_ticks.
+            raise ChipError("SM %d is not enabled: call active(1) first" % sm)
+        n = 0
+        delay, _ = self._sm_delay_and_stall(sm)
+        while delay > 0:
+            if n >= max_ticks:
+                raise ChipError("SM %d: the previous delay did not run out in %d ticks" % (sm, max_ticks))
+            self.step(sm, 1)
+            n += 1
+            delay, _ = self._sm_delay_and_stall(sm)
+        executed = False
+        while True:
+            if n >= max_ticks:
+                raise ChipError("SM %d did not complete the instruction in %d ticks (a stall the host must clear?)" % (sm, max_ticks))
+            self.step(sm, 1)
+            n += 1
+            delay, stall = self._sm_delay_and_stall(sm)
+            if not executed and stall == 0:
+                executed = True
+            if executed and delay == 0:
+                return n
+
+    def input_sync_bypass(self, values, mask):
+        """Set INPUT_SYNC_BYPASS bits (chip.md 8.1): pico-sdk pio_set_input_sync_bypass_with_mask."""
+        cur = self._shadow.get(REG_INPUT_SYNC_BYPASS, 0)
+        self._reg_write(REG_INPUT_SYNC_BYPASS, (cur & ~mask) | (values & mask))
+
+    def set_pad_inv(self, out_mask, oe_mask=0):
+        """Write PAD_INV (chip.md 8.1, 9.2). out_mask: bits 14:0, invert the output level of pin i
+        at its pad (RP2040 GPIOx_CTRL OUTOVER = INVERT). oe_mask: bits 7:0, invert the output enable
+        of uio[i] (OEOVER = INVERT). The i2c program needs oe_mask on SDA and SCL (i2c_program_init)."""
+        self._require_v2("set_pad_inv")
+        if out_mask < 0 or out_mask & ~0x7FFF:
+            raise ValueError("out_mask is bits 14:0 (pins 0 to 14)")
+        if oe_mask < 0 or oe_mask & ~0xFF:
+            raise ValueError("oe_mask is bits 7:0 (uio 0 to 7)")
+        self._reg_write(REG_PAD_INV, (oe_mask << 16) | out_mask)
+
+    def gpio_set_outover(self, pin, invert):
+        """pico-sdk gpio_set_outover(pin, GPIO_OVERRIDE_INVERT or GPIO_OVERRIDE_NORMAL): PAD_INV OUT_INV
+        bit for program pin `pin` (0 to 14). The other pins keep their bits."""
+        self._pad_inv_bit(pin, invert, oe=False)
+
+    def gpio_set_oeover(self, pin, invert):
+        """pico-sdk gpio_set_oeover(pin, GPIO_OVERRIDE_INVERT or GPIO_OVERRIDE_NORMAL): PAD_INV OE_INV
+        bit for uio[pin] (pin 0 to 7). The other pins keep their bits."""
+        self._pad_inv_bit(pin, invert, oe=True)
+
+    def _pad_inv_bit(self, pin, invert, oe):
+        name = "gpio_set_oeover" if oe else "gpio_set_outover"
+        if self._config()["version"] < HWCFG_V2:
+            # A version 1 chip has no inversion: every pad is NORMAL, so asking for NORMAL is a no-op
+            # (pico-sdk's init code does this for every pin). Asking for INVERT needs version 2.
+            if invert:
+                self._require_v2(name)
+            return
+        if oe:
+            if pin < 0 or pin > 7:
+                raise ValueError("OE_INV is for uio pins 0 to 7")
+            bit = 1 << (16 + pin)
+        else:
+            if pin < 0 or pin > 14:
+                raise ValueError("OUT_INV is for program pins 0 to 14")
+            bit = 1 << pin
+        cur = self._shadow.get(REG_PAD_INV, 0)
+        self._reg_write(REG_PAD_INV, (cur | bit) if invert else (cur & ~bit))
+
+    def irq(self):
+        """IRQ flags [7:0] (chip.md 8.1, RW1C). The framing-error flag of uart_rx is irq 4."""
+        return self._reg_read(REG_IRQ) & 0xFF
+
+    def irq_clear(self, mask):
+        """Write 1 to clear the IRQ flags in mask (RW1C)."""
+        self.write(REG_IRQ, [mask & 0xFF])
 
     def fifo_levels(self, n):
         """(tx level, rx level) of SM n, from FLEVEL (RP2040 layout)."""
@@ -820,6 +973,7 @@ class StateMachine(object):
         out_count=None,
         set_count=None,
         page=None,
+        entry=None,
     ):
         """Configure the SM for a program and pins, as rp2.StateMachine.init does.
 
@@ -900,8 +1054,9 @@ class StateMachine(object):
         c._reg_write(base + SM_EXT, h.page)
         c._reg_write(REG_FDEBUG, FDEBUG_SM_FLAGS << n)
         c._sm_force[n] = []
-        c._reg_force(n, JMP_ALWAYS | off)
-        c._remember(n, ("jmp", off))
+        start = off + (entry or 0)  # the PC the SM starts at: the program's entry point (pio_sm_init)
+        c._reg_force(n, JMP_ALWAYS | start)
+        c._remember(n, ("jmp", start))
         if out_base is not None and out_n:
             self._pins_init(out_base, out_n, out_vals, out_dirs)
         if set_base is not None and set_n:
@@ -919,6 +1074,14 @@ class StateMachine(object):
         self._c._remember(self.n, ("pins", vals_at, mask))
         self._c._force_masked(self.n, SET_PINDIRS, dirs_at, mask)
         self._c._remember(self.n, ("pindirs", dirs_at, mask))
+
+    def set_autopush(self, on):
+        """Set or clear SHIFTCTRL AUTOPUSH in place, as hw_set_bits / hw_clear_bits do (pio_i2c_rx_enable).
+        The FIFOs are not flushed: only FJOIN changes flush (chip.md 8.2)."""
+        base = self._base
+        sc = self._c._shadow.get(base + SM_SHIFTCTRL, 0)
+        sc = field_set(sc, SHIFTCTRL_AUTOPUSH, 1 if on else 0)
+        self._wr(SM_SHIFTCTRL, sc)
 
     def active(self, on=None):
         c = self._c
@@ -966,11 +1129,28 @@ class StateMachine(object):
             "cnt": self._c._reg_read(b + SM_DBG_CNT),
         }
 
-    def halt(self):
-        raise NotImplementedError("halt needs DBG_CTRL (chip.md section 2 puts it in block 4)")
+    def set_pins_with_mask(self, values, mask):
+        """pio_sm_set_pins_with_mask: drive the pin levels in mask from values, by forced SETs.
+        The SM must be disabled, as pico-sdk expects at init. Replayed by reload()."""
+        self._c._force_masked(self.n, SET_PINS, values & mask, mask)
+        self._c._remember(self.n, ("pins", values & mask, mask))
 
-    def step(self):
-        raise NotImplementedError("step needs DBG_CTRL (chip.md section 2 puts it in block 4)")
+    def set_pindirs_with_mask(self, values, mask):
+        """pio_sm_set_pindirs_with_mask: set the directions in mask (1 = output), by forced SETs."""
+        self._c._force_masked(self.n, SET_PINDIRS, values & mask, mask)
+        self._c._remember(self.n, ("pindirs", values & mask, mask))
+
+    def halt(self):
+        self._c.halt(self.n)
+
+    def resume(self):
+        self._c.resume(self.n)
+
+    def step(self, ticks=1):
+        self._c.step(self.n, ticks)
+
+    def step_instruction(self, max_ticks=10000):
+        return self._c.step_instruction(self.n, max_ticks)
 
 
 def _count(requested, from_init):
@@ -1294,11 +1474,12 @@ class PioSpiTransport(object):
 class SimTransport(object):
     """Speaks chip.md section 12 to `pgsim chip-serve` (CPython only)."""
 
-    def __init__(self, pgsim="pgsim", num_sms=3, imem_depth=32, sck_half=3, cs_setup=4, cs_gap=4):
+    def __init__(self, pgsim="pgsim", num_sms=3, imem_depth=64, sck_half=3, cs_setup=4, cs_gap=4):
         import subprocess
 
-        # The defaults are the shipped chip: 3 SMs and a 32-word IMEM. The 4-SM, 64-word chip of the
-        # block 3 exit checks is num_sms=4, imem_depth=64.
+        # The defaults are the shipped chip: 3 SMs and a 64-word IMEM in two pages (HWCFG 0x20400304).
+        # The 32-word build is imem_depth=32, and the 4-SM, 64-word chip of the block 3 exit checks
+        # is num_sms=4, imem_depth=64.
         cmd = [
             pgsim,
             "chip-serve",
