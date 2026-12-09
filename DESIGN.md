@@ -7,7 +7,7 @@
 | **Process**      | IHP 130nm CMOS5L (Tiny Tapeout March 2027 shuttle)                    |
 | **Area**         | 8x4 tiles = 1724.16 × 710.64 µm (1.225 mm²)                           |
 | **Clock**        | 60 MHz target. 50 MHz fallback, which loses 10BASE-T (see §13).       |
-| **Status**       | Design baseline v0.6, 2026-12-08 (block 4 adds `DBG_CTRL` HALT/STEP and `PAD_INV`, [docs/protocols.md](docs/protocols.md); week-3 gate: the chip ships 3 SMs, a 32-word IMEM and no SRAM, §15). This is the reference for the RTL, the model, the toolchain and the tests. |
+| **Status**       | Design baseline v0.7, 2026-12-08 (block 4 adds `DBG_CTRL` HALT/STEP and `PAD_INV`, [docs/protocols.md](docs/protocols.md); the chip ships 3 SMs, a 64-word IMEM and no SRAM, §15). This is the reference for the RTL, the model, the toolchain and the tests. |
 | **Built with**   | Hardcaml (OCaml) for the RTL, OCaml for the tools and tests, MicroPython on the host. AI tools write all the code under human direction (§17.1). |
 
 The document has two parts:
@@ -380,7 +380,7 @@ There are only three new instructions, plus the virtual pins. Existing PIO progr
 
 #### 9.3 Instruction memory
 
-`IMEM` is 64 × 16 bits held in flops, with 4 combinational read ports and one write port (host only). The shipped chip has 32 words and one read port per SM (§15); `EXT.PAGE` and the second page then follow the depth-32 rules of [docs/engine.md](docs/engine.md) §9.
+`IMEM` is 64 × 16 bits held in flops, with 4 combinational read ports and one write port (host only). The shipped chip has all 64 words and one read port per SM, for 3 SMs (§15). The generator can still build a 32-word IMEM, where `EXT.PAGE` and the second page follow the depth-32 rules of [docs/engine.md](docs/engine.md) §9.
 
 - Each SM executes inside one 32-instruction page selected by `EXT.PAGE`, so the 5-bit JMP, WRAP and PC fields work unchanged.
 - PIO programs are relocatable. The loader places each program inside a page and adds the offset to its JMP targets, exactly as pico-sdk's `pio_add_program` does.
@@ -509,7 +509,7 @@ One `RM_IHPSG13_1P_512x32` macro (Verilog module `RM_IHPSG13_1P_512x32_c2_bm_bis
 | I2C target | 1–2 | — | about 20 | SDA, SCL on `uio` | START/STOP through `WAIT`. **Clock-stretches while the host prepares data**, which hides host-link latency inside the protocol rules. |
 | WS2812 | 1 | — | 4 | 1 out | pico-examples, unmodified |
 | Logic analyser / replay | 1 | — | 2 | any | `in pins, n` with autopush: capture and replay any protocol |
-| **USB 1.1 LS device** (Tier 1) | 3 | NRZI, STUFF 6, CRC16 and CRC5, DPLL period 40, SE0 | about 45 | D+, D− on `uio` + 1.5k pull-up on D− | See below. Needs the 64-word IMEM, so it is at risk at 32 words (§15). |
+| **USB 1.1 LS device** (Tier 1) | 3 | NRZI, STUFF 6, CRC16 and CRC5, DPLL period 40, SE0 | about 45 | D+, D− on `uio` + 1.5k pull-up on D− | See below. Needs the 64-word IMEM, which the shipped chip has (§15). |
 | **10BASE-T TX** (Tier 1) | 1 | Manchester, DIFF, CRC32 | about 15 | TD+, TD− + resistors and magnetics (Pico-10BASE-T style) | See below |
 | CAN 2.0A (Tier 2) | 2 | STUFF 5 same, CRC15, DPLL | about 30 | TX, RX through a transceiver Pmod | Arbitration: compare the TX bit with the RX pin every bit |
 | 10BASE-T RX (Tier 2) | 1 | Manchester decoder, CRC32 | about 10 | 1 in | Needs an external comparator front-end |
@@ -520,11 +520,11 @@ One `RM_IHPSG13_1P_512x32` macro (Verilog module `RM_IHPSG13_1P_512x32_c2_bm_bis
 Each SM runs independently with its own clock divider, so up to three protocols run at once on the shipped chip (four on a 4-SM build). Four things limit the mix:
 
 - **Engines.** Most protocols need one. A full-duplex UART needs two (TX and RX), CAN needs two, and USB needs three.
-- **Instruction memory.** The shipped chip has 32 instructions (64 in two pages of 32 on a 64-word build, where each SM runs from one page). SMs can share one copy of a program, so three UART transmitters on three pins use 4 instructions in total.
+- **Instruction memory.** The shipped chip has 64 instructions in two pages of 32, and each SM runs from one page. SMs can share one copy of a program, so three UART transmitters on three pins use 4 instructions in total.
 - **Pins.** There are 19 physical protocol pins (§5).
 - **Host link.** About 1.2–1.8 MB/s (§6), shared by every SM.
 
-These mixes were planned for 4 SMs and 64 words. On the shipped 3-SM, 32-word chip, any 3 of the protocols run together within 32 instructions; USB needs the 64-word build.
+These mixes were planned for 4 SMs and 64 words. On the shipped 3-SM, 64-word chip, any 3 of the one-SM protocols run together. USB needs all three SMs, so it runs alone.
 
 | Example mix | SMs | Instructions (estimate) |
 | --- | --- | --- |
@@ -584,6 +584,26 @@ That's about 43% of the 1.225 mm² 8x4 area, which leaves headroom under the tem
 | 2 / 64 | about 0.32 mm² | 54% | 75 |
 
 The owner chose **3 SMs and 32 words** as the shipped chip. Next, RTL wire reductions (shared shifters, a slimmer register read mux, less debug read-back) aim to bring back 64 words, which USB LS needs. The LCUs (block 5) must fit in the remaining routing headroom.
+
+**64-word result (2026-12-08).** Block 4 made three wire reductions in `pio_block` that do not change its behaviour:
+
+- each engine has one shared ISR shifter and one shared OSR shifter;
+- one shared thermometer mask replaces the per-use copies;
+- the register read-back is multiplexed per SM inside `pio_block`, so the top gets one debug word per SM instead of every register. This cut the wires from `pio_block` to the top from 746 to 296 at 3/64.
+
+Each reduction was checked against the version before it by random differential simulation, the lockstep, and a Sonnet checker's own proof and mutants ([docs/ai-usage.md](docs/ai-usage.md)). With these reductions, the 3-SM, 64-word chip routes. Global routing runs with congestion not allowed and LibreLane's layer adjustment at 0.15 (`src/config.json`).
+
+| | 3 SMs / 32 words (main, block 3) | 3 SMs / 64 words (block 4 trial) |
+| --- | --- | --- |
+| Utilisation | 41.4% | 46.1% |
+| Cell area | 0.500 mm² | 0.557 mm² |
+| Setup worst slack, typical | +2.55 ns | +1.59 ns |
+| Setup worst slack, fast | +7.38 ns | +6.83 ns |
+| Setup worst slack, slow | −5.92 ns | −7.24 ns (about 42 MHz) |
+| Hold worst slack | +0.044 ns | +0.095 ns |
+| Max-slew violations, typical | 8 | 9 |
+
+The trial passed GDS, precheck, Magic DRC and LVS. Its GL test failed only because the tests still expected 32 words; they were converted in block 4. On these numbers, and because the owner had named 64 words as the follow-up, the orchestrator ruled under the owner's delegation that the chip ships **3 SMs and 64 words** (`HWCFG` 0x20400304). The question of 4 SMs stays closed, because the routing headroom left over goes to the LCUs (block 5).
 
 **Timing result (2026-12-05).** Before layout the longest logic path is about 8.5 ns at the slow corner; after layout it was about 29 ns, because area-mapped synthesis leaves weak cells driving long wires across the 1.7 mm die. Timing-driven placement, wire-length repair (400 µm) and post-route timing repair fixed most of that. At a 16.67 ns (60 MHz) clock:
 
@@ -713,8 +733,8 @@ docs/                     # PLAN.md, info.md, architecture, ISA, verification wr
 
 | Tier | Scope | Rule |
 | --- | --- | --- |
-| **0 (must ship)** | 3 SMs (4 did not route, §15), a 32-word IMEM, base ISA, host link, pins with open-drain, debug. UART, SPI and I2C (controller and target), WS2812 and logic-analyser programs. V1–V7. GDS, precheck and GL passing at ≥50 MHz (signed off at the typical corner: 60 MHz with 2 ns to spare; the slow corner reaches about 43 MHz, §15). | Never at risk |
-| **1 (should)** | 64-word IMEM through wire reductions. Slow-corner closure at 50 MHz or better. LCU, plus USB LS device and 10BASE-T TX in simulation. 60 MHz closure. | Behind gates |
+| **0 (must ship)** | 3 SMs (4 did not route, §15), a 64-word IMEM (32 at the week-3 gate, back to 64 after the block 4 wire reductions), base ISA, host link, pins with open-drain, debug. UART, SPI and I2C (controller and target), WS2812 and logic-analyser programs. V1–V7. GDS, precheck and GL passing at ≥50 MHz (signed off at the typical corner: 60 MHz with about 1.6 ns to spare; the slow corner reaches about 42 MHz, §15). | Never at risk |
+| **1 (should)** | Slow-corner closure at 50 MHz or better. LCU, plus USB LS device and 10BASE-T TX in simulation. 60 MHz closure. | Behind gates |
 | **2 (could)** | CAN, 10BASE-T RX, FPGA demo video, formal miter against a separate spec engine. SRAM elastic FIFOs (dropped at the block 3 gate, §15; only with a custom PDN flow and spare routing). | Only with slack |
 
 | Week | Dates | Deliverables |
