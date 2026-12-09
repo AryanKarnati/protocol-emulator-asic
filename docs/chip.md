@@ -373,7 +373,7 @@ The Model & tests lane provides `pgsim chip-serve`, so the host library can be t
 | `reset` | `ok` | Reset, as if `rst_n` had been low for one cycle. Every state element except IMEM returns to its §10 reset value, including the host-link synchronisers (idle) and the MISO shift register. IMEM keeps its contents. The cycle count keeps counting. |
 | `quit` | `ok` | Reply, then exit with status 0 |
 
-Options: `--num-sms N` (default 3), `--imem-depth D` (32 or 64, default 32; at 32, PAGE stays 0), `--sck-half H` (SCK high and low phases in cycles, default 3), `--cs-setup S` (default 4) and `--cs-gap G` (default 4). `--num-sms` takes 1 to 4, `--imem-depth` 32 or 64, and the others any integer ≥ 1. Values that break §6.6 are allowed, because the result is still defined. A bad option prints usage on stderr and exits with status 2. A malformed or unknown command, including a missing or extra argument or bad hex, gets the one-line reply `err <reason>`, and the server keeps running.
+Options: `--num-sms N` (default 3), `--imem-depth D` (32 or 64, default 64, the shipped chip; at 32, PAGE stays 0), `--sck-half H` (SCK high and low phases in cycles, default 3), `--cs-setup S` (default 4) and `--cs-gap G` (default 4). `--num-sms` takes 1 to 4, `--imem-depth` 32 or 64, and the others any integer ≥ 1. Values that break §6.6 are allowed, because the result is still defined. A bad option prints usage on stderr and exits with status 2. A malformed or unknown command, including a missing or extra argument or bad hex, gets the one-line reply `err <reason>`, and the server keeps running.
 
 ## 13. Exit checks for block 3
 

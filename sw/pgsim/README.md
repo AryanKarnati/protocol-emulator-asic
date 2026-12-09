@@ -164,10 +164,11 @@ IMEM reason does not change again. The RTL must do the same: the block 2 lockste
 ## Whole-chip model (`chip-serve`)
 
 `pgsim chip-serve` runs the whole-chip model (`chip.ml`, chip.md sections 6 to 12) as a line server
-for the host library. Its defaults are the shipped chip: `--num-sms 3 --imem-depth 32`, which reads
-HWCFG `0x10200304`. `--num-sms` takes 1 to 4 and `--imem-depth` takes 32 or 64. With a 32-word IMEM,
+for the host library. Its defaults are the shipped chip: `--num-sms 3 --imem-depth 64`, which reads
+HWCFG `0x20400304`. `--num-sms` takes 1 to 4 and `--imem-depth` takes 32 or 64. With a 32-word IMEM,
 writes to words 32 to 63 have no effect and EXT reads 0, so the program in words 0 to 31 always runs
-from page 0. The 4-SM, 64-word chip of the block 3 exit checks is `--num-sms 4 --imem-depth 64`.
+from page 0; that is the 32-word build, `--imem-depth 32`, reading `0x20200304`. The 4-SM, 64-word chip
+of the block 3 exit checks is `--num-sms 4 --imem-depth 64`.
 
 ## Not modelled
 

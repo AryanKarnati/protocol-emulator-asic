@@ -4,9 +4,12 @@
 
 open Polyglot_chiplock
 
-(* The configurations the CI run covers: the shipped chip (3 SMs, 32 words), the 4-SM, 64-word chip
-   of the block 3 exit checks, and 3 SMs with 64 words (block 4, wire reductions: docs/protocols.md
-   2.4, the check that the restructured RTL is unchanged). *)
+(* The configurations the CI run covers, all of them clean-case configs: the shipped chip (3 SMs, 64
+   words in two pages, HWCFG 0x20400304), the 32-word build of the same 3 SMs (the depth-32 mutants
+   need it: IMEM aliasing, EXT stored at depth 32, the page fetch at depth 32), and the 4-SM, 64-word
+   chip of the block 3 exit checks. The absent-SM mutants need a 3-SM config, and both 3-SM configs
+   have one (SM3 is absent). The list order is the block 3 order: the mutant loop's run time depends
+   on it, and one timing run (under load) with the shipped config first took longer. *)
 let configs = [ 3, 32; 4, 64; 3, 64 ]
 let clean_cases = 4
 let cycles = 3000
@@ -86,5 +89,5 @@ let () =
     (List.filter (fun n -> List.mem n triage_only) !missed);
   if unexpected <> []
   then failwith ("chip mutants not caught in the CI budget: " ^ String.concat " " unexpected);
-  print_endline "chip lockstep: clean cases pass at 3 SMs and 32 words and at 4 SMs and 64 words; the chip mutants not in triage_only are caught"
+  print_endline "chip lockstep: clean cases pass at 3 SMs and 64 words (shipped), 3 SMs and 32 words, and 4 SMs and 64 words; the chip mutants not in triage_only are caught"
 ;;

@@ -131,8 +131,9 @@ let command s (line : string) : string * bool =
 
 (* Parse the options and serve stdin. *)
 let main ?(input = stdin) ?(output = stdout) (argv : string array) : int =
-  (* The shipped chip (chip.md 3 and 8.1): 3 SMs and a 32-word IMEM. *)
-  let num_sms = ref 3 and imem_depth = ref 32 and sck_half = ref 3 and cs_setup = ref 4 and cs_gap = ref 4 in
+  (* The shipped chip (chip.md 3 and 8.1): 3 SMs and a 64-word IMEM in two pages. The 32-word
+     build is --imem-depth 32, and 4 SMs is --num-sms 4. *)
+  let num_sms = ref 3 and imem_depth = ref 64 and sck_half = ref 3 and cs_setup = ref 4 and cs_gap = ref 4 in
   let rec opts = function
     | [] -> Ok ()
     | "--num-sms" :: v :: rest ->
