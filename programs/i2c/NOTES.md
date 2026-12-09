@@ -81,11 +81,17 @@ pgsim. The trace is kept as the record of what pgsim does without it.
   four instructions), with the table words `F780`, `F781`, `FF80`, `FF81` and `mov isr, null` (`A0C3`).
   These are the `set_scl_sda` program's encodings, from pioasm.
 - **Error and resume.** `pio_i2c_check_error` is the SM's IRQ flag (`irq()`). `pio_i2c_resume_after_error`
-  drains the TX FIFO (a no-block PULL, `0x8080`, each), jumps to the entry (`JMP 12`, the wrap bottom), and
+  drains the TX FIFO (`out null, 32`, `0x6060`, each: the SM has autopull, so a PULL would be a no-op
+  while the OSR is full, as `pio_sm_drain_tx_fifo` handles it), jumps to the entry (`JMP 12`, the wrap bottom), and
   clears the flag. `pio_i2c_wait_idle` clears the TXSTALL flag in FDEBUG and polls it.
 - **Autopush.** `pio_i2c_rx_enable` sets or clears AUTOPUSH in place (`set_autopush`), so the FIFO is not
   flushed.
 - **Pull-ups.** `gpio_pull_up` has no counterpart: the board or the testbench holds the lines high.
+- **Deviations (resume).** After the TX drain, one more `out null, 32` (`0x6060`) runs before the
+  `JMP 12`. The drain leaves the last drained word in a full OSR (the autopull refill, engine.md R5),
+  and the entry's `out x, 6` would read it as a command. When the OSR is already empty, the OUT stalls
+  and the JMP's INSTR write replaces it (engine.md H7). Observed in the absent-NACK test: after the drain
+  DBG_CNT = `0x07000008`, OSR count 0 (full), so the extra OUT ran. This is not in the C code.
 - **Deviations.** The `sm_config` object is replaced by `init` arguments. The pins are set after `init`
   (the SM is disabled for both). `i2c_bus_scan.c` and the 10-bit addressing are not ported.
 

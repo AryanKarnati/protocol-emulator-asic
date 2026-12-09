@@ -124,10 +124,16 @@ class PioI2c(object):
                 return
 
     def _resume_after_error(self):
-        """pio_i2c_resume_after_error: drain the TX FIFO (a PULL no-block each), jump to the wrap
-        bottom, clear the flag."""
+        """pio_i2c_resume_after_error: drain the TX FIFO, jump to the wrap bottom, clear the flag.
+        The drain is out null, 32 (0x6060), as pio_sm_drain_tx_fifo does when SHIFTCTRL.AUTOPULL is
+        set: with autopull on, a PULL is a no-op while the OSR is full (engine.md R4). This SM always
+        has autopull, so the drain never uses PULL noblock."""
         while self.sm.tx_fifo() > 0:
-            self.sm.exec(0x8080)  # pull noblock: discards one TX word
+            self.sm.exec(0x6060)  # out null, 32: discards one TX word (via the OSR)
+        # One more out null, 32. After the drain the OSR can still be full: autopull refilled it with the
+        # last drained word (engine.md R5), and the entry's out x, 6 would read that word as a command.
+        # If the OSR is empty this OUT stalls, and the JMP below replaces the latch (engine.md H7).
+        self.sm.exec(0x6060)
         self.sm.exec(0x0000 | (self.prog.offset + self.prog.program.wrap_target))  # back to the entry point
         self.chip.irq_clear(1 << self.sm_index)
 

@@ -34,7 +34,7 @@ GL_SUBSET = {
     "test_rx_burst_clk4",
     "test_reset_mid_frame",
     "test_reset_mid_program",
-    "test_program_ignores_ext",
+    "test_program_page1_runs",
     "test_sm3_absent",
 }
 
@@ -92,7 +92,7 @@ def sm(n, off):
 
 # Reset values (chip.md 8.1, engine.md R0)
 ID_VALUE = 0x504C4754
-HWCFG_VALUE = 0x1020_0304  # FIFO depth 4, 3 SMs, IMEM depth 32, no LCU, no SRAM, version 1
+HWCFG_VALUE = 0x2040_0304  # FIFO depth 4, 3 SMs, IMEM depth 64, no LCU, no SRAM, version 2 (chip.md 8.1)
 # SM3 is absent (chip.md 8.1, 9.3): its bits in STATUS and FSTAT read 0.
 STATUS_RESET = 0x70  # TXNFULL[2:0] = 1 (TX empty), TXNFULL[3] = 0 (absent), RXNEMPTY = 0
 FSTAT_RESET = 0x0700_0700  # TXEMPTY and RXEMPTY for SMs 0 to 2
@@ -532,8 +532,8 @@ async def test_rw_masks_and_unmapped(dut):
         (sm(0, O_EXECCTRL), 0xFFFF_FFFF, 0x7FFF_FF9F, EXECCTRL_RESET),
         (sm(0, O_SHIFTCTRL), 0x3FFF_0000, 0x3FFF_0000, SHIFTCTRL_RESET),
         (sm(0, O_PINCTRL), 0xA5A5_A5A5, 0xA5A5_A5A5, PINCTRL_RESET),
-        # EXT has no PAGE bit with IMEM depth 32 (chip.md 8.1): reads 0 whatever is written.
-        (sm(0, O_EXT), 0xFFFF_FFFF, 0, 0),
+        # EXT.PAGE is bit 0 at IMEM depth 64 (chip.md 8.1, 9.2): the other bits read 0.
+        (sm(0, O_EXT), 0xFFFF_FFFF, 0x1, 0),
     ]
     for addr, wr, want, restore in rows:
         await link.write(addr, wr)
@@ -554,7 +554,8 @@ async def test_rw_masks_and_unmapped(dut):
     check(link, "IMEM[5] reads 0 after a write", await link.reg(imem(5)), 0)
 
     # Unmapped and write-only registers: reads 0, writes ignored.
-    for addr in [0x0FC, A_DBG_CTRL, sm(0, O_LCU), sm(0, O_LCU + 0x0C), 0x300, 0x3FC]:
+    # 0x064 follows DBG_CTRL (0x060, block 4) and is unmapped in block 4 (chip.md 8.1).
+    for addr in [0x0FC, 0x064, sm(0, O_LCU), sm(0, O_LCU + 0x0C), 0x300, 0x3FC]:
         await link.write(addr, 0xFFFF_FFFF)
         check(link, f"unmapped/absent {addr:#05x} reads 0", await link.reg(addr), 0)
     for addr in [A_IRQ_FORCE, txf(0), imem(0)]:
@@ -653,56 +654,59 @@ async def test_program_runs(dut):
 
 
 @chip_test
-async def test_imem_depth32_high_writes_ignored(dut):
-    """IMEM depth 32 (chip.md 8.1, engine.md 9): IMEM[k] is in the register map for k < depth
-    only, so a write to word 32 + j has no effect, and word j keeps its value. Forced JMPs set
-    PC (engine.md F1), and INSTR reads the word at the PC, so the words are checked directly.
-    EXT.PAGE does not change the fetch address."""
+async def test_imem_depth64_both_pages_stored(dut):
+    """IMEM depth 64 (chip.md 8.1, engine.md 9): IMEM[k] is in the register map for k < 64, and
+    the fetch address is {PAGE, PC}. Words 0 to 31 are page 0 and words 32 to 63 are page 1.
+    Each page holds its own words, so a write to word 32 + j does not change word j, and EXT.PAGE
+    selects the page that INSTR reads. Forced JMPs set PC (engine.md F1). INSTR reads the word at
+    {PAGE, PC}, as in the earlier tests. IMEM is write-only and reads 0 (chip.md 8.1)."""
     link = await start(dut)
-    await link.write(imem(0), *PINSDEMO)  # words 0..2
-    await link.write(imem(31), 0xE101)
-    await link.write(imem(32), 0xE11F)  # would be word 0
-    await link.write(imem(33), 0xE11F)  # would be word 1
-    await link.write(imem(63), 0xE11F)  # would be word 31
-    await link.write(sm(0, O_EXT), 1)  # PAGE is ignored at depth 32
-    for pc, want in [(0, PINSDEMO[0]), (1, PINSDEMO[1]), (2, PINSDEMO[2]), (31, 0xE101)]:
+    page1 = [0xE11F, 0xE101, 0xE115]  # words 32..34: distinct from page 0 words 0..2
+    await link.write(imem(0), *PINSDEMO)  # page 0, words 0..2
+    await link.write(imem(31), 0xE101)  # the last word of page 0
+    await link.write(imem(32), *page1)  # page 1, words 32..34
+    await link.write(imem(63), 0xE11F)  # the last word of page 1
+    check(link, "IMEM[32] reads 0 (write-only)", await link.reg(imem(32)), 0)
+    checks = [
+        (0, 0, PINSDEMO[0]), (0, 1, PINSDEMO[1]), (0, 2, PINSDEMO[2]), (0, 31, 0xE101),
+        (1, 0, page1[0]), (1, 1, page1[1]), (1, 2, page1[2]), (1, 31, 0xE11F),
+    ]
+    for page, pc, want in checks:
+        await link.write(sm(0, O_EXT), page)  # PAGE is live at depth 64
         await link.write(sm(0, O_INSTR), pc)  # forced JMP pc (0x0000 | pc), SM disabled
         await settle(dut)
-        check(link, f"ADDR after the forced JMP {pc}", await link.reg(sm(0, O_ADDR)), pc)
-        check(link, f"INSTR at PC {pc}: word {pc} unchanged by the writes to {pc + 32}",
-              await link.reg(sm(0, O_INSTR)), want)
-    # Words 32..63 are not in the map: reads give 0 and writes were ignored above.
-    check(link, "IMEM[32] reads 0", await link.reg(imem(32)), 0)
+        check(link, f"ADDR after the forced JMP {pc} (page {page})", await link.reg(sm(0, O_ADDR)), pc)
+        check(link, f"EXT.PAGE reads {page}", await link.reg(sm(0, O_EXT)), page)
+        check(link, f"INSTR at page {page}, PC {pc}", await link.reg(sm(0, O_INSTR)), want)
+    await link.write(sm(0, O_EXT), 0)
 
 
 @chip_test
-async def test_program_ignores_ext(dut):
-    """At IMEM depth 32 the program in words 0..2 runs whatever EXT.PAGE says (engine.md 9).
-    EXT reads 0, and writes to it, including while the program runs, change nothing."""
+async def test_program_page1_runs(dut):
+    """At IMEM depth 64 the program at words 32..34 runs when EXT.PAGE = 1 (engine.md 9). Words
+    0..2 hold a different program, which must not run. The pins follow page 1's program:
+    1, 30, 21 (the PINSDEMO sequence). EXT.PAGE is set before the SM is enabled."""
     link = await start(dut)
     pads = Pads(dut)
     link.edge_fn = lambda: pads.edge
-    await link.write(imem(0), *PINSDEMO)
+    await link.write(imem(0), 0xE102, 0xE104, 0xE108)  # page 0: pins 2, 4, 8 (must not run)
+    await link.write(imem(32), *PINSDEMO)  # page 1: pins 1, 30, 21
     await link.write(sm(0, O_CLKDIV), 0x0001_0000)  # INT 1: one tick per cycle
     await link.write(sm(0, O_EXECCTRL), wrap(2))
     await link.write(sm(0, O_PINCTRL), PINCTRL_SET_BASE8)
     await link.write(sm(0, O_EXT), 1)
-    check(link, "EXT0 reads 0 with IMEM depth 32", await link.reg(sm(0, O_EXT)), 0)
-    check(link, "INSTR0 reads word 0 (PC 0, PAGE ignored)", await link.reg(sm(0, O_INSTR)), PINSDEMO[0])
+    check(link, "EXT0 reads 1 at depth 64", await link.reg(sm(0, O_EXT)), 1)
+    check(link, "INSTR0 reads page 1 word 0 (PAGE 1)", await link.reg(sm(0, O_INSTR)), PINSDEMO[0])
     first = pads.edge
     await link.write(A_CTRL, 0x1)
-    for _ in range(3):
-        await ClockCycles(dut.clk, 10)
-        await link.write(sm(0, O_EXT), 1)
-        await ClockCycles(dut.clk, 10)
-        await link.write(sm(0, O_EXT), 0)
+    await ClockCycles(dut.clk, 60)
     t = steps(pads, first, 0, 0x1F)
     vals = [v for _, v in t]
     check(link, "pins before the first instruction", vals[0], 0)
-    check_cycle("program in words 0..2 with EXT toggled", vals[1:], [1, 30, 21])
+    check_cycle("page 1 program (words 32..34) runs with PAGE = 1", vals[1:], [1, 30, 21])
     if len(vals) < 20:
         raise AssertionError(f"program ran only {len(vals) - 1} steps")
-    check_gaps("program in words 0..2 with EXT toggled", [e for e, _ in t[1:]], 2)
+    check_gaps("page 1 program runs with PAGE = 1", [e for e, _ in t[1:]], 2)
     pads.stop()
 
 

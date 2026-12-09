@@ -6,22 +6,36 @@
 
      spi_sck  = ui_in[5], spi_mosi = ui_in[6], spi_cs_n = ui_in[7], spi_miso = uo_out[7]
      ext_ui   = ui_in[4:0], the external levels of pins 16 to 20
-     ext_uio  = the level of each uio pad that the chip does not drive (1 = pulled up)
+     ext_uio  = the far end's drive on each uio pad: 1 = released (pulled up), 0 = pulled low
 
-   A uio pad that the chip drives (uio_oe = 1) shows the chip's level, including a 0 from
-   open-drain. Any other pad shows ext_uio. This is the pad rule of engine.md R1.
+   Every uio pad is an open-drain wired AND: the pad level is the chip's driver
+   (uio_oe ? uio_out : 1) AND the far end (ext_uio), with a pull-up to 1. A pad the
+   chip drives push-pull with uio_oe = 1 and a 1 reads 1 only while ext_uio is 1, so
+   a test that wants the chip's level alone keeps ext_uio at 0xFF. This is the pad rule
+   of engine.md R1 at the chip level.
+
+   The protocol tests (test_proto_*.py) also need the far-end and bus levels as single
+   bits for the VCD that sigrok-cli decodes. The probe_* wires are those bits. The
+   VCD is written only when the test is built with -DVCD_DUMP (make PROTO=1), and then
+   it holds this module's own signals only.
 */
 module tb ();
 
-  // Dump the signals to a FST file. You can view it with gtkwave or surfer.
+  // Dump the signals. FST by default (view with gtkwave or surfer). With -DVCD_DUMP the
+  // dump is a VCD of this module's own signals, for sigrok-cli (test/sigrok_check.py).
   // At gate level (GATES=yes defines GL_TEST) only the testbench's own pins are dumped:
   // a full dump of every gate net over a whole run is too large.
   initial begin
+`ifdef VCD_DUMP
+    $dumpfile("tb.vcd");
+    $dumpvars(1, tb);
+`else
     $dumpfile("tb.fst");
 `ifdef GL_TEST
     $dumpvars(1, tb);
 `else
     $dumpvars(0, tb);
+`endif
 `endif
     #1;
   end
@@ -39,8 +53,26 @@ module tb ();
   wire [7:0] uo_out;
   wire [7:0] uio_out;
   wire [7:0] uio_oe;
-  wire [7:0] uio_in = (uio_oe & uio_out) | (~uio_oe & ext_uio);
+  wire [7:0] uio_in = ((uio_oe & uio_out) | ~uio_oe) & ext_uio;  // bitwise: uio_oe ? uio_out : 1
   wire       spi_miso = uo_out[7];
+
+  // One-bit probes for the protocol tests' VCD (pins as protocols.md section 3 numbers them).
+  wire probe_uart_tx = uo_out[4];   // pin 12
+  wire probe_ws2812  = uo_out[5];   // pin 13
+  wire probe_spi_sck = uo_out[0];   // pin 8
+  wire probe_spi_mosi = uo_out[1];  // pin 9
+  wire probe_spi_miso = ui_in[0];   // pin 16 (SPI controller MISO)
+  wire probe_i2c_sda = uio_in[0];   // pin 0 (the bus, after the wired AND)
+  wire probe_i2c_scl = uio_in[1];   // pin 1
+  wire probe_uart_rx = ui_in[3];    // pin 19 (uart_rx input, driven by the far end through ext_ui)
+  // spi_target (protocols.md 3): SCK 16, MOSI 17, CS_N 18 (ui_in[2:0]), MISO 10 (uo_out[2])
+  wire probe_spit_sck  = ui_in[0];  // pin 16
+  wire probe_spit_mosi = ui_in[1];  // pin 17
+  wire probe_spit_cs   = ui_in[2];  // pin 18
+  wire probe_spit_miso = uo_out[2]; // pin 10
+  // i2c_target (protocols.md 3): SDA 2 (uio[2]), SCL 3 (uio[3]); the bus after the wired AND
+  wire probe_i2t_sda = uio_in[2];
+  wire probe_i2t_scl = uio_in[3];
 
   tt_um_aryankarnati_polyglot user_project (
       .ui_in  (ui_in),    // Dedicated inputs
