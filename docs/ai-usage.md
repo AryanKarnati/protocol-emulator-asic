@@ -177,3 +177,19 @@ Final suite: 80 tests, all passing. 12 tests have their pins decoded by sigrok, 
 
 **Process notes for block 4.** The orchestrator made one mistake of its own. Its first "`dune test` exit 0" records read the exit status of `tail`, not of `dune`. A forced re-run exited 1, showing the 37 failures from the RTL-B commit above. Since then every exit code has been captured to a file, never through a pipe. The chip lockstep CI test also grew to about 80 minutes of CPU as configurations and mutants were added. The cause was a directed case run against every mutant, and four mutants that CI is known not to catch, each running its full budget. The fix skips those four in CI; `chip_cli` still runs them, as chip.md §13 records. Slow directed cases now run only against mutants in their register family. The test fell to 341 s, and every other mutant must still be caught for it to pass.
 
+
+## Block 5 rulings (delegated)
+
+These are in the block 5 contract ([lcu.md](lcu.md) §10), which the orchestrator wrote from DESIGN §10.
+
+1. **The LCU registers live inside `pio_block`.** The register block passes host writes in through one shared port (38 wires) instead of about 240 wires of configuration levels for three SMs. Routing, not area, has limited the chip since the block 3 gate.
+2. **The enable bits are written only by `set lcu`.** They read back in `LCU_CFG`[27:24], and the host sets them with a forced `set lcu`, so one place owns them.
+3. **A coded OUT that sends a stuff bit never stalls and never shifts the OSR.** For autopull it counts as a non-OUT tick, so it may refill. Otherwise a packet whose last data bits complete a run could not send its final stuff bit once the OSR and the TX FIFO were empty.
+4. **Virtual pin 28 is STUFF_DUE**, so a program can test for that final stuff bit with `jmp pin` before an end of packet. DESIGN had pins 28 to 31 reserved.
+5. **The RX input reuses the engine's input path** (engine.md R1), with the same registers and synchronisers as `in pins`. No new synchronisers are added.
+6. **A staging overrun drops the bit and sets ERR.** DESIGN did not say.
+7. **SM_RESTART and the FIFO flush leave the LCU alone.** Only CLR resets it.
+8. **DPLL and Manchester thresholds in integers.** The NRZ sample is taken at the first cycle with phase ≥ PERIOD/2. A Manchester edge is accepted when 64·T > 3·PERIOD and a violation is declared at 64·T ≥ 5·PERIOD: DESIGN's ¾ and 1¼, with PERIOD in 1/16 cycle.
+9. **A raw `out pins, 1` also feeds the TX CRC** when CRC_EN is set, so SPI-style links (SD cards, CRC7) get the CRC without the line coder.
+
+The orchestrator checked §5's CRC algorithm, as written in the contract, against the five catalogue check values and `zlib.crc32` before committing it. The Model lane checks them again independently.

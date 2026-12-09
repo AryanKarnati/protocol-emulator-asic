@@ -9,6 +9,8 @@ This contract fixes what block 3 builds: the host link, the register block, the 
 
 **Block 4 changes** ([protocols.md](protocols.md) §2): `DBG_CTRL` HALT and STEP (§8.1, engine.md §10), the new `PAD_INV` register (§8.1, §9.2), and `HWCFG` version 2. Everything else here is unchanged.
 
+**Block 5 changes** ([lcu.md](lcu.md)): the LCU behind the `lcu` parameter, its registers at +0x1C to +0x28, virtual pins 24 to 31, and `HWCFG` version 3. Where this document says the LCU is absent, that now holds only with `lcu = false`.
+
 ## 1. Sources, in order
 
 1. This document, then [engine.md](engine.md) for everything inside `pio_block`.
@@ -243,14 +245,14 @@ Per-SM block, offsets from 0x200 + 0x40n:
 | +0x10 | `INSTR` | RW | | Write: [15:0] is a forced instruction. Read: [15:0] `dbg_instr`n, the word at the PC (RP2040 `SMx_INSTR`). |
 | +0x14 | `PINCTRL` | RW | `0x14000000` | `0xFFFFFFFF` (RP2040 layout) |
 | +0x18 | `EXT` | RW | 0 | [0] PAGE. Live in the shipped chip (64 words). With IMEM depth 32 the mask is 0. |
-| +0x1C to +0x28 | `LCU_*` | | | Block 5. Read 0, ignore writes. |
+| +0x1C to +0x28 | `LCU_*` | RW | 0 | [lcu.md](lcu.md) §2. With `lcu = false`: read 0, ignore writes. |
 | +0x2C | `DBG_X` | R | | `dbg_x`n |
 | +0x30 | `DBG_Y` | R | | `dbg_y`n |
 | +0x34 | `DBG_ISR` | R | | `dbg_isr`n |
 | +0x38 | `DBG_OSR` | R | | `dbg_osr`n |
 | +0x3C | `DBG_CNT` | R | | `dbg_cnt`n |
 
-`HWCFG` = [5:0] FIFO depth 4, [11:8] number of SMs, [22:16] IMEM depth, [24] LCU present (0), [25] SRAM present, [31:28] version 2. Every other bit is 0. (Version 1 was block 3; version 2 adds `DBG_CTRL` and `PAD_INV`.)
+`HWCFG` = [5:0] FIFO depth 4, [11:8] number of SMs, [22:16] IMEM depth, [24] LCU present (the `lcu` parameter), [25] SRAM present, [31:28] version 3. Every other bit is 0. (Version 1 was block 3; version 2 adds `DBG_CTRL` and `PAD_INV`; version 3 is block 5, [lcu.md](lcu.md) §1.)
 
 **Absent SMs** (n ≥ number of SMs): the SMn block reads 0 and ignores writes. So do their bits in `CTRL`, `DBG_CTRL`, `TXFn` and `RXFn`. Their bits in `FSTAT`, `FLEVEL`, `FDEBUG`, STATUS and the `HOST_IRQ` sources are 0.
 
@@ -298,7 +300,7 @@ An absent SM's `RXFn` reads 0 and sets nothing.
 
 ### 9.1 Input vector
 
-`pio_block.pins_in` = `{8'b0, ui_in, uo_out, uio_in}`. This vector is the pad value the engines see. Nothing inside the chip replaces it with the engines' own output registers. A pin whose direction bit is set still reads this vector, so a released open-drain pin reads the external level, and pins 14 and 15 read HOST_IRQ and MISO while those claim the pad. Pins 0 to 7 are `uio_in`, 8 to 15 are this cycle's `uo_out` (DESIGN §5: reading an output-only pin returns what is driven), 16 to 23 are `ui_in`, and the virtual pins 24 to 31 are 0.
+`pio_block.pins_in` = `{8'b0, ui_in, uo_out, uio_in}`. This vector is the pad value the engines see. Nothing inside the chip replaces it with the engines' own output registers. A pin whose direction bit is set still reads this vector, so a released open-drain pin reads the external level, and pins 14 and 15 read HOST_IRQ and MISO while those claim the pad. Pins 0 to 7 are `uio_in`, 8 to 15 are this cycle's `uo_out` (DESIGN §5: reading an output-only pin returns what is driven), 16 to 23 are `ui_in`, and the virtual pins 24 to 31 are 0 (with `lcu = false`; otherwise [lcu.md](lcu.md) §4.7 replaces them inside each engine).
 
 `pio_block.sync_bypass` = `{8'b0, INPUT_SYNC_BYPASS[23:0]}`.
 

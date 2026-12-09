@@ -32,7 +32,7 @@ If this document seems to contradict the datasheet, stop and report it to the or
 - The host link and the register block. In block 2 the testbench drives the block's configuration and host ports directly.
 - The 64-word IMEM and `EXT.PAGE`. Block 3 adds them (§9).
 - Pad types, open-drain and `HOST_IRQ`.
-- The LCU.
+- The LCU. Block 5 adds it ([lcu.md](lcu.md)).
 - `DBG_CTRL` HALT and STEP. Block 4 adds them (§10).
 - `INLINE_OUT_EN` and `OUT_EN_SEL` (EXECCTRL bits 23:18). Both lanes treat them as 0, and the generator never sets them. They are on the compatibility backlog for block 4.
 - The RP2350-only fields.
@@ -75,6 +75,7 @@ Ports exist for 4 SMs whatever `num_sms` is. For an SM `i ≥ num_sms` there is 
 | `halt` | 4 | level | DBG_CTRL.HALT (§10). (Block 4.) |
 | `step` | 4 | pulse | DBG_CTRL.STEP (§10). (Block 4.) |
 | `dbg_sel` | 4 | level | Bus address bits [5:2] (chip.md §8.1). Selects the word that `dbg_word`i shows. (Block 4.) |
+| `lcu_write` [4], `lcu_reg` [2], `lcu_wdata` [32] | | pulse, level, level | Host write to an LCU register ([lcu.md](lcu.md) §3). Ignored with `lcu = false`. (Block 5.) |
 
 **Outputs**
 
@@ -101,7 +102,7 @@ Ports exist for 4 SMs whatever `num_sms` is. For an SM `i ≥ num_sms` there is 
 - 1 (+0x04 EXECCTRL): `dbg_exec_stalled`i in bit 31, the other bits 0. The register block supplies bits 30:0.
 - 3 (+0x0C ADDR): `dbg_pc`i, zero-extended.
 - 4 (+0x10 INSTR): `dbg_instr`i, zero-extended.
-- 7 to 10 (+0x1C to +0x28, LCU): 0.
+- 7 to 10 (+0x1C to +0x28, LCU): 0 with `lcu = false`. From block 5, with `lcu = true`, the LCU registers ([lcu.md](lcu.md) §3).
 - 11 to 15 (+0x2C to +0x3C): `dbg_x`i, `dbg_y`i, `dbg_isr`i, `dbg_osr`i, `dbg_cnt`i.
 
 The register block's word for SM i is the configuration value OR `dbg_word`i, and its central multiplexer picks among the four SM words.
@@ -228,7 +229,7 @@ Each ruling cites the datasheet text it settles. Items marked V1 are to be check
 
 **R11. Side-set** applies once, on the instruction's first attempt, even if the instruction stalls (§3.2.4 note). It is not repeated on later stalled attempts. The IMEM instruction and the latched instruction each keep their own side-set-done flag, the same split as F3 and F5. A latched instruction is a forced (INSTR) or EXEC one. A new INSTR write, or an OUT/MOV EXEC completing, clears the latch's flag. So a latched instruction never changes the flag of the IMEM instruction it interrupts, and a stalled IMEM instruction's flag never suppresses the latched instruction's side-set.
 
-**R12. Reserved words** run as a NOP and set ILLEGAL. The NOP keeps its delay and side-set field. The list is in DESIGN §9.1, and in block 2 it includes the three LCU extension encodings.
+**R12. Reserved words** run as a NOP and set ILLEGAL. The NOP keeps its delay and side-set field. The list is in DESIGN §9.1, and in block 2 it includes the three LCU extension encodings. From block 5 those three run as [lcu.md](lcu.md) §4 says when the `lcu` parameter is true, and stay reserved when it is false.
 
 **R13. WAIT 1 IRQ** clears its flag in the cycle the condition is seen. That clear goes through H5, so a set in the same cycle wins (§3.4.3.2).
 
