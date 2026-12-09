@@ -43,18 +43,18 @@ VERILOG_SOURCES += $(PWD)/tb.v
 TOPLEVEL = tb
 
 # List test modules to run, separated by commas and without the .py suffix:
-COCOTB_TEST_MODULES = test,test_debug,test_proto_uart,test_proto_ws2812
+COCOTB_TEST_MODULES = test,test_debug,test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_i2c,test_proto_la
 
 # Protocol tests (protocols.md section 5). PROTO=1 builds with VCD dumping of the testbench's
 # own signals (tb.vcd), for the sigrok-cli decodes. `make proto-sigrok` runs each test that
 # records a sigrok expectation on its own (one VCD per test), then decodes its VCD with
 # sigrok_check.py. Without sigrok-cli the decode is skipped; with REQUIRE_SIGROK=1 it fails.
 PROTO_SIM_BUILD = sim_build/proto
-PROTO_SIGROK_TESTS ?= test_uart_tx_115200 test_uart_tx_1000000 test_ws2812_800k test_ws2812_reset
+PROTO_SIGROK_TESTS ?= test_uart_tx_115200 test_uart_tx_1000000 test_ws2812_800k test_ws2812_reset test_uart_rx_115200 test_spi_controller_mode0_1mhz test_i2c_controller_write_100k
 ifeq ($(PROTO),1)
 COMPILE_ARGS += -DVCD_DUMP
 FST =
-COCOTB_TEST_MODULES = test_proto_uart,test_proto_ws2812
+COCOTB_TEST_MODULES = test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_i2c,test_proto_la
 SIM_BUILD = $(PROTO_SIM_BUILD)
 endif
 
@@ -66,10 +66,12 @@ include $(shell cocotb-config --makefiles)/Makefile.sim
 # include, so `make` still runs cocotb's default target.
 .PHONY: proto-sigrok
 proto-sigrok:
-	mkdir -p proto_vcd
+	mkdir -p proto_vcd proto_results
 	for t in $(PROTO_SIGROK_TESTS); do \
 		rm -f results.xml; \
 		$(MAKE) PROTO=1 COCOTB_TEST_FILTER="\.$$t$$" || exit 1; \
+		mv results.xml proto_results/$$t.xml || exit 1; \
 		mv tb.vcd proto_vcd/$$t.vcd || exit 1; \
 		python3 sigrok_check.py $$t || exit 1; \
 	done
+	python3 merge_results.py proto-results.xml proto_results/*.xml

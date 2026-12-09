@@ -22,7 +22,10 @@ from cocotb.triggers import ClockCycles, FallingEdge
 from test import (  # noqa: F401  (re-exported for the protocol modules)
     CLK_PERIOD_PS,
     A_CTRL,
+    A_FDEBUG,
+    A_FLEVEL,
     A_FSTAT,
+    A_IRQ,
     A_PAD_OE,
     A_PAD_OUT,
     A_PAD_IN,
@@ -158,6 +161,47 @@ async def drive_ticks(dut, n):
     """Wait n falling edges of clk. Pin changes made by the host happen at falling edges."""
     for _ in range(n):
         await FallingEdge(dut.clk)
+
+
+# ---------------------------------------------------------------------------
+# Far-end pins. The testbench's external levels are packed buses (ext_ui, ext_uio). A
+# third-party far end (cocotbext-uart, cocotbext-i2c) takes one signal per line with a
+# .value setter, so each line is an ExtBit: a view of one bit of the bus that keeps a shadow
+# copy, so two bits of the same bus can change in the same time step.
+# ---------------------------------------------------------------------------
+_EXT = {}
+
+
+def ext_reset(dut, ui=0x00, uio=0xFF):
+    """Set ext_ui and ext_uio and their shadows (call after start(): start() drives 0 and 0xFF)."""
+    _EXT["ext_ui"] = ui
+    _EXT["ext_uio"] = uio
+    dut.ext_ui.value = ui
+    dut.ext_uio.value = uio
+
+
+class ExtBit:
+    """One bit of ext_ui or ext_uio, as a signal for a far-end model."""
+
+    def __init__(self, dut, signal, bit):
+        self._dut = dut
+        self._signal = signal
+        self._bit = bit
+        self._path = f"{signal}[{bit}]"  # cocotbext loggers read _path
+
+    @property
+    def value(self):
+        return (_EXT[self._signal] >> self._bit) & 1
+
+    @value.setter
+    def value(self, v):
+        cur = _EXT[self._signal]
+        cur = (cur | (1 << self._bit)) if int(v) else (cur & ~(1 << self._bit))
+        _EXT[self._signal] = cur
+        getattr(self._dut, self._signal).value = cur
+
+    def setimmediatevalue(self, v):
+        self.value = v
 
 
 # ---------------------------------------------------------------------------

@@ -64,6 +64,7 @@ module tb ();
   wire probe_spi_miso = ui_in[0];   // pin 16 (SPI controller MISO)
   wire probe_i2c_sda = uio_in[0];   // pin 0 (the bus, after the wired AND)
   wire probe_i2c_scl = uio_in[1];   // pin 1
+  wire probe_uart_rx = ui_in[3];    // pin 19 (uart_rx input, driven by the far end through ext_ui)
 
   tt_um_aryankarnati_polyglot user_project (
       .ui_in  (ui_in),    // Dedicated inputs
