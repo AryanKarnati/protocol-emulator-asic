@@ -19,6 +19,7 @@ from cocotbext.i2c import I2cMemory
 cocotb_log = logging.getLogger("cocotb.i2c_test")
 
 from proto_common import (
+    past_budget,
     A_FDEBUG,
     A_FLEVEL,
     A_IRQ,
@@ -129,6 +130,8 @@ class I2cController:
         for _ in range(POLL_LIMIT):
             if (await self.link.status()) & bit:
                 return
+            if past_budget():
+                raise AssertionError(await self._dump("TX room (sim-time budget)"))
         raise AssertionError(await self._dump("TX room"))
 
     async def _error(self):
@@ -148,6 +151,8 @@ class I2cController:
                 return
             if st & bit:
                 break
+            if past_budget():
+                raise AssertionError(await self._dump("TX room (put_or_err, sim-time budget)"))
         else:
             raise AssertionError(await self._dump("TX room (put_or_err)"))
         await self.link.write(txf(self.n), ((data & 0xFFFF) << 16) | (data & 0xFFFF))
@@ -172,6 +177,8 @@ class I2cController:
                 return
             if await self._error():
                 return
+            if past_budget():
+                raise AssertionError(await self._dump("wait_idle (TXSTALL, sim-time budget)"))
         raise AssertionError(await self._dump("wait_idle (TXSTALL)"))
 
     async def _resume_after_error(self):
@@ -180,6 +187,8 @@ class I2cController:
         for _ in range(64):
             if (await self.link.reg(A_FSTAT)) & (TXEMPTY_SM0 << self.n):
                 break
+            if past_budget():
+                raise AssertionError(await self._dump("resume (TX drain, sim-time budget)"))
             await force(self.link, self.n, OUT_NULL_32)
         else:
             raise AssertionError(await self._dump("resume (TX drain)"))
@@ -234,6 +243,8 @@ class I2cController:
         for _ in range(POLL_LIMIT * count + POLL_LIMIT):
             if not (tx_remain or length) or await self._error():
                 break
+            if past_budget():
+                raise AssertionError(await self._dump("read (sim-time budget)"))
             st = await self.link.status()
             if tx_remain and (st & (1 << (4 + self.n))):
                 tx_remain -= 1
