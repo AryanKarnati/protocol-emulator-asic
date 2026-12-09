@@ -74,6 +74,23 @@ let () =
     Stdlib.prerr_endline (Pio_lex.loc_to_string loc ^ ": " ^ msg);
     Stdlib.exit 1
   | progs, global_syms ->
+    (* Polyglot extensions: .page and .lcu are written by the JSON output only. *)
+    if not (String.equal a.fmt "json")
+    then
+      List.iter progs ~f:(fun (p : Pio_asm.out_prog) ->
+        if Option.is_some p.page || Option.is_some p.lcu
+        then
+          Stdlib.prerr_endline
+            ("warning: program " ^ p.name ^ ": .page and .lcu are not written by -o " ^ a.fmt
+             ^ " (use -o json)"));
+    List.iter progs ~f:(fun (p : Pio_asm.out_prog) ->
+      match p.lcu with
+      | Some r when r.period_rounded ->
+        Stdlib.prerr_endline
+          ("warning: program " ^ p.name
+           ^ ": PERIOD is not exact in 16.4; rounded to the nearest 1/16 cycle (LCU_RXCFG PERIOD "
+           ^ Int.to_string r.period ^ ")")
+      | _ -> ());
     (match a.fmt with
      | "json" -> emit (Pio_out.to_json progs global_syms)
      | "hex" ->

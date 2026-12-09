@@ -1,5 +1,5 @@
-(test
- (name test_corpus)
+(tests
+ (names test_corpus test_ext)
  (libraries core pgasm_lib polyglot_isa)
  (preprocess
   (pps ppx_jane))

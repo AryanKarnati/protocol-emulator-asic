@@ -1,0 +1,207 @@
+# Polyglot ISA reference: the assembler extensions
+
+This is the reference for the syntax that `pgasm` accepts beyond pioasm 2.3.1, and for the
+JSON it writes for them. The encodings are fixed by [DESIGN.md](../DESIGN.md) §9.1 and §9.2.
+The semantics are fixed by the LCU contract, [lcu.md](lcu.md), and this document cites its
+sections rather than copying them. Everything else (the PIO version 0 instruction set, the
+syntax, the output formats) is pioasm's, and a program that uses none of the extensions
+assembles byte for byte as pioasm does (sw/pgasm/README.md).
+
+## 1. The extensions at a glance
+
+| Syntax | Encoding (bits 15:0) | Instruction | Semantics |
+| --- | --- | --- | --- |
+| `in lcu, n` | `010 DDDDD 100 nnnnn` | IN, source 100 | lcu.md §4.3 |
+| `mov dst, crc` | `101 DDDDD ddd 00 100` | MOV, source 100 | lcu.md §4.2 |
+| `mov dst, ~crc` | `101 DDDDD ddd 01 100` | MOV, op invert | lcu.md §4.2 |
+| `mov dst, ::crc` | `101 DDDDD ddd 10 100` | MOV, op bit-reverse | lcu.md §4.2 |
+| `set lcu, imm` | `111 DDDDD 011 iiiii` | SET, destination 011 | lcu.md §4.1 |
+
+`DDDDD` is the delay/side-set field (bits 12:8), as for every instruction. The MOV operation
+field is the one pioasm uses for any MOV source, so `~crc` and `::crc` are the same operations as
+for `pins` or `osr`. `in lcu` and `set lcu` are IN and SET forms, so they take the usual
+`side` and `[delay]` (DESIGN.md §9.2). The encodings are reserved in PIO version 1 and in
+blocks without the LCU, so they can never appear by accident (DESIGN.md §9.1).
+
+Two more pieces of the LCU are not syntax, but programs use them:
+
+- A coded `out pins, 1` (lcu.md §4.4). It is the ordinary `out pins, 1` while `TXCODE_EN` is 1.
+- The virtual pins 24 to 31 (lcu.md §4.7). A program reads them with `in pins`, `wait pin`,
+  `jmp pin` and `mov … pins`, as any pin. Pin 28 is `STUFF_DUE`, which lcu.md §4.7 defines.
+
+## 2. `in lcu, n`
+
+- **Syntax.** `in lcu, n`, where `n` is 1 to 32. pgasm rejects 0 as it rejects `in pins, 0`.
+  The encoding stores 32 as 0 (lcu.md §4.3 says a bit count of 0 means 32 in the encoding).
+- **Semantics.** lcu.md §4.3: it stalls with reason 8 until `n` decoded bits are in the staging
+  register, then shifts them into the ISR. The bit order and the autopush rules follow the
+  ordinary IN.
+- **Text.** The JSON instruction text is `in     lcu, 3` and so on, from `Isa.to_string`.
+
+## 3. `mov dst, crc`, `mov dst, ~crc`, `mov dst, ::crc`
+
+- **Syntax.** The destination is any MOV destination that pioasm has. The source is `crc`. The
+  operation is `~` (or `!`) for invert, `::` for bit-reverse, or none. This is the same operand
+  order as pioasm's MOV (`mov osr, ~crc`).
+- **Semantics.** lcu.md §4.2: the source is the CRC register at the start of the cycle.
+- **Text.** The JSON text is `mov    x, ~crc` and so on.
+
+## 4. `set lcu, imm`
+
+- **Syntax.** Either a number or an expression, as for any SET (`set lcu, 0x1F`,
+  `set lcu, 1 | 2`), or **named bits** joined by `|`:
+
+  | Name | Bit of `imm` | Enable bit written (`LCU_CFG`[27:24]) |
+  | --- | --- | --- |
+  | `crc` | 0 | CRC_EN |
+  | `stuff` | 1 | STUFF_EN |
+  | `tx` | 2 | TXCODE_EN (coded `out pins, 1`) |
+  | `rx` | 3 | RX_EN |
+  | `clr` | 4 | CLR (a pulse) |
+
+  The names are case-insensitive. A name may appear once. Names cannot be mixed with numbers
+  in one operand (`crc | 4` is an error), so use `crc | 4` as `set lcu, 5` or as `set lcu,
+  crc | rx`. `tx` and `rx` are also FIFO keywords, and they work as bit names here.
+- **Semantics.** lcu.md §4.1. Every `set lcu` writes all four enable bits from `imm`[3:0], so a
+  bit that is not named becomes 0. `set lcu, clr` therefore turns every enable off, and
+  `set lcu, crc | stuff | tx | rx | clr` turns every enable on and clears the LCU state.
+- **Text.** The JSON text is the number, as in `set lcu, 9` (`crc | rx` is 9).
+
+## 5. `.page n`
+
+- **Syntax.** `.page 0` or `.page 1`, once per program, before the first instruction.
+- **Meaning.** The program is loaded into page `n` of the IMEM, the 32-word page `EXT.PAGE`
+  selects (DESIGN.md §9.3). The page is a property of the program, so every SM that runs it
+  runs it from that page.
+- **JSON.** The key `"page": n` appears only when the directive is given, so programs without it
+  keep pioasm's keys. With the key present:
+  - the program's first word goes to IMEM index `32 × page + load offset`. The load offset is
+    `origin` when `.origin` is given (it is then the offset within the page), and otherwise the
+    loader chooses one;
+  - `wrapTarget`, `wrap` and every JMP target stay relative to the first instruction of the
+    program, as pioasm writes them. The loader adds the load offset to them (pico-sdk's rule),
+    and the hardware reads them within the page. A page changes none of these numbers.
+- **Errors.** `.page must be 0 or 1, not N`; `.page was already specified at …`;
+  `.page must precede any program instructions`; `.page is invalid outside of a program`.
+
+The host library (`sw/host/polyglot.py`) loads a `"page"` program into that page, and refuses
+it on a 32-word chip.
+
+## 6. `.lcu key=value …`
+
+`.lcu` takes protocol parameters and produces the three LCU register values (lcu.md §2, §6).
+The keys are read left to right, with blanks or commas between them. A comment after `;` or
+`//` is ignored. Several `.lcu` lines in one program accumulate, and a key may appear only once.
+
+Values are decimal, `0x` hexadecimal or `0b` binary, up to 32 bits. A bit rate or a clock may
+also use a `k` (× 1000) or `M` (× 1 000 000) suffix, as in `bitrate=1500k` or `clock=60M`.
+
+| Key | Value | Default | Register field |
+| --- | --- | --- | --- |
+| `tx` | `nrz`, `nrzi` or `manchester` (`manch`) | `nrz` | TX_CODE, `LCU_CFG`[1:0] |
+| `rx` | `nrz`, `nrzi` or `manchester` (`manch`) | `nrz` | RX_CODE, `LCU_CFG`[10:9] |
+| `nrzi_ones` | 0 or 1 | 0 | NRZI_ONES, [2]: 0 toggles on a 0 (USB), 1 toggles on a 1 |
+| `manch_inv` | 0 or 1 | 0 | MANCH_INV, [3]: 0 is IEEE 802.3 |
+| `tx_diff` | 0 or 1 | 0 | TX_DIFF, [4] |
+| `stuff_n` | 0 to 7 | 0 (off) | STUFF_N, [7:5]. USB uses 6, CAN and HDLC use 5 |
+| `stuff_same` | 0 or 1 | 0 | STUFF_SAME, [8]: 0 counts 1s (USB, HDLC), 1 counts equal bits (CAN) |
+| `se0` | 0 or 1 | 0 | RX_SE0_EN, [11] |
+| `crc_dir` | `tx` or `rx` | `tx` | CRC_DIR, [12]. Needs `crc_poly` |
+| `crc_poly` | number, up to `crc_width` bits | (none) | `LCU_POLY`, from the catalogue polynomial (§7) |
+| `crc_width` | 1 to 32 | (none) | CRC_WIDTH−1, [17:13] |
+| `crc_refin` | 0 or 1 | 0 | CRC_REFLECT, [18] |
+| `crc_refout` | 0 or 1, equal to `crc_refin` | 0 | (none: the hardware has one reflect bit) |
+| `crc_init` | `0`, `ones`, or the all-ones value of the width | 0 | CRC_INIT_ONES, [19] |
+| `rx_pin` | 0 to 31 | 0 | RX_PIN, `LCU_RXCFG`[4:0] |
+| `clock` | Hz, required | (none) | PERIOD, with `bitrate` |
+| `bitrate` | bit/s, required | (none) | PERIOD, with `clock` |
+| `rx_resync` | 0 or 1 | 0 | RX_RESYNC, [20] |
+| `idle_bits` | 0 to 7 | 0 | IDLE_BITS, [23:21] |
+
+Any CRC key (`crc_poly`, `crc_width`, `crc_refin`, `crc_refout`, `crc_init`, `crc_dir`)
+needs both `crc_poly` and `crc_width`. Without any of them the CRC is unused: CRC_WIDTH−1 and
+`LCU_POLY` are 0, and a program that sets CRC_EN must give the CRC keys.
+
+The enable bits (`LCU_CFG`[27:24]) are never written from `.lcu`. A program sets them with
+`set lcu`, or the host sets them with a forced `set lcu` (lcu.md §2).
+
+### 6.1 CRC hardware form (lcu.md §5)
+
+From the catalogue polynomial `p` and width `w`:
+
+- **refin = 1 (reflected).** `LCU_POLY` is `p` with its low `w` bits reversed, right-aligned.
+  For CRC-16/USB, `0x8005` becomes `0xA001`.
+- **refin = 0 (normal).** `LCU_POLY` is `p << (32 − w)`, left-aligned. For CRC-15/CAN, `0x4599`
+  becomes `0x4599 << 17`.
+
+The reveng check value of `"123456789"` is reproduced by the hardware form for the five rows
+of lcu.md §5 (CRC-5/USB, CRC-16/USB, CRC-32/ISO-HDLC, CRC-15/CAN and CRC-7/MMC). The tests in
+`sw/pgasm/test/test_ext.ml` check this against the table, and the final XOR is the program's
+job (`mov …, ~crc`).
+
+`crc_init` must be 0 or the all-ones value of the width. Any other initial value is not in the
+hardware (lcu.md §6).
+
+### 6.2 PERIOD (RX bit time)
+
+`PERIOD` is the bit time in clock cycles, `clock / bitrate`, in 16.4 fixed point. It is rounded
+to the nearest 1/16 cycle with ties going up: the field is `⌊(32 · clock + bitrate) / (2 · bitrate)⌋`,
+so the value is in units of 1/16 cycle. A non-exact value gets a warning from the command line
+(`PERIOD is not exact in 16.4`).
+
+The field must lie in `2.0` to `65535.9375` cycles, the raw values 32 to 1048575. Examples at
+60 MHz: USB low speed (1.5 Mbit/s) is 40.0; 10BASE-T (10 Mbit/s) is 6.0.
+
+## 7. The LCU_CFG and LCU_POLY values in the JSON
+
+When a program has a `.lcu`, its JSON carries the three register values (lcu.md §2):
+
+```
+"lcu": {"LCU_CFG": 909505, "LCU_POLY": 40961, "LCU_RXCFG": 163842},
+```
+
+These are decimal, as the rest of the JSON. `LCU_CFG` has the bits of §6 (its enable bits are
+0), `LCU_POLY` is the hardware form of §6.1, and `LCU_RXCFG` is `rx_pin | PERIOD << 8`.
+`LCU_CRC` is not written: it is runtime state.
+
+## 8. Other output
+
+`-o hex`, `-o python` and `-o c-sdk` do not write `.page` or `.lcu`. pgasm warns when a
+program with them is written in those formats. Use `-o json` for an LCU program.
+
+The JSON instruction text of an extension instruction is written by `Isa.to_string`. A `.word`
+with an extension encoding is still "reserved", as pioasm writes it.
+
+## 9. Errors
+
+Every error names the line and column. The messages are:
+
+- `set lcu bit 'NAME' is given twice`; `expected a set lcu bit name (crc, stuff, tx, rx or clr)`
+  (a number after a name, as in `crc | 4`).
+- `'in' bit count must be >= 1 and <= 32`, and the pioasm messages for `set` and `mov`.
+- `.page must be 0 or 1, not N`; `.page was already specified at …`;
+  `.page must precede any program instructions`.
+- `.lcu: unknown key 'K' (keys: …)`; `.lcu: key 'K' is given twice (first at …)`;
+  `expected key=value after .lcu`; a syntax error for a word without `=`.
+- `.lcu: clock is required, because PERIOD is the bit time in clock cycles` (and `bitrate`).
+- `.lcu K: 'V' must be a number from LO to HI` for `stuff_n`, `idle_bits`, `rx_pin`, `crc_width`
+  and the 0/1 keys; `.lcu K: 'V' must be nrz, nrzi or manchester`; `… must be tx or rx`;
+  `… must be a positive number of Hz or bit/s`.
+- `.lcu crc_poly: 0xN does not fit in crc_width W bits`.
+- `.lcu: the CRC keys need both crc_poly and crc_width`.
+- `.lcu crc_refin=1 and crc_refout=0 differ: the LCU has one reflect bit (docs/lcu.md 5)`:
+  refin must equal refout.
+- `.lcu crc_init: 'V' is neither 0 nor all ones within crc_width W bits`.
+- `.lcu: PERIOD is X cycles per bit (…), outside 2.0 to 65535.9375`.
+- `.lcu is invalid outside of a program`; `.page is invalid outside of a program`.
+
+The rules of lcu.md §6 are the source of these checks. Nothing here is a hardware limit that
+the assembler does not check: the hardware fields are range-checked by the assembler, and the
+rest of the register values are the hardware's own.
+
+## 10. Not in this syntax
+
+- `in lcu, 0`: write `in lcu, 32` (the encoding of 32 is 0).
+- `set lcu` with a bit name and a number in one operand.
+- Any `.lcu` key that sets an enable bit. Enable bits come from `set lcu` only (lcu.md §2).
+- A `xorout` key. The final XOR is the program's, with `mov …, ~crc` (lcu.md §5).

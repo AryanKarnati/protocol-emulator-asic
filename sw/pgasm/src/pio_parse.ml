@@ -54,6 +54,7 @@ type in_src =
   | I_isr
   | I_osr
   | I_status
+  | I_lcu (** Polyglot extension, source 100 *)
 
 type out_dst =
   | O_pins
@@ -84,6 +85,7 @@ type mov_src =
   | S_status
   | S_isr
   | S_osr
+  | S_crc (** Polyglot extension, source 100 *)
   | S_rxfifo of expr option (** v1 *)
 
 type mov_op_p =
@@ -101,6 +103,7 @@ type set_dst =
   | T_x
   | T_y
   | T_pindirs
+  | T_lcu (** Polyglot extension, destination 011 *)
 
 type kind =
   | K_nop
@@ -138,6 +141,9 @@ type dir =
   | D_clock_div of loc * float
   | D_fifo of loc * string (** "txrx" | "tx" | "rx" | "txput" | "txget" | "putget" *)
   | D_mov_status of loc * mov_status
+  | D_page of loc * expr (** Polyglot: the IMEM page, 0 or 1 *)
+  | D_lcu of loc * (loc * string * string) list
+    (** Polyglot: .lcu key=value pairs, with the location of each key *)
 
 (** .mov_status: kind 0 tx_lessthan, 1 rx_lessthan, 2 irq_set; [param] is the PREV/NEXT
     offset for irq_set (0 plain, 1 prev, 2 next), as pioasm's set_mov_status records it. *)
@@ -405,6 +411,7 @@ let parse_mov_source c =
   | Some (Kw "status") -> advance c; S_status
   | Some (Kw "isr") -> advance c; S_isr
   | Some (Kw "osr") -> advance c; S_osr
+  | Some (Id s) when String.equal (String.lowercase s) "crc" -> advance c; S_crc
   | Some (Kw "rxfifo") ->
     advance c;
     expect_op c "[";
@@ -430,6 +437,42 @@ let parse_mov_op c =
     Op_reverse
   | _ -> Op_none
 ;;
+
+(* The operand of "set lcu". Either named bits joined by '|' (crc, stuff, tx, rx, clr: the
+   bits 0 to 4 of lcu.md 4.1), or any expression, as for other SETs. The named form is a
+   mask: the enable bits are written from it, so a bit that is not named becomes 0. *)
+let lcu_bit_names = [ "crc", 1; "stuff", 2; "tx", 4; "rx", 8; "clr", 16 ]
+
+let parse_lcu_bits c =
+  (* tx and rx are keywords (FIFO joins), so a bit name may be either kind of token *)
+  let bit_name_tok () =
+    match peek c with
+    | Some (Id s | Kw s) when List.Assoc.mem lcu_bit_names (String.lowercase s) ~equal:String.equal ->
+      Some (String.lowercase s)
+    | _ -> None
+  in
+  let name_bit () =
+    match bit_name_tok () with
+    | Some key ->
+      let l = here c in
+      advance c;
+      l, key, List.Assoc.find_exn lcu_bit_names key ~equal:String.equal
+    | None -> raise (Error (here c, "expected a set lcu bit name (crc, stuff, tx, rx or clr)"))
+  in
+  match bit_name_tok () with
+  | Some _ ->
+    let first_loc, first_name, first_bit = name_bit () in
+    let rec more acc names =
+      if accept_op c "|"
+      then (
+        let l, key, bit = name_bit () in
+        (match List.Assoc.find names key ~equal:String.equal with
+         | Some _ -> raise (Error (l, sprintf "set lcu bit '%s' is given twice" key))
+         | None -> more (Bin (Or, acc, Lit bit)) ((key, l) :: names)))
+      else acc
+    in
+    more (Lit first_bit) [ first_name, first_loc ]
+  | None -> parse_full_expr c
 
 (* Base instruction, without the trailing side-set and delay. Returns the kind and the
    location of the mnemonic. *)
@@ -465,6 +508,7 @@ let parse_base c =
       | Some (Kw "isr") -> advance c; I_isr
       | Some (Kw "osr") -> advance c; I_osr
       | Some (Kw "status") -> advance c; I_status
+      | Some (Id s) when String.equal (String.lowercase s) "lcu" -> advance c; I_lcu
       | _ -> syntax_error c
     in
     comma c;
@@ -525,10 +569,13 @@ let parse_base c =
       | Some (Kw "x") -> advance c; T_x
       | Some (Kw "y") -> advance c; T_y
       | Some (Kw "pindirs") -> advance c; T_pindirs
+      | Some (Id s) when String.equal (String.lowercase s) "lcu" -> advance c; T_lcu
       | _ -> syntax_error c
     in
     comma c;
-    mloc, K_set (dst, parse_value c)
+    (match dst with
+     | T_lcu -> mloc, K_set (dst, parse_lcu_bits c)
+     | _ -> mloc, K_set (dst, parse_value c))
   | _ -> syntax_error c
 ;;
 
@@ -700,6 +747,28 @@ let parse_dir c (name : string) : dir =
     in
     expect_end c;
     D_fifo (l, v)
+  | "page" ->
+    let v = parse_value c in
+    expect_end c;
+    D_page (l, v)
+  | "lcu" ->
+    let rec go acc =
+      match peek c with
+      | None -> List.rev acc
+      | Some (Raw k) ->
+        let kl = here c in
+        advance c;
+        expect_op c "=";
+        (match peek c with
+         | Some (Raw v) ->
+           advance c;
+           go ((kl, k, v) :: acc)
+         | _ -> syntax_error c)
+      | _ -> syntax_error c
+    in
+    let kvs = go [] in
+    if List.is_empty kvs then raise (Error (l, "expected key=value after .lcu"));
+    D_lcu (l, kvs)
   | "mov_status" ->
     let ms =
       match peek c with
