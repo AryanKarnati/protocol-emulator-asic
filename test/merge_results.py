@@ -3,8 +3,8 @@
 usage: merge_results.py <out.xml> <in.xml>...
 
 Each input is one simulation's results (one sigrok test). The output has one testsuite with
-every testcase, and the failure and error counts summed. Exit status 1 if any input had a
-failure or error, so the target fails even if a later step would pass.
+every run testcase (skipped ones are left out), and the failure and error counts summed. Exit
+status 1 if any input had a failure or error, so the target fails even if a later step would pass.
 """
 
 import sys
@@ -22,6 +22,8 @@ def main(argv):
         root = ET.parse(path).getroot()
         for ts in root.iter("testsuite"):
             for tc in ts.iter("testcase"):
+                if tc.find("skipped") is not None:
+                    continue  # a skipped test (GATES=yes subset, or a filtered run) is not a result
                 suite.append(tc)
                 tests += 1
                 if tc.find("failure") is not None:

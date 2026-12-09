@@ -7,6 +7,7 @@
 # are the block 3 test programs in test.py (words from pioasm 2.3.1). Expectations are checked
 # on the host link and on the pins.
 
+import cocotb
 from cocotb.triggers import ClockCycles, FallingEdge
 
 from test import (  # the block 3 harness and its program words
@@ -32,12 +33,17 @@ from test import (  # the block 3 harness and its program words
     imem,
     sm,
     start,
+    txf,
     wrap,
 )
 
 A_PAD_INV = 0x03C
 PAD_INV_MASK = 0x00FF_7FFF  # chip.md 8.1: OUT_INV [14:0], OE_INV [23:16]
 SET_PINS_7 = 0xE007  # set pins, 7 (pioasm 2.3.1)
+PULL_BLOCK = 0x80A0  # pull block (pioasm 2.3.1)
+OUT_PINS_15 = 0x600F  # out pins, 15 (pioasm 2.3.1)
+PINCTRL_SET0_5 = 0x1400_0000  # SET count 5, SET base 0 (RP2040 layout)
+PINCTRL_OUT0_15 = 15 << 20  # OUT count 15, OUT base 0 (RP2040 layout)
 
 
 async def pad_now(dut):
@@ -131,20 +137,202 @@ async def test_halt_holds_and_step_is_one_tick(dut):
     await link.write(A_CTRL, 0x00)
 
 
-@chip_test
-async def test_step_without_halt_has_no_effect(dut):
-    """engine.md 10: a STEP with HALT 0 in the next cycle does nothing. The SM is disabled, so
-    there is nothing to tick; ADDR and the pins must not move."""
+async def sample_pads(dut, n, out):
+    """Records (uo_out, uio_out) on each falling edge for n cycles, starting now."""
+    for _ in range(n):
+        await FallingEdge(dut.clk)
+        # uo_out[7] is the host link's MISO, which moves with the STEP writes: not a program pin
+        out.append((int(dut.uo_out.value) & 0x7F, int(dut.uio_out.value)))
+
+
+async def free_run_trace(dut, step_writes):
+    """PINSDEMO on SM 0 at clk/1, enabled with HALT 0, sampled for 300 cycles. step_writes: the
+    number of STEP-only writes (0x10) made during the sampling window."""
     link = await start(dut)
     await link.write(imem(0), *PINSDEMO)
     await link.write(sm(0, O_CLKDIV), 0x0001_0000)
     await link.write(sm(0, O_EXECCTRL), wrap(2))
     await link.write(sm(0, O_PINCTRL), PINCTRL_SET_BASE8)
+    await link.write(A_CTRL, 0x01)
+    trace = []
+    task = cocotb.start_soon(sample_pads(dut, 300, trace))
+    for _ in range(step_writes):
+        await link.write(A_DBG_CTRL, 0x10)  # STEP only: HALT is 0, so the pulse must do nothing
+        await ClockCycles(dut.clk, 40)
+    await task
+    await link.write(A_CTRL, 0x00)
+    return trace
+
+
+@chip_test
+async def test_step_without_halt_has_no_effect(dut):
+    """engine.md 10: a STEP with HALT 0 has no effect. The SM runs enabled. The pads over 300
+    cycles must match a run with no STEP writes, cycle for cycle (the program is deterministic)."""
+    base = await free_run_trace(dut, 0)
+    stepped = await free_run_trace(dut, 5)
+    if len(set(base)) < 2:
+        raise AssertionError("the free-running SM never moved the pins: the test shows nothing")
+    if base != stepped:
+        first = next(i for i, (a, b) in enumerate(zip(base, stepped)) if a != b)
+        raise AssertionError(f"STEP with HALT 0 changed the pads at cycle {first}: {base[first]} vs {stepped[first]}")
+
+
+@chip_test
+async def test_step_with_halt_and_sm_disabled_has_no_effect(dut):
+    """engine.md 10: a STEP has no effect if sm_enable is 0 in the next cycle. HALT is 1, the SM is
+    disabled, and three STEP writes must leave the PC and the pins where they were."""
+    link = await start(dut)
+    await link.write(imem(0), *PINSDEMO)
+    await link.write(sm(0, O_CLKDIV), 0x0001_0000)
+    await link.write(sm(0, O_EXECCTRL), wrap(2))
+    await link.write(sm(0, O_PINCTRL), PINCTRL_SET_BASE8)
+    await link.write(A_DBG_CTRL, 0x01)  # HALT on SM 0, SM 0 disabled
     for _ in range(3):
-        await link.write(A_DBG_CTRL, 0x10)  # STEP only: HALT is 0
+        await link.write(A_DBG_CTRL, 0x11)
     await ClockCycles(dut.clk, 20)
-    check(link, "PC unchanged by STEP with HALT 0", await link.reg(sm(0, O_ADDR)), 0)
-    check(link, "pins unchanged by STEP with HALT 0", pins_of(await link.reg(A_PAD_OUT)), 0)
+    check(link, "PC unchanged by STEP with the SM disabled", await link.reg(sm(0, O_ADDR)), 0)
+    check(link, "pins unchanged by STEP with the SM disabled", pins_of(await link.reg(A_PAD_OUT)), 0)
+    await link.write(A_DBG_CTRL, 0x00)
+
+
+@chip_test
+async def test_halt_is_per_sm(dut):
+    """engine.md 10 (R16): HALT is per SM. SM 1 is halted and SM 0 keeps running. A STEP on SM 1
+    moves only SM 1."""
+    link = await start(dut)
+    await link.write(imem(0), *PINSDEMO)
+    for n, pinctrl in ((0, PINCTRL_SET_BASE8), (1, PINCTRL_SET0_5)):
+        await link.write(sm(n, O_CLKDIV), 0x0001_0000)
+        await link.write(sm(n, O_EXECCTRL), wrap(2))
+        await link.write(sm(n, O_PINCTRL), pinctrl)
+    await link.write(A_DBG_CTRL, 0x02)  # HALT SM 1
+    await link.write(A_CTRL, 0x03)  # enable SM 0 and SM 1
+    sm0_pcs = set()
+    for _ in range(40):
+        await ClockCycles(dut.clk, 5)
+        sm0_pcs.add(await link.reg(sm(0, O_ADDR)))
+    check(link, "SM 1 (halted) PC is still 0", await link.reg(sm(1, O_ADDR)), 0)
+    check(link, "SM 1 (halted) pins 0..4 are still 0", (await link.reg(A_PAD_OUT)) & 0x1F, 0)
+    if len(sm0_pcs) < 2:
+        raise AssertionError(f"SM 0 (not halted) never moved: PCs {sorted(sm0_pcs)}")
+    await link.write(A_DBG_CTRL, 0x22)  # STEP SM 1 (STEP bit 5), HALT SM 1 kept
+    await ClockCycles(dut.clk, 4)
+    check(link, "one STEP on SM 1 executes its first instruction (PC 1)", await link.reg(sm(1, O_ADDR)), 1)
+    check(link, "SM 1 pins 0..4 show set pins,1", (await link.reg(A_PAD_OUT)) & 0x1F, 1)
+    check(link, "SM 1 delay counter 1 after the first step",
+          (await link.reg(sm(1, O_DBG_CNT)) >> 16) & 0x1F, 1)
+    await link.write(A_DBG_CTRL, 0x00)
+    await link.write(A_CTRL, 0x00)
+
+
+@chip_test
+async def test_halt_set_mid_run(dut):
+    """engine.md 10 (R16): HALT set while the SM runs freezes it. The PC and the pins hold while
+    HALT is 1, and move again after HALT is released."""
+    link = await start(dut)
+    await link.write(imem(0), *PINSDEMO)
+    await link.write(sm(0, O_CLKDIV), 0x0001_0000)
+    await link.write(sm(0, O_EXECCTRL), wrap(2))
+    await link.write(sm(0, O_PINCTRL), PINCTRL_SET_BASE8)
+    await link.write(A_CTRL, 0x01)
+    await ClockCycles(dut.clk, 37)
+    await link.write(A_DBG_CTRL, 0x01)  # HALT, mid-run
+    await ClockCycles(dut.clk, 10)  # the one divider tick in flight may still land
+    frozen = ((await link.reg(sm(0, O_ADDR))), pins_of(await link.reg(A_PAD_OUT)))
+    await ClockCycles(dut.clk, 300)
+    now = ((await link.reg(sm(0, O_ADDR))), pins_of(await link.reg(A_PAD_OUT)))
+    check(link, "PC and pins hold while HALT is 1", now, frozen)
+    await link.write(A_DBG_CTRL, 0x00)
+    seen = set()
+    for _ in range(40):
+        await ClockCycles(dut.clk, 3)
+        seen.add(pins_of(await link.reg(A_PAD_OUT)))
+    if len(seen) < 2:
+        raise AssertionError(f"after HALT is released the pins did not move: {sorted(seen)}")
+    await link.write(A_CTRL, 0x00)
+
+
+@chip_test
+async def test_step_on_stalled_instruction(dut):
+    """engine.md 10 (R16): a stalled instruction is attempted once per step. A WAIT 1 GPIO 16 with
+    the pin low stalls: each STEP is one attempt, and the PC stays at the WAIT. Under HALT, the pin
+    going high does nothing until a STEP. Then one STEP completes the WAIT and the next runs."""
+    link = await start(dut)
+    dut.ext_ui.value = 0  # GPIO 16 = ext_ui[0] = pin 16, low
+    await link.write(imem(0), 0x2090, SET_PINS_1)  # wait 1 gpio 16; set pins, 1
+    await link.write(sm(0, O_CLKDIV), 0x0001_0000)
+    await link.write(sm(0, O_EXECCTRL), wrap(1))
+    await link.write(sm(0, O_PINCTRL), PINCTRL_SET_BASE8)
+    await link.write(A_DBG_CTRL, 0x01)  # HALT
+    await link.write(A_CTRL, 0x01)
+    await ClockCycles(dut.clk, 20)
+    check(link, "halted: PC stays at the WAIT", await link.reg(sm(0, O_ADDR)), 0)
+    for i in range(4):
+        await link.write(A_DBG_CTRL, 0x11)
+        await ClockCycles(dut.clk, 4)
+        check(link, f"stalled step {i + 1}: PC is still the WAIT", await link.reg(sm(0, O_ADDR)), 0)
+    dut.ext_ui.value = 1  # the WAIT's condition is now true
+    await ClockCycles(dut.clk, 20)
+    check(link, "pin high under HALT: no tick, PC still 0", await link.reg(sm(0, O_ADDR)), 0)
+    await link.write(A_DBG_CTRL, 0x11)
+    await ClockCycles(dut.clk, 4)
+    check(link, "step completes the WAIT: PC 1", await link.reg(sm(0, O_ADDR)), 1)
+    check(link, "pins still low after the WAIT", pins_of(await link.reg(A_PAD_OUT)), 0)
+    await link.write(A_DBG_CTRL, 0x11)
+    await ClockCycles(dut.clk, 4)
+    check(link, "next step runs set pins,1 and wraps to PC 0", await link.reg(sm(0, O_ADDR)), 0)
+    check(link, "set pins,1 is on pin 8", pins_of(await link.reg(A_PAD_OUT)), 1)
+    await link.write(A_DBG_CTRL, 0x00)
+    await link.write(A_CTRL, 0x00)
+    dut.ext_ui.value = 0
+
+
+# ---------------------------------------------------------------------------
+# PAD_INV walks (chip.md 9.2): every bit at the pads
+# ---------------------------------------------------------------------------
+@chip_test
+async def test_pad_inv_out_walk(dut):
+    """OUT_INV walk (chip.md 9.2): PAD_INV bit i inverts program pin i at its pad, and no other pin.
+    Pins 0 to 7 are uio[0..7] (PAD_OD 0), pins 8 to 13 are uo_out[0..5], pin 14 is uo_out[6]
+    (HOSTIRQ_EN 0). The pins are set from a TX word: pull block, then out pins, 15."""
+    link = await start(dut)
+    v = 0x6A6B  # a mix of 0s and 1s, pin 14 included
+    await link.write(sm(0, O_PINCTRL), PINCTRL_OUT0_15)
+    await link.write(txf(0), v)
+    await link.write(sm(0, O_INSTR), PULL_BLOCK)
+    await link.write(sm(0, O_INSTR), OUT_PINS_15)
+    await ClockCycles(dut.clk, 8)
+    check(link, "pins_out holds the value written", (await link.reg(A_PAD_OUT)) & 0x7FFF, v)
+    for i in range(15):
+        await link.write(A_PAD_INV, 1 << i)
+        uo, uio, _ = await pad_now(dut)
+        lvl = v ^ (1 << i)
+        check(link, f"OUT_INV bit {i}: uio_out[7:0] = lvl[7:0]", uio & 0xFF, lvl & 0xFF)
+        check(link, f"OUT_INV bit {i}: uo_out[5:0] = lvl[13:8]", uo & 0x3F, (lvl >> 8) & 0x3F)
+        check(link, f"OUT_INV bit {i}: uo_out[6] = lvl[14]", (uo >> 6) & 1, (lvl >> 14) & 1)
+    await link.write(A_PAD_INV, 0)
+    uo, uio, _ = await pad_now(dut)
+    check(link, "PAD_INV cleared: uio_out[7:0] = pins", uio & 0xFF, v & 0xFF)
+
+
+@chip_test
+async def test_pad_inv_oe_walk(dut):
+    """OE_INV walk (chip.md 9.2): PAD_INV bit 16 + i inverts the direction of uio[i], and only
+    uio[i]. The pins are inputs (pindirs 0), so each inverted bit turns exactly one uio pad on."""
+    link = await start(dut)
+    await link.write(sm(0, O_PINCTRL), PINCTRL_SET0_5)
+    await link.write(sm(0, O_INSTR), SET_PINDIRS_0)
+    await ClockCycles(dut.clk, 4)
+    uo0, _, oe0 = await pad_now(dut)
+    check(link, "uio_oe is 0 with pindirs 0 and no inversion", oe0, 0)
+    for i in range(8):
+        await link.write(A_PAD_INV, 1 << (16 + i))
+        uo, _, oe = await pad_now(dut)
+        check(link, f"OE_INV bit {i}: uio_oe = only uio[{i}]", oe, 1 << i)
+        check(link, f"OE_INV bit {i}: uo_out unchanged", uo, uo0)
+    await link.write(A_PAD_INV, 0)
+    _, _, oe = await pad_now(dut)
+    check(link, "PAD_INV cleared: uio_oe back to 0", oe, 0)
 
 
 @chip_test

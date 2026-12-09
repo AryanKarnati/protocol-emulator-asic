@@ -54,7 +54,14 @@ module tb ();
   // pins are ext_ui as before, so the other tests are unchanged.
   reg spit_en = 1'b0;
   reg spit_sck = 1'b0, spit_mosi = 1'b0, spit_cs_n = 1'b1;
-  wire [4:0] ext_ui_drv = spit_en ? {ext_ui[4:3], spit_cs_n, spit_mosi, spit_sck} : ext_ui;
+  // spi controller far end (protocols.md 5, spi): when spic_en is 1, ui_in[0] (pin 16, the controller's
+  // MISO) comes from spic_miso, driven by a cocotbext-spi SpiSlaveBase subclass. The program has no CS
+  // pin, so spic_cs_n is a dummy reg the far end holds active (low) for the whole test.
+  reg spic_en = 1'b0;
+  reg spic_miso = 1'b0;
+  reg spic_cs_n = 1'b0;
+  wire spic_bit0 = spic_en ? spic_miso : (spit_en ? spit_sck : ext_ui[0]);
+  wire [4:0] ext_ui_drv = {ext_ui[4:3], spit_en ? spit_cs_n : ext_ui[2], spit_en ? spit_mosi : ext_ui[1], spic_bit0};
   wire [7:0] ui_in = {spi_cs_n, spi_mosi, spi_sck, ext_ui_drv};
   wire [7:0] uo_out;
   wire [7:0] uio_out;
@@ -79,6 +86,7 @@ module tb ();
   // i2c_target (protocols.md 3): SDA 2 (uio[2]), SCL 3 (uio[3]); the bus after the wired AND
   wire probe_i2t_sda = uio_in[2];
   wire probe_i2t_scl = uio_in[3];
+  wire probe_i2t_sda_drv = uio_oe[2] & ~uio_out[2];  // 1 while the chip pulls SDA low
 
   tt_um_aryankarnati_polyglot user_project (
       .ui_in  (ui_in),    // Dedicated inputs
