@@ -36,6 +36,8 @@ capture header. Where a row says "by reading the model", it was not run.
 | g | `v1_g_frac_div` | Divider phase after restart, clkdiv 2.5 | runnable |
 | h | `v1_h_pull_stall` | TX write during a stalled PULL | not run: decided by a design ruling (below) |
 | i | `v1_i_out_sticky_on`, `_off` | OUT_STICKY across a stalled side-set | runnable |
+| j1 | `v1_j1_forced_drain` | Forced OUT with autopull, SM disabled: is the OSR refilled in the same cycle? | runnable |
+| j2 | `v1_j2_sdk_drain` | The pio_i2c drain (three forced OUTs, then the extra one): does the last drained word stay in the OSR? | runnable |
 
 Not written: the autopull count after a forced instruction (needs the forced instruction counted by
 the autopull rule, plus the same host-timed forced write as f).
@@ -243,6 +245,59 @@ stalled cycle). Without it: rise at 2, fall at 3, stays low.
 | low | low | OUT_STICKY does not re-assert over side-set. The model must change. |
 | low | high | Not expected. Re-check the configs. |
 
+## j1 and j2. Forced drain under autopull (the pio_i2c NACK path)
+
+Contract: engine.md R5, second bullet, quoted as written: "An OUT whose shift brings the count to
+PULL_THRESH or past it refills the OSR in the same cycle if TX is not empty. The shifted OSR value is
+then replaced." The third bullet: "On any enabled tick that is not an OUT (a delay tick or a stalled tick
+included), OSR count >= PULL_THRESH with TX not empty refills the OSR. Forced-instruction cycles and
+disabled cycles do not refill." R4 is the reason the drain is an OUT and not a PULL: under autopull a
+PULL is a no-op while the OSR is full.
+
+Why it matters: `programs/i2c/host.py` (`_resume_after_error`) forces `out null, 32` (0x6060) for each
+TX word, then one more, then the JMP to the entry. If silicon behaves as R5 says, the OSR still holds the
+last drained word after the loop, and the entry's `out x, 6` would read it as a command after every NACK.
+The unmodified pico-examples `pio_i2c` would then misbehave the same way. The i2c_bus_scan example NACKs
+on every address with no device, and it works on real boards, so either silicon differs from R5 here or
+something else hides the stale word. Only silicon can settle that.
+
+Programs: both are a parked `wait 1 irq 0` in `v1_items.pio` (the forced instructions do the work).
+The forced words are `pull block` (0x80A0), `out null, 32` (0x6060) and `mov pins, osr` (0xA007), with
+`mov pins, osr` reading the OSR register, so pin 0 shows bit 0 of the OSR. A shifted-out OSR is 0.
+
+- j1 (`v1_j1_forced_drain`): `program_enabled` false, so the program SM is disabled and no background refill
+  can happen (R5, third bullet). TX holds 0x00000000 and 0x00000001. Forced: `pull block`, then
+  `out null, 32` (one word still in TX), then `mov pins, osr`.
+- j2 (`v1_j2_sdk_drain`): program SM enabled and parked. TX holds 0x0, 0x0, 0x0, 0x1 before enable, so the
+  first enabled tick refills the OSR with 0x0 (R5, third bullet) and three words stay in TX. Forced: three
+  `out null, 32` (the SDK loop), `mov pins, osr`, the extra `out null, 32` the fix adds, `mov pins, osr`.
+
+The `capture.run` option `program_enabled` (default true) leaves the program SM's enable bit out of the
+single enable write. The capture SM is always enabled. The header records the forced writes, as for f.
+
+j1, pin 0 after the forced `mov` (read at the landing cycle of the mov, from the trace):
+
+| Pin 0 after the mov | Meaning |
+| --- | --- |
+| 1 | R5 second bullet holds: the OUT that reached the threshold refilled the OSR from TX in the same cycle. |
+| 0 | No same-cycle refill: the OSR was shifted to 0. R5 second bullet is wrong for a forced OUT. |
+
+j2, pin 0 after the first mov (after the SDK loop) and after the second mov (after the extra OUT):
+
+| First mov | Second mov | Meaning |
+| --- | --- | --- |
+| 1 | 0 | R5 holds. The last drained word stayed in the OSR after the SDK loop, which is the stale word. The extra OUT clears it, as the fix in `host.py` assumes. |
+| 0 | 0 | The OSR is empty after the SDK loop. No stale word. The extra OUT is harmless but not needed on this silicon. |
+| 1 | 1 | The extra OUT did not shift the OSR. Not expected: re-check the forced writes. |
+
+Row 1 confirms the extra OUT in `programs/i2c/host.py`. Row 2 would make it unnecessary on this silicon, and
+the comment and NOTES there would change. The contract text (engine.md R5) is not edited here.
+
+**Pico 2 run, required.** Add one run of the unmodified pico-examples i2c path: a bus scan with no device
+(every address NACKs), then a write to a device that ACKs. The unmodified path is the j2 sequence without the
+extra OUT. If the second transaction hangs or reads a stale command, the stale word is real on silicon
+(j2, row 1). If it completes, the pico-examples code is safe as written (j2, row 2).
+
 ## Block 1 pgsim predictions (same register values as the capture header)
 
 These are the current block 1 pgsim outputs, which follow the old PULL rule for b and b2 until pgsim moves to R4.
@@ -263,3 +318,15 @@ These are the current block 1 pgsim outputs, which follow the old PULL rule for 
 | i (off) | (2, 0, 1), (3, 0, 0) |
 
 a and f_irq_wait depend on the host landing, so their predictions are not in this table.
+
+j1 and j2 use forced instructions at fixed cycles (`--at`), so they are in the table. The registers are
+the same as the capture config (clkdiv 1.0, OUT and SET one pin at 0, AUTOPULL, threshold 32), with
+`enable` false for j1. The pgsim command for j1 is
+`pgsim --program silicon-ref/v1/v1_items.pioasm.json --name v1_j1_forced_drain --config j1.cfg.json --init-instr e081 --tx 0x0 --tx 0x1 --at 10:instr:0:80A0 --at 20:instr:0:6060 --at 30:instr:0:A007 --cycles 40 --trace`,
+and for j2 the same with `--name v1_j2_sdk_drain`, four `--tx` words (0x0, 0x0, 0x0, 0x1) and the six events of
+its config at cycles 10, 15, 20, 25, 30, 35.
+
+| Config | Pgsim edges (pad cycle, pin, new level) |
+| --- | --- |
+| j1 | (31, 0, 1): R5. The OSR still held 0x00000001 at count 0 after the OUT at cycle 20. |
+| j2 | (26, 0, 1), (36, 0, 0): first mov 1, second mov 0. Predicts row 1 of the j2 table. |
