@@ -23,12 +23,12 @@ These are the SM block offsets from chip.md §8.1, one set per SM. All of them r
 
 | Offset | Name | Access | Meaning |
 | --- | --- | --- | --- |
-| +0x1C | `LCU_CFG` | RW [23:0], R [31:24] | [23:0]: the configuration fields of DESIGN §10.1 (TX_CODE … IDLE_BITS). [27:24], read-only: the enable bits CRC_EN (24), STUFF_EN (25), TXCODE_EN (26) and RX_EN (27). Only `set lcu` changes them (§4.1). [31:28], read-only: virtual pins 24 to 27 (SE0, BITRDY, ERR, IDLE, §4.7). Write mask `0x00FFFFFF`. |
+| +0x1C | `LCU_CFG` | RW [23:0], R [31:24] | [23:0]: the configuration fields of DESIGN §10.1 (TX_CODE … IDLE_BITS). [27:24], read-only: the enable bits CRC_EN (24), STUFF_EN (25), TXCODE_EN (26) and RX_EN (27). Only `set lcu` changes them (§4.1). [31:28], read-only: virtual pins 24 to 27 (§4.7): bit 28 SE0, bit 29 BITRDY, bit 30 ERR, bit 31 IDLE. Write mask `0x00FFFFFF`. |
 | +0x20 | `LCU_POLY` | RW | The CRC polynomial in hardware form (§5). |
 | +0x24 | `LCU_RXCFG` | RW | [4:0] RX_PIN. [27:8] PERIOD, cycles per bit in unsigned 16.4 fixed point. Write mask `0x0FFFFF1F`. |
 | +0x28 | `LCU_CRC` | RW | The CRC register. A write stores the value ANDed with the CRC window (§5) at the end of the write cycle. That overrides any other change to the CRC in the same cycle (§4.4, §4.6, CLR). |
 
-- A host write takes effect at the end of its cycle, and the LCU uses the new value from the next cycle. Changing a field does not reset any LCU state.
+- A host write takes effect at the end of its cycle, and the LCU uses the new value from the next cycle. Everything the LCU does in the write cycle, CLR and the masking of a host `LCU_CRC` write included, uses the configuration from the start of the cycle. Changing a field does not reset any LCU state.
 - The host has no direct write to the enable bits. It sets them with a forced `set lcu` (SMn_INSTR), which runs even while the SM is disabled (engine.md F1).
 - Unused field values:
   - TX_CODE = 3 behaves as NRZ, and so does RX_CODE = 3.
@@ -48,6 +48,16 @@ The LCU's configuration lives inside `pio_block`, next to the engine that uses i
 
 **Outputs.** `dbg_word`i for `dbg_sel` 7 to 10 is now the whole LCU register: `LCU_CFG` as read in §2, then `LCU_POLY`, `LCU_RXCFG` and `LCU_CRC`. The register block's own configuration word for these four offsets is 0, so its read is `dbg_word`i unchanged. With `lcu = false` these words stay 0.
 
+**Debug outputs for the lockstep.** Most LCU state is invisible at the pins until much later, so `pio_block` also outputs it. The `pio_block` lockstep compares these ports in every cycle (engine.md §7). `chip` leaves them unconnected, so synthesis removes the ports and they cost the chip no wires. For each SM i, all 0 with `lcu = false` or for i ≥ `num_sms`:
+
+| Port | Bits | Contents |
+| --- | --- | --- |
+| `dbg_lcu_flags`i | 32 | [5:0] staging count. [8:6] `rx_run` length, [9] `rx_run` value. [12:10] `tx_run` length, [13] `tx_run` value. [14] `tx_level`. [15] `tx_half` (1 = second). [16] `tx_bit`. [17] `tx_bit_stuff`. [18] `rx_level`. [19] `sampled`. [20] `armed`. [21] `viol`. [22] `rx_prev_in`. [23] ERR. [31:24] 0. |
+| `dbg_lcu_stage`i | 32 | The staged bits, oldest at bit 0. Bits at and above the staging count are 0. |
+| `dbg_lcu_p`i | 21 | P |
+| `dbg_lcu_t`i | 17 | T |
+| `dbg_lcu_i`i | 20 | I |
+
 The ports exist for all 4 SMs and in both `lcu` settings, as every port does (engine.md §3).
 
 ## 4. Engine semantics with the LCU
@@ -59,23 +69,25 @@ Each LCU holds:
 - **Configuration:** `LCU_CFG`[23:0], `LCU_POLY` and `LCU_RXCFG`.
 - **Enable bits:** CRC_EN, STUFF_EN, TXCODE_EN and RX_EN.
 - **CRC:** the CRC register (32 bits).
-- **TX state:** the NRZI line level `tx_level`, the TX stuffing run `tx_run`, the Manchester half flag `tx_half` (first or second), and the Manchester bit `tx_bit` with a flag `tx_bit_stuff`.
+- **TX state:** the NRZI line level `tx_level`, the TX stuffing run `tx_run` (§4.5), the Manchester half flag `tx_half` (first or second), and the Manchester bit `tx_bit` with a flag `tx_bit_stuff`.
 - **RX state:**
   - `rx_prev_in`, the input level of the previous cycle;
   - the DPLL phase P (21 bits, in 1/16 cycle) and its `sampled` flag;
   - the NRZI previous level `rx_level`;
-  - the RX stuffing run `rx_run`;
-  - for Manchester: the count T since the last accepted edge, and the flags `armed` and `viol`;
-  - the idle count I;
-  - the staging register (up to 32 bits) and its count;
+  - the RX stuffing run `rx_run` (§4.5);
+  - for Manchester: the count T (17 bits) since the last accepted edge, and the flags `armed` and `viol`;
+  - the idle count I (20 bits);
+  - the staging register (32 bits) and its count (0 to 32);
   - the sticky ERR flag.
 
-**At reset** everything is 0, except `tx_level` = 1, `rx_level` = 1 and `armed` = 1.
+**At reset** everything is 0, except `tx_level` = 1, `rx_level` = 1 and `armed` = 1. An empty run is (value 0, length 0).
+
+**Which code owns which TX state.** `tx_half`, `tx_bit` and `tx_bit_stuff` change only in coded Manchester OUTs. `tx_level` changes only in coded NRZI OUTs. `tx_run` changes only in coded OUTs, as §4.4 and §4.5 say, and is shared by all three codes. Nothing else changes them except reset and CLR. So a program, the host or the generator may change TX_CODE or TXCODE_EN at any time, even between the two halves of a Manchester bit, and the next coded OUT simply follows the rules for the code in force.
 
 **CLR** (§4.1) sets these values at the end of its cycle:
 
 - CRC = the initial value (§5);
-- `tx_run` and `rx_run` empty, `tx_level` = 1, `tx_half` = first;
+- `tx_run` and `rx_run` empty, `tx_level` = 1, `tx_half` = first, `tx_bit` = 0, `tx_bit_stuff` = 0;
 - `rx_level` = 1, P = 0, `sampled` = 0;
 - T = 0, `armed` = 1, `viol` = 0, I = 0;
 - staging empty (count 0), ERR = 0.
@@ -96,6 +108,11 @@ The LCU state is not touched by:
 - At the end of its cycle the enable bits become `imm5`[3:0]: CRC_EN = bit 0, STUFF_EN = bit 1, TXCODE_EN = bit 2, RX_EN = bit 3. If `imm5`[4] is 1, CLR also happens at the end of the cycle.
 - In the cycle of the `set lcu` itself, the RX chain (§4.6) runs with the old enable bits. CLR then overrides whatever state the RX chain changed in that cycle.
 
+Notes for programs (they change no rule):
+
+- CLR resets the RX decoder: NRZI level, DPLL phase, runs, Manchester arming and staging. Do not CLR in the middle of a frame. To start the CRC after a header, CLR with CRC_EN = 0 at the start of the frame, then later `set lcu` with CRC_EN = 1 and no CLR. The CRC holds its initial value while CRC_EN = 0.
+- After a CLR the first NRZ or NRZI sample comes PERIOD/2 later, so a program that starts the receiver on a start edge must CLR within the first half of the first bit, or use RX_RESYNC.
+
 ### 4.2 `mov dst, crc` (MOV, source 100)
 
 The source value is the CRC register at the start of the cycle. MOV's operation field applies as for any source: none, invert, or bit-reverse. So `mov osr, ~crc` loads the complemented CRC.
@@ -104,16 +121,18 @@ The source value is the CRC register at the start of the cycle. MOV's operation 
 
 A bit count of 0 means 32. Let C be the staging count at the start of the cycle.
 
-- **Stall.** If C < n, the IN stalls with stall reason 8, and nothing changes.
-- **Otherwise** it behaves as an IN of n bits, R6 included: with autopush on, an IN that would reach the threshold while the RX FIFO is full stalls with reason 2, and the staging register is left unchanged.
-- **Bit order.** It moves the n oldest staging bits into the ISR, with exactly the effect of n successive `in lcu, 1`, oldest bit first, each shifting by IN_SHIFTDIR. Put another way, the source word puts the i-th oldest bit at bit i for a right shift, and at bit n−1−i for a left shift.
+- **Stall.** If C < n, the IN stalls with stall reason 8, and nothing changes. Stall reason 8 sets no FDEBUG flag.
+- **Otherwise** it is a single IN of n bits from a source word W, and it shifts, counts and autopushes exactly as `in x, n` would with X = W, R6 included. With autopush on, an IN that would reach the threshold while the RX FIFO is full stalls with reason 2, and the staging register is left unchanged. At most one push happens, after all n bits.
+- **Bit order.** W has the i-th oldest staging bit (i = 0 for the oldest) at bit i when IN_SHIFTDIR is right, and at bit n−1−i when it is left. Either way the oldest bit ends up nearest the end the ISR shifts from, as n successive 1-bit shifts would leave it.
 - **Staging update.** On completion the staging register drops those n bits at the end of the cycle. A bit delivered by the RX chain in the same cycle is appended after them (§4.6).
 
 ### 4.4 TX: the coded `out pins, 1`
 
 The instruction `OUT PINS` with bit count 1, from IMEM, EXEC or INSTR, is **coded** while TXCODE_EN = 1. Every other OUT is raw, and so is this one while TXCODE_EN = 0. A coded OUT has its usual delay and side-set.
 
-Let N be STUFF_N, and let `stuff_due` = STUFF_EN AND N > 0 AND (the length of `tx_run` = N).
+Let N be STUFF_N, and let `stuff_due` = STUFF_EN AND N > 0 AND (the length of `tx_run` ≥ N).
+
+NRZ and NRZI OUTs neither read nor write `tx_half`, `tx_bit` or `tx_bit_stuff` (§4.0).
 
 **NRZ and NRZI** (TX_CODE 0, 1 or 3):
 
@@ -128,9 +147,9 @@ Let N be STUFF_N, and let `stuff_due` = STUFF_EN AND N > 0 AND (the length of `t
 
 - **First half** (`tx_half` = first):
   - If `stuff_due`, b is the stuff bit, and this is a stuff-bit OUT, as above.
-  - Otherwise R5 applies as for a consuming OUT, and b is the bit the next shift would take, peeked without shifting: the count and the OSR are unchanged.
+  - Otherwise R5 applies as for a consuming OUT, and b is the bit the next shift would take, peeked without shifting: OSR bit 0 when OUT_SHIFTDIR is right, bit 31 when it is left. The count and the OSR are unchanged.
   - Store `tx_bit` = b, `tx_bit_stuff` = `stuff_due`, and `tx_half` = second.
-  - The level is NOT b XOR MANCH_INV.
+  - The level is NOT (b XOR MANCH_INV).
 - **Second half** (`tx_half` = second):
   - b = `tx_bit`.
   - If `tx_bit_stuff` = 1, this is a stuff-bit OUT, as above.
@@ -141,6 +160,8 @@ Let N be STUFF_N, and let `stuff_due` = STUFF_EN AND N > 0 AND (the length of `t
 
 **The pins.** A coded OUT writes the pins exactly as a raw `out pins, 1` with data = level (zero-extended) would: pins OUT_BASE to OUT_BASE + OUT_COUNT − 1 (mod 32), with the same register, timing and priority against side-set. If TX_DIFF = 1, pin (OUT_BASE + 1) mod 32 is written with NOT level in the same write, whatever OUT_COUNT says, and this replaces whatever the OUT would have written to that pin. Programs set OUT_COUNT to 1, or to 2 with TX_DIFF.
 
+For OUT_STICKY (engine.md R2) a coded OUT is one pin write, to levels. Its record is the mask of pins OUT_BASE to OUT_BASE + OUT_COUNT − 1, plus pin (OUT_BASE + 1) mod 32 when TX_DIFF = 1, with the values written. So with TX_DIFF = 1 the record is never empty. A stuff-bit OUT is a pin write like any other coded OUT.
+
 **TX CRC.** The CRC takes a bit when all of these hold:
 
 - CRC_EN = 1 and CRC_DIR = 0;
@@ -150,16 +171,16 @@ The bit is b for a coded OUT, and the shifted bit for a raw one. So stuff bits a
 
 ### 4.5 Stuffing runs (TX and RX)
 
-There are two rules, chosen by STUFF_SAME. A run is updated only while STUFF_EN = 1 and N > 0.
+A run is a pair (v, len): a value bit and a 3-bit length that saturates at 7. Empty is (0, 0). A run changes only while STUFF_EN = 1 and N > 0. Changing STUFF_N, STUFF_SAME or STUFF_EN does not touch it. The two rules, chosen by STUFF_SAME:
 
-- **STUFF_SAME = 0** (USB, HDLC): the run is a count of consecutive 1s.
-  - A data bit 1 adds one, and a data bit 0 resets it to 0.
-  - The stuff bit is 0. After a stuff bit the run is 0.
-- **STUFF_SAME = 1** (CAN): the run is a value v and a length.
-  - A data bit equal to v adds one. Any other data bit d makes the run (d, 1). An empty run (length 0) takes the first bit as (d, 1).
+- **STUFF_SAME = 0** (USB, HDLC): the run counts consecutive 1s.
+  - A data bit 1 makes it (1, len + 1). A data bit 0 makes it empty.
+  - The stuff bit is 0. After a stuff bit the run is empty.
+- **STUFF_SAME = 1** (CAN): the run counts consecutive equal bits.
+  - A data bit d makes it (v, len + 1) if len > 0 and d = v, and (d, 1) otherwise.
   - The stuff bit is NOT v. After a stuff bit s the run is (s, 1), so a stuff bit starts the next run, as CAN counts it.
 
-A stuff bit is due when the run's length equals N. The run length never exceeds N.
+A stuff bit is due when len ≥ N. In normal operation len never exceeds N. If N is lowered under a longer run, the next bit is a stuff bit, which resets the run.
 
 ### 4.6 The RX chain
 
@@ -176,7 +197,7 @@ The RX chain runs every cycle in which RX_EN = 1 at the start of the cycle. It r
 3. Pn = Pe + 16. If Pn ≥ PERIOD, then Pn = Pn − PERIOD and se = 0.
 4. At the end of the cycle, P = Pn and `sampled` = se.
 
-P is 21 bits and its additions are modulo 2^21. Step 3 subtracts PERIOD at most once per cycle.
+P is 21 bits and its additions are modulo 2^21. Step 3 subtracts PERIOD at most once per cycle. PERIOD below 32 (2.0 cycles) is outside the supported range: the rules above still define it, but the lockstep generator keeps PERIOD ≥ 32 and `pgasm` rejects it.
 
 So after an edge the sample is taken ⌈H / 16⌉ cycles later. At PERIOD 40.0 that is 20 cycles after the edge. Without RX_RESYNC the phase runs free from CLR.
 
@@ -188,20 +209,24 @@ Decoding the sample r:
 **Manchester** (RX_CODE 2). T counts cycles since the last accepted edge. In cycle k:
 
 1. An edge is **accepted** if `armed` = 1, or if 64·T > 3·PERIOD. It delivers d = s(k) XOR MANCH_INV, and at the end of the cycle T = 1, `armed` = 0 and `viol` = 0.
-2. If no edge is accepted, `armed` = 0 and 64·T ≥ 5·PERIOD, this is a **code violation**. At the end of the cycle ERR = 1, `viol` = 1 and `armed` = 1. While `armed` = 1, the next edge is accepted whatever T is.
+2. If no edge is accepted, `armed` = 0 and 64·T ≥ 5·PERIOD, this is a **code violation**. At the end of the cycle `viol` = 1 and `armed` = 1, and T is unchanged. A violation does not set ERR: every frame ends in one, so it marks the end of the frame (IDLE, §4.7), and frames are checked by their CRC. While `armed` = 1, the next edge is accepted whatever T is, so the line must sit at the level before the first edge of a frame that makes that edge a mid-bit edge (low before a first 1, with MANCH_INV = 0).
 3. Otherwise T = T + 1, saturating at 2^17 − 1. Edges that are not accepted are boundary edges, and are ignored.
 
 At PERIOD 6.0 (96 in 1/16 cycle), with the last accepted edge in cycle k0: an edge in cycle k0 + j is accepted when j ≥ 5, so a boundary edge at j = 3 is ignored, and if no edge has been accepted by cycle k0 + 8, that cycle declares a violation.
+
+The margin is on the interval between consecutive edges: an interval 1.5 cycles or more off nominal is misclassified at PERIOD 6. Jitter on each edge counts twice, so a Manchester receiver at PERIOD 6 tolerates per-edge jitter of under 0.5 cycle before synchronisation. Tests must stay inside that. NRZ and NRZI with RX_RESYNC tolerate much more (±1 cycle at PERIOD 40 in the contract review).
 
 **Idle count.** I counts cycles since the last edge, saturating at 2^20 − 1: I = 1 at the end of a cycle with an edge, I + 1 otherwise. CLR sets it to 0.
 
 **Delivery of d.** At most one bit is delivered per cycle, and it then goes through these steps in the same cycle:
 
-1. **Unstuff.** If STUFF_EN = 1, N > 0 and `rx_run` has length N, d is a stuff bit. It is dropped, and if it is not the expected stuff bit (§4.5), ERR = 1. Either way `rx_run` becomes what a stuff bit d would make it. Otherwise `rx_run` takes d as a data bit.
+1. **Unstuff.** If STUFF_EN = 1, N > 0 and `rx_run` has len ≥ N, d is a stuff bit. It is dropped. If it is not the expected stuff bit (§4.5), ERR = 1. Either way the run then becomes: empty for STUFF_SAME = 0, whatever d was; (d, 1) for STUFF_SAME = 1, using the received d. Otherwise `rx_run` takes d as a data bit (§4.5).
 2. **CRC.** A data bit that was not dropped goes into the CRC if CRC_EN = 1 and CRC_DIR = 1.
 3. **Staging.** The data bit is appended to the staging register, after any bits an `in lcu` takes in the same cycle. If that would make more than 32 bits, the bit is dropped (the CRC has still taken it) and ERR = 1.
 
 Each staged bit is available to `in lcu` and BITRDY from the next cycle.
+
+A stuff bit after the last data bits of a frame is dropped silently, as it should be. A CAN receiver therefore leaves STUFF_EN on through the CRC delimiter, so that a trailing stuff bit is not taken as the delimiter.
 
 ### 4.7 Virtual pins
 
@@ -214,12 +239,14 @@ Each SM sees its own LCU on pins 24 to 31 of the pin vector it reads. That cover
 | --- | --- |
 | 24 | SE0 = RX_SE0_EN AND s(k) = 0 AND s′(k) = 0, where s′ is the §4.6 input for pin (RX_PIN + 1) mod 32 (pins 24 to 31 give 0). It does not need RX_EN. |
 | 25 | BITRDY = staging count ≥ 1 |
-| 26 | ERR (sticky; only CLR clears it) |
+| 26 | ERR: a stuffing error or a staging overrun (sticky; only CLR clears it) |
 | 27 | IDLE = RX_EN AND (`viol` = 1 OR 16·I ≥ (IDLE_BITS + 1) · 2 · PERIOD) |
-| 28 | STUFF_DUE = `stuff_due` (§4.4) AND (TX_CODE ≠ 2 OR `tx_half` = first). A program uses it to send a final stuff bit before an end-of-packet, by testing it with `jmp pin`, then sending one more coded `out pins, 1`. |
+| 28 | STUFF_DUE = TXCODE_EN AND `stuff_due` (§4.4) AND (TX_CODE ≠ 2 OR `tx_half` = first). A program uses it to send a final stuff bit before an end-of-packet, by testing it with `jmp pin`, then sending one more coded `out pins, 1`. |
 | 29 to 31 | 0 |
 
 `LCU_CFG`[31:28] shows pins 24 to 27 at the start of the cycle of the read.
+
+A USB receiver must act quickly at the end of a packet. SE0 makes D+ fall, and the DPLL samples that fall about PERIOD/2 later as one more bit, which is decoded, unstuffed, fed to the CRC and staged, and may set ERR. So within about PERIOD/2 of seeing pin 24, the program reads the CRC and ERR, or clears RX_EN.
 
 ### 4.8 What bypasses the LCU
 
@@ -235,7 +262,7 @@ Use them for raw line states such as USB SE0 and J, or Ethernet TP_IDL.
 
 ## 5. CRC
 
-The window is the set of CRC bits in use. Let w = CRC_WIDTH−1 + 1.
+The window is the set of CRC bits in use. Let w be the width, the CRC_WIDTH−1 field plus 1.
 
 - **Reflected form** (CRC_REFLECT = 1): the window is bits [w−1:0]. A step with data bit d is `fb = d ^ crc[0]`, then `crc = ((crc >> 1) ^ (fb ? POLY : 0)) & window`.
 - **Normal form** (CRC_REFLECT = 0): the window is bits [31:32−w], left-aligned. A step is `fb = d ^ crc[31]`, then `crc = ((crc << 1) ^ (fb ? POLY : 0)) & window`.
@@ -349,3 +376,6 @@ These differ from DESIGN §10 or add to it. They are logged in [ai-usage.md](ai-
 7. **SM_RESTART and the FIFO flush leave the LCU alone.** Only CLR resets it.
 8. **DPLL arithmetic** (§4.6): the sample is taken at the first cycle with phase ≥ PERIOD/2 after a bit start. Manchester accepts an edge when 64·T > 3·PERIOD and declares a violation when 64·T ≥ 5·PERIOD. These are the ¾ and 1¼ of DESIGN, in integers.
 9. **A raw `out pins, 1` also feeds the TX CRC** when CRC_EN = 1 and CRC_DIR = 0 (§4.4), so SPI-style links such as SD cards get the CRC without the line coder.
+10. **A Manchester code violation sets IDLE, not ERR** (§4.6). Every frame ends in one, so as DESIGN had it ERR would be set by every clean frame and say nothing. ERR now means a stuffing error or a staging overrun.
+11. **`pio_block` outputs the LCU's internal state** for the lockstep (§3). `chip` leaves the ports unconnected, so they cost no wires.
+12. **A stuff bit is due when the run length is at least N**, with a 3-bit saturating length (§4.5). Lowering N under a live run then still gives a stuff bit, instead of leaving the run stuck above N.
