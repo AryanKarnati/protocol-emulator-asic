@@ -14,7 +14,6 @@ from cocotbext.uart import UartSink
 
 from proto_common import (
     CLK_HZ_NOMINAL,
-    CLK_HZ_SIM,
     SET_PINDIRS_1,
     SET_PINS_1,
     UART_PAYLOAD,
@@ -26,6 +25,7 @@ from proto_common import (
     pinctrl_with_bases,
     proto_test,
     push_tx,
+    EdgeLog,
     record_sigrok,
     start,
 )
@@ -38,10 +38,48 @@ UART_TX_EXECCTRL = (1 << 30) | (3 << 12)  # SIDE_EN (side-set is "optional" in u
 UART_TX_SHIFTCTRL = 0x000C_0000  # reset: OUT shifts right, no autopull
 
 
+RATE_TOL = 0.02  # the measured bit time must be within 2% of nominal (protocols.md section 5)
+
+
+def _check_rate(tx, baud, name):
+    """The bit time on the pin, from the widths of single-bit low runs (a start bit of a byte whose
+    bit 0 is 1, or a data bit between highs). The divider cannot change this check: it is the pin."""
+    bit_ps = 1e12 / baud
+    widths = [w for _, w in tx.low_pulses() if 0.7 * bit_ps <= w <= 1.3 * bit_ps]
+    if len(widths) < 8:
+        raise AssertionError(f"{name}: only {len(widths)} single-bit low runs on the pin at {baud} baud")
+    mean = sum(widths) / len(widths)
+    err = abs(mean - bit_ps) / bit_ps
+    if err > RATE_TOL:
+        raise AssertionError(
+            f"{name}: bit time on the pin {mean / 1000:.1f} ns, nominal {bit_ps / 1000:.1f} ns "
+            f"({err * 100:.2f}% off, limit {RATE_TOL * 100:.0f}%)"
+        )
+
+
+def _check_frames(tx, payload, baud, name):
+    """Every bit of every frame on the pin, from the first start edge on the nominal grid. Stop bits
+    are sampled at a quarter and three quarters of the bit, so a stop bit shorter than one bit time
+    (the next start edge comes early) fails. Data and start bits are sampled at mid-bit."""
+    bit_ps = 1e12 / baud
+    t0 = next(t for t, v in tx.changes if v == 0)
+    for i, byte in enumerate(payload):
+        bits = [0] + [(byte >> k) & 1 for k in range(8)] + [1]  # start, data LSB first, stop
+        for j, want in enumerate(bits):
+            base = t0 + (10 * i + j) * bit_ps
+            points = (0.25, 0.75) if j == 9 else (0.5,)
+            for frac in points:
+                got = tx.level_at(base + frac * bit_ps)
+                if got != want:
+                    raise AssertionError(
+                        f"{name}: byte {i} (0x{byte:02X}) bit {j} ({'stop' if j == 9 else 'start' if j == 0 else 'data'}) "
+                        f"at {frac} of the bit is {got}, expected {want}"
+                    )
+
+
 async def run_uart_tx(dut, baud, name):
     link = await start(dut)
-    div = CLK_HZ_NOMINAL / (8 * baud)
-    cd = clkdiv_word(div)
+    cd = clkdiv_word(CLK_HZ_NOMINAL / (8 * baud))
     await load_program(link, UART_TX_PROG)
     await configure_sm(
         link,
@@ -55,16 +93,20 @@ async def run_uart_tx(dut, baud, name):
     await force(link, 0, SET_PINS_1)
     await force(link, 0, SET_PINDIRS_1)
 
-    # Actual baud of the divider, as the simulated clock sees it. The far end must use it.
-    div_actual = (cd >> 16) + ((cd >> 8) & 0xFF) / 256
-    sim_baud = CLK_HZ_SIM / (8 * div_actual)
-    # The 1-bit probe of uo_out[4] (tb.v): cocotb cannot edge-trigger on a packed bit-select.
-    sink = UartSink(dut.probe_uart_tx, baud=round(sim_baud), bits=8)
+    # The far end runs at the nominal baud, not at the rate the divider gives: a divider error must
+    # show up as a wrong rate on the pin (checked below), not be followed by the sink.
+    sink = UartSink(dut.probe_uart_tx, baud=baud, bits=8)
+    tx = EdgeLog(dut.probe_uart_tx).start()
 
+    # Fill the 4-deep TX FIFO before the SM runs, so it never waits for the host between frames
+    # (a wait would stretch the frame gap, and the grid check below is exact).
+    for b in UART_PAYLOAD[:4]:
+        await push_tx(link, 0, b)
     await enable(link, 1)
-    for b in UART_PAYLOAD:
+    for b in UART_PAYLOAD[4:]:
         await push_tx(link, 0, b)
 
+    div_actual = (cd >> 16) + ((cd >> 8) & 0xFF) / 256
     bit_cycles = 8 * div_actual
     frame_cycles = 10 * bit_cycles
     budget = int(len(UART_PAYLOAD) * frame_cycles * 2) + 1000
@@ -74,21 +116,31 @@ async def run_uart_tx(dut, baud, name):
         waited += 16
     # Two more bit times: no extra bytes may arrive.
     await ClockCycles(dut.clk, int(2 * bit_cycles))
+    tx.stop()
     got = list(sink.read_nowait())
     if got != UART_PAYLOAD:
         raise AssertionError(
             f"{name}: far end received {[hex(x) for x in got]}, "
             f"expected {[hex(x) for x in UART_PAYLOAD]}"
         )
+    _check_rate(tx, baud, name)
+    _check_frames(tx, UART_PAYLOAD, baud, name)
     record_sigrok(
         name,
         [
             {
                 "decoder": "uart",
-                "options": f"baudrate={round(sim_baud)}:rx=probe_uart_tx",
+                "options": f"baudrate={baud}:rx=probe_uart_tx",
                 "annotation": "rx-data",
                 "expect": UART_PAYLOAD,
-            }
+            },
+            {
+                # No frame error: sigrok reports one as an rx-warnings annotation.
+                "decoder": "uart",
+                "options": f"baudrate={baud}:rx=probe_uart_tx",
+                "annotation": "rx-warnings",
+                "expect": [],
+            },
         ],
     )
 

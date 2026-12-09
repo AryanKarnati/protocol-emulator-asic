@@ -11,6 +11,7 @@
 # after the pins are made outputs, as i2c_program_init does.
 
 import logging
+import statistics
 
 from cocotb.triggers import ClockCycles
 from cocotbext.i2c import I2cMemory
@@ -35,6 +36,7 @@ from proto_common import (
     force,
     load_program,
     proto_test,
+    EdgeLog,
     record_sigrok,
     rxf,
     sm,
@@ -181,15 +183,18 @@ class I2cController:
             await force(self.link, self.n, OUT_NULL_32)
         else:
             raise AssertionError(await self._dump("resume (TX drain)"))
-        # V1 item c observation: DBG_CNT.OSR count (bits [13:8]) right after the drain. 0 means the
-        # OSR is full (the last drained word, refilled by autopull, is still in it). 32 means empty.
-        # With 0, one more out null, 32 empties it, so the entry's out x, 6 cannot read it as a
-        # command. With 32, that OUT would stall, and the JMP's INSTR write replaces the latch (H7).
+        # V1 item c observation: DBG_CNT.OSR count (bits [13:8]) right after the drain. In this flow
+        # the OSR is always full here: the stalled IRQ wait refills it (engine.md R5, third bullet), so
+        # the count is 0. The extra out null, 32 empties it, so the entry's out x, 6 cannot read the
+        # last drained word as a command. The OUT is unconditional, as in host.py.
         cnt = await self.link.reg(sm(self.n, O_DBG_CNT))
         osr = (cnt >> 8) & 0x3F
         cocotb_log.info("absent_nack: after the drain DBG_CNT=%#x, OSR count=%d", cnt, osr)
-        if osr == 0:
-            await force(self.link, self.n, OUT_NULL_32)
+        if osr != 0:
+            raise AssertionError(
+                f"after the drain the OSR count is {osr} (DBG_CNT={cnt:#x}), expected 0 (OSR full)"
+            )
+        await force(self.link, self.n, OUT_NULL_32)
         await force(self.link, self.n, JMP_ENTRY)
         await self.link.write(A_IRQ, IRQ_SM0 << self.n)
 
@@ -268,13 +273,36 @@ def far_end(dut):
     )
 
 
+RATE_TOL = 0.02  # SCL period on the bus within 2% of 1 / f (protocols.md section 5)
+
+
+def _check_scl_rate(scl, freq, name):
+    """Median SCL period on the bus against 1 / f. The chip's clock is what is measured, not the
+    divider; the median ignores gaps between bytes."""
+    rises = scl.rising_edges()
+    periods = [b - a for a, b in zip(rises, rises[1:])]
+    if len(periods) < 8:
+        raise AssertionError(f"{name}: only {len(periods)} SCL periods on the bus")
+    nominal = 1e12 / freq  # ps
+    med = statistics.median(periods)
+    err = abs(med - nominal) / nominal
+    if err > RATE_TOL:
+        raise AssertionError(
+            f"{name}: SCL period on the bus {med / 1e6:.3f} us, nominal {nominal / 1e6:.3f} us "
+            f"({err * 100:.2f}% off, limit {RATE_TOL * 100:.0f}%)"
+        )
+
+
 async def i2c_write_test(dut, freq, name, sigrok=False):
     link, ctl = await bus_setup(dut, freq)
     mem = far_end(dut)
     payload = [0x5A, 0x00, 0xFF, 0xA5]
+    scl = EdgeLog(dut.probe_i2c_scl).start()
     err = await ctl.write(0x50, [0x10] + payload)  # pointer 0x10, then four data bytes
+    scl.stop()
     if err != 0:
         raise AssertionError(f"{name}: write to 0x50 reported a NACK")
+    _check_scl_rate(scl, freq, name)
     await ClockCycles(dut.clk, 200)
     got = mem.read_mem(0x10, len(payload))
     if list(got) != payload:
@@ -283,17 +311,24 @@ async def i2c_write_test(dut, freq, name, sigrok=False):
             f"expected {[hex(x) for x in payload]}"
         )
     if sigrok:
-        # The decoder's data-write annotations: the pointer byte, then the four data bytes.
+        # sigrok's i2c annotations for this transfer: START, the address (shown as 7 bits, the
+        # decoder's default), six ACKs (the address and the five bytes), no NACK, STOP, and the data.
+        opts = "scl=probe_i2c_scl:sda=probe_i2c_sda"
         record_sigrok(
             name,
             [
+                {"decoder": "i2c", "options": opts, "annotation": "start", "expect": ["Start"]},
+                {"decoder": "i2c", "options": opts, "annotation": "address-write", "expect": ["Write", "Address write: 50"]},
+                {"decoder": "i2c", "options": opts, "annotation": "ack", "expect": ["ACK"] * 6},
+                {"decoder": "i2c", "options": opts, "annotation": "nack", "expect": []},
+                {"decoder": "i2c", "options": opts, "annotation": "stop", "expect": ["Stop"]},
                 {
                     "decoder": "i2c",
-                    "options": "scl=probe_i2c_scl:sda=probe_i2c_sda",
+                    "options": opts,
                     "annotation": "data-write",
                     # sigrok's i2c data-write annotation text is "Data write: <hex>"
                     "expect": [f"Data write: {b:02X}" for b in [0x10] + payload],
-                }
+                },
             ],
         )
 
@@ -301,14 +336,18 @@ async def i2c_write_test(dut, freq, name, sigrok=False):
 async def i2c_read_test(dut, freq, name):
     link, ctl = await bus_setup(dut, freq)
     mem = far_end(dut)
-    want = [0x12, 0x34, 0x56, 0x78, 0x9A]
+    # Every bit position is 1 in at least one byte, so a fault that holds one SDA bit low is seen.
+    want = [0xFF, 0x55, 0xAA, 0x01, 0x80]
     mem.write_mem(0x20, bytes(want))
     err = await ctl.write(0x50, [0x20])  # the memory pointer
     if err != 0:
         raise AssertionError(f"{name}: pointer write reported a NACK")
+    scl = EdgeLog(dut.probe_i2c_scl).start()
     err, got = await ctl.read(0x50, len(want))
+    scl.stop()
     if err != 0:
         raise AssertionError(f"{name}: read from 0x50 reported a NACK")
+    _check_scl_rate(scl, freq, name)
     if got != want:
         raise AssertionError(
             f"{name}: read {[hex(x) for x in got]}, expected {[hex(x) for x in want]}"

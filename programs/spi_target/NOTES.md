@@ -1,4 +1,10 @@
-# spi_target: SPI mode 0 target (own program)
+# spi_target: SPI target, CPOL 0, CPHA 0 or 1 (own program)
+
+Accepts CPHA 0 and CPHA 1 at CPOL 0 (modes 0 and 1), by design and not by accident (ruling,
+2026-12-08). The program samples MOSI about 5 cycles after each rising SCK edge, and MISO changes
+only after falling edges. The input synchronisers add delay on both. That fits a CPHA 0 master (it
+samples MISO on the rising edge) and a CPHA 1 master (it samples on the falling edge), at 1 and
+5 MHz with SpiMaster (`test/test_proto_spi_target.py`). CPOL 1 is not supported.
 
 Contract: [docs/protocols.md](../../docs/protocols.md) §3 (`spi_target`) and §4 (host script).
 Own program: not from pico-examples. One PIO program, `spi_target.pio`, one state machine

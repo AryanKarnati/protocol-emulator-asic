@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# spi_target (protocols.md sections 3 and 5): programs/spi_target, mode 0, 8-bit frames, MSB first.
+# spi_target (protocols.md sections 3 and 5): programs/spi_target, CPOL 0 with CPHA 0 and 1, 8-bit frames,
+# MSB first. The target accepts both CPHA values at CPOL 0 by design (programs/spi_target/NOTES.md).
 # The chip is the target on SCK 16 (ui_in[0]), MOSI 17 (ui_in[1]), CS_N 18 (ui_in[2]) and MISO 10
 # (uo_out[2]). The far end is cocotbext-spi's SpiMaster (CPOL 0, CPHA 0, CS active low), a third-party
 # controller, so no AI-written code is on both ends of the check (block 4 ruling 3).
@@ -8,7 +9,7 @@
 # tb.v: while spit_en is 1, pins 16 to 18 come from the 1-bit regs spit_sck, spit_mosi and spit_cs_n,
 # which SpiMaster drives as signal handles. MISO is the probe. Other tests keep ext_ui on those pins.
 #
-# Pass when, in every frame, the target receives the bytes the master sent (RX words, bits 7:0),
+# Pass when, in every frame (both CPHA values), the target receives the bytes the master sent (RX words, bits 7:0),
 # and the master reads the bytes pushed on TX (in order), then 0xFF once TX is empty (the filler,
 # programs/spi_target/NOTES.md). The TX words are pushed before the frames start, so each one is
 # in the FIFO before the byte that loads it (the prefetch rule of the NOTES: one byte ahead).
@@ -42,15 +43,16 @@ SPI_TARGET_EXECCTRL = 0x1200_F000  # JMP_PIN 18, wrap 15 to 0
 SET_PINDIRS_1 = 0xE081  # set pindirs, 1: MISO (pin 10) is an output
 
 FILLER = 0xFF
+RX_POLLS = 20_000  # bound on each RX wait: a missing word fails, it does not hang
 
 
-def _config(freq_hz):
-    """Mode 0 (CPOL 0, CPHA 0), MSB first, 8-bit words, CS active low: the target's SPI mode."""
+def _config(freq_hz, cpha):
+    """CPOL 0, CPHA as given, MSB first, 8-bit words, CS active low: the target's SPI modes 0 and 1."""
     return SpiConfig(
         word_width=8,
         sclk_freq=freq_hz,
         cpol=False,
-        cpha=False,
+        cpha=cpha,
         msb_first=True,
         frame_spacing_ns=0,
         data_output_idle=0,
@@ -58,7 +60,7 @@ def _config(freq_hz):
     )
 
 
-def _master(dut, freq_hz):
+def _master(dut, freq_hz, cpha):
     bus = SpiBus(
         entity=dut,
         sclk_name="spit_sck",
@@ -66,19 +68,19 @@ def _master(dut, freq_hz):
         miso_name="probe_spit_miso",
         cs_name="spit_cs_n",
     )
-    return SpiMaster(bus, _config(freq_hz))
+    return SpiMaster(bus, _config(freq_hz, cpha))
 
 
-async def run_spi_target(dut, name, freq_hz, sigrok=False):
+async def run_spi_target(dut, name, freq_hz, cpha=False, sigrok=False):
     try:
-        await _run_spi_target(dut, name, freq_hz, sigrok)
+        await _run_spi_target(dut, name, freq_hz, cpha, sigrok)
     finally:
         # spit_en is a sim-wide reg: clear it so later tests (the logic analyser on pins 16 to 19)
         # see ext_ui again.
         dut.spit_en.value = 0
 
 
-async def _run_spi_target(dut, name, freq_hz, sigrok):
+async def _run_spi_target(dut, name, freq_hz, cpha, sigrok):
     link = await start(dut)
     ext_reset(dut, ui=0, uio=0xFF)
     dut.spit_sck.value = 0
@@ -102,7 +104,7 @@ async def _run_spi_target(dut, name, freq_hz, sigrok):
         await link.write(txf(0), b << 24)
     await enable(link, 1)
 
-    master = _master(dut, freq_hz)
+    master = _master(dut, freq_hz, cpha)
 
     async def frame(data):
         master.write_nowait(bytes(data), burst=True)
@@ -113,12 +115,14 @@ async def _run_spi_target(dut, name, freq_hz, sigrok):
 
     async def take_rx(n):
         rx = []
-        while len(rx) < n:
+        for _ in range(RX_POLLS):
+            if len(rx) >= n:
+                return rx
             st = await link.status()
             if st & 1:
                 _, (w,) = await link.read(rxf(0))
                 rx.append(w & 0xFF)
-        return rx
+        raise AssertionError(f"{name}: target returned {len(rx)} of {n} RX words")
 
     mosi_all = []
     miso_all = []
@@ -166,3 +170,16 @@ async def test_spi_target_mode0_1mhz(dut):
 async def test_spi_target_mode0_5mhz(dut):
     """spi_target, mode 0, 5 MHz: the same frames, with SpiMaster at 5 MHz."""
     await run_spi_target(dut, "test_spi_target_mode0_5mhz", 5e6)
+
+
+@proto_test
+async def test_spi_target_mode1_1mhz(dut):
+    """spi_target, CPHA 1 (mode 1), 1 MHz: the same frames. The target accepts CPHA 0 and 1 at
+    CPOL 0 by design (protocols.md 3; programs/spi_target/NOTES.md)."""
+    await run_spi_target(dut, "test_spi_target_mode1_1mhz", 1e6, cpha=True)
+
+
+@proto_test
+async def test_spi_target_mode1_5mhz(dut):
+    """spi_target, CPHA 1 (mode 1), 5 MHz: the same frames."""
+    await run_spi_target(dut, "test_spi_target_mode1_5mhz", 5e6, cpha=True)

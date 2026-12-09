@@ -18,9 +18,12 @@
 
 import cocotb
 from cocotb.triggers import ClockCycles, Timer
+from cocotb.utils import get_sim_time
 from cocotbext.i2c import I2cMaster
 
 from proto_common import (
+    CLK_PERIOD_PS,
+    EdgeLog,
     ExtBit,
     configure_sm,
     enable,
@@ -214,19 +217,21 @@ def _controller(dut, speed):
 
 async def _host_loop(dut, link, tgt, state):
     """Answer each RX word with its TX words. Polls RX, since the SM stretches SCL until the word
-    is there (NOTES.md, latency budget)."""
+    is there (NOTES.md, latency budget). state["push_delay"] cycles pass before each TX push."""
     while not state["stop"]:
         st = await link.status()
         if st & 1:  # RXNEMPTY[0]
             _, (w,) = await link.read(rxf(0))
             state["rx"].append(w)
             for tw in tgt.handle(w):
+                if state["push_delay"]:
+                    await ClockCycles(dut.clk, state["push_delay"])
                 await push_tx(link, 0, tw)
         else:
             await ClockCycles(dut.clk, 4)
 
 
-async def _setup(dut):
+async def _setup(dut, push_delay=0):
     link = await start(dut)
     ext_reset(dut)  # uio = 0xFF: both pads released
     await load_program(link, I2C_TARGET_PROG)
@@ -236,7 +241,7 @@ async def _setup(dut):
     await force(link, 0, ENTRY_IDLE)  # jmp to idle (entry)
     await enable(link, 1)
     tgt = TargetHost()
-    state = {"stop": False, "rx": []}
+    state = {"stop": False, "rx": [], "push_delay": push_delay}
     # The host loop is the only user of the link from here on (the link is not shared between
     # coroutines), so it starts after the setup has finished.
     cocotb.start_soon(_host_loop(dut, link, tgt, state))
@@ -244,12 +249,13 @@ async def _setup(dut):
     return tgt, state
 
 
-async def run_write_100k(dut):
-    name = "test_i2c_target_write_100k"
+async def run_write(dut, freq, name, sigrok=False):
     tgt, state = await _setup(dut)
-    ctl = _controller(dut, 100_000)
+    ctl = _controller(dut, freq)
+    scl = EdgeLog(dut.probe_i2t_scl).start()
     acks = await ctl.write(ADDR7, [0x02, 0xAB, 0xCD])
     await ClockCycles(dut.clk, 2000)  # let the host answer the last byte and drain
+    scl.stop()
     state["stop"] = True
     if any(acks):
         raise AssertionError(f"{name}: target NACKed a byte: acks {acks}")
@@ -258,34 +264,31 @@ async def run_write_100k(dut):
             f"{name}: registers 2 and 3 hold {tgt.regs[2]:#04x} and {tgt.regs[3]:#04x}, "
             f"expected 0xab and 0xcd"
         )
-    record_sigrok(
-        name,
-        [
-            {
-                "decoder": "i2c",
-                "options": "scl=probe_i2t_scl:sda=probe_i2t_sda",
-                "annotation": "data-write",
-                # sigrok's i2c data-write annotation text is "Data write: <hex>"
-                "expect": [f"Data write: {b:02X}" for b in [0x02, 0xAB, 0xCD]],
-            }
-        ],
-    )
+    if sigrok:
+        # sigrok's i2c annotations on the bus: START, the address (7 bits, the decoder's default),
+        # four ACKs (the address and three bytes), no NACK, STOP, and the data.
+        opts = "scl=probe_i2t_scl:sda=probe_i2t_sda"
+        record_sigrok(
+            name,
+            [
+                {"decoder": "i2c", "options": opts, "annotation": "start", "expect": ["Start"]},
+                {"decoder": "i2c", "options": opts, "annotation": "address-write", "expect": ["Write", "Address write: 28"]},
+                {"decoder": "i2c", "options": opts, "annotation": "ack", "expect": ["ACK"] * 4},
+                {"decoder": "i2c", "options": opts, "annotation": "nack", "expect": []},
+                {"decoder": "i2c", "options": opts, "annotation": "stop", "expect": ["Stop"]},
+                {
+                    "decoder": "i2c",
+                    "options": opts,
+                    "annotation": "data-write",
+                    "expect": [f"Data write: {b:02X}" for b in [0x02, 0xAB, 0xCD]],
+                },
+            ],
+        )
 
 
-@proto_test
-async def test_i2c_target_write_100k(dut):
-    """i2c_target at 100 kHz: a write to 0x28 (pointer 2, two data bytes) stores the bytes in the
-    register file. Decoded by sigrok-cli's i2c decoder."""
-    await run_write_100k(dut)
-
-
-@proto_test
-async def test_i2c_target_write_read_400k(dut):
-    """i2c_target at 400 kHz: write the pointer and two bytes, then a write-pointer, repeated START,
-    two-byte read (ACK, then NACK on the last byte). The read returns the stored bytes."""
-    name = "test_i2c_target_write_read_400k"
+async def run_write_read(dut, freq, name):
     tgt, state = await _setup(dut)
-    ctl = _controller(dut, 400_000)
+    ctl = _controller(dut, freq)
     acks = await ctl.write(ADDR7, [0x02, 0x5A, 0xC3])
     if any(acks):
         raise AssertionError(f"{name}: write NACKed: acks {acks}")
@@ -298,9 +301,103 @@ async def test_i2c_target_write_read_400k(dut):
     if wacks[2] != 0:
         raise AssertionError(f"{name}: address R NACKed after the repeated START: acks {wacks}")
     if list(got) != [0x5A, 0xC3]:
+        raise AssertionError(f"{name}: read {[hex(x) for x in got]}, expected [0x5a, 0xc3]")
+
+
+@proto_test
+async def test_i2c_target_write_100k(dut):
+    """i2c_target at 100 kHz: a write to 0x28 (pointer 2, two data bytes) stores the bytes in the
+    register file. Decoded by sigrok-cli's i2c decoder (START, address, ACK, data, STOP)."""
+    await run_write(dut, 100_000, "test_i2c_target_write_100k", sigrok=True)
+
+
+@proto_test
+async def test_i2c_target_write_400k(dut):
+    """i2c_target at 400 kHz: the same write."""
+    await run_write(dut, 400_000, "test_i2c_target_write_400k")
+
+
+@proto_test
+async def test_i2c_target_write_read_100k(dut):
+    """i2c_target at 100 kHz: write the pointer and two bytes, then a write-pointer, repeated START,
+    two-byte read (ACK, then NACK on the last byte). The read returns the stored bytes."""
+    await run_write_read(dut, 100_000, "test_i2c_target_write_read_100k")
+
+
+@proto_test
+async def test_i2c_target_write_read_400k(dut):
+    """i2c_target at 400 kHz: the same write and register-read pattern."""
+    await run_write_read(dut, 400_000, "test_i2c_target_write_read_400k")
+
+
+@proto_test
+async def test_i2c_target_stretch_while_tx_empty(dut):
+    """i2c_target at 100 kHz: while the TX FIFO is empty the target holds SCL low (stretch). The host
+    pushes each TX word only after STRETCH cycles, so SCL must stay low at least that long."""
+    name = "test_i2c_target_stretch_while_tx_empty"
+    tgt, state = await _setup(dut, push_delay=STRETCH_CYCLES)
+    ctl = _controller(dut, 100_000)
+    tgt.regs[2] = 0x3E
+    scl = EdgeLog(dut.probe_i2t_scl).start()
+    acks = await ctl.write(ADDR7, [0x02])  # pointer 2
+    wacks, got = await ctl.write_read(ADDR7, [0x02], 1)
+    scl.stop()
+    state["stop"] = True
+    if any(acks) or any(wacks[:2]) or wacks[2] != 0:
+        raise AssertionError(f"{name}: unexpected NACK: write {acks}, write_read {wacks}")
+    if list(got) != [0x3E]:
+        raise AssertionError(f"{name}: read {[hex(x) for x in got]}, expected [0x3e]")
+    lows = [w for _, w in scl.low_pulses()]
+    need = STRETCH_CYCLES * CLK_PERIOD_PS
+    if not lows or max(lows) < need:
+        longest = max(lows) / CLK_PERIOD_PS if lows else 0
         raise AssertionError(
-            f"{name}: read {[hex(x) for x in got]}, expected [0x5a, 0xc3]"
+            f"{name}: longest low run on SCL is {longest:.0f} cycles, expected at least {STRETCH_CYCLES}"
         )
+
+
+STRETCH_CYCLES = 2000  # about 33 us at 60 MHz; a controller's own low phase at 100 kHz is 5 us
+
+
+async def run_foreign(dut, freq, name):
+    tgt, state = await _setup(dut)
+    ctl = _controller(dut, freq)
+    drive = EdgeLog(dut.probe_i2t_sda_drv).start()
+    await ctl.send_start()
+    t_start = get_sim_time("ps")
+    ack = await ctl.send_byte(0x29 << 1)  # 0x29 is not our address
+    if ack != 1:
+        state["stop"] = True
+        raise AssertionError(f"{name}: foreign address was ACKed")
+    for b in (0x12, 0xAB, 0x55):  # the controller keeps clocking bytes (it does not stop)
+        await ctl.send_byte(b)
+    await ctl.send_stop()
+    t_stop = get_sim_time("ps")
+    await ClockCycles(dut.clk, 200)
+    drive.stop()
+    state["stop"] = True
+    pulled = [t for t, v in drive.changes if v == 1 and t_start <= t <= t_stop]
+    if pulled:
+        raise AssertionError(
+            f"{name}: the chip pulled SDA low {len(pulled)} time(s) after a foreign address, "
+            f"first at {(pulled[0] - t_start) / CLK_PERIOD_PS:.0f} cycles after START"
+        )
+    if any(tgt.regs[:8]) or tgt.written:
+        raise AssertionError(f"{name}: a byte was stored after a foreign address")
+
+
+@proto_test
+async def test_i2c_target_foreign_address_silent_100k(dut):
+    """i2c_target at 100 kHz: an address that is not ours gets no ACK, and the chip then makes no SDA
+    activity until START or STOP. The controller clocks three bytes after the NACKed address; the
+    chip's own SDA pull-down (the drive probe, not the bus) must never go high before the STOP."""
+    await run_foreign(dut, 100_000, "test_i2c_target_foreign_address_silent_100k")
+
+
+@proto_test
+async def test_i2c_target_foreign_address_silent_400k(dut):
+    """i2c_target at 400 kHz: the same silence after a foreign address."""
+    await run_foreign(dut, 400_000, "test_i2c_target_foreign_address_silent_400k")
 
 
 @proto_test

@@ -18,6 +18,10 @@ Protocol tests marked for sigrok are decoded by `sigrok-cli` (`sigrok_check.py`)
 make proto-sigrok
 ```
 
+Each test checks the chip on its own pins in Python first (the bytes, the bit time and SCK/SCL period measured on the pin, and the frame grid); the sigrok decode is a second, independent decoder on the same waveform. A decode lists the annotation classes it checks: `uart` rx-data and rx-warnings (no frame error), `spi` mosi-data and miso-data (per mode, with `cpol` and `cpha`), and `i2c` start, address, ack, nack, stop and data.
+
+Two decodes are stimulus checks, not chip checks. `test_uart_rx_115200` decodes the far end's own `UartSource` waveform on pin 19 (rx-data), and `test_spi_target_mode0_1mhz` decodes the far end's MOSI from its `SpiMaster` (mosi-data, pin 17). They confirm the far end's waveform and the decoder, and they say nothing about the chip beyond what the Python assertions in the same tests check. The other decodes read the chip's own pins.
+
 Without sigrok-cli the decode is skipped with a message. Set `REQUIRE_SIGROK=1` to make a missing sigrok-cli an error (CI does). `SIGROK_CLI` names a binary, and otherwise `sigrok-cli` on `PATH` or `~/.local/sigrok/sigrok-cli` is used. CI installs it with `apt-get install sigrok-cli`.
 
 The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.py` (one test per family). `GATES=yes make` runs those, and the `GL_SUBSET` of `test.py`.
@@ -33,6 +37,14 @@ pip install -r requirements.txt
 Install Icarus Verilog (`iverilog` and `vvp`).
 
 If you use the OSS CAD Suite, use wrappers for `iverilog` and `vvp` that don't set `PYTHONHOME`, and put them first on `PATH`. The suite's own environment can break cocotb's Python.
+
+On this machine (WSL2, OSS CAD Suite `vvp`) the simulator loads its own `libexpat`, which breaks cocotb's embedded libpython. Run the suite with the system copy preloaded:
+
+```sh
+LD_PRELOAD=/lib/x86_64-linux-gnu/libexpat.so.1 make -B
+```
+
+The test suite is not changed for this; the variable only picks which `libexpat` the simulator loads (commit b182fcb has the same setting for the mutation runs).
 
 ## RTL simulation
 

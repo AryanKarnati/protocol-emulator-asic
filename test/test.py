@@ -274,9 +274,101 @@ def check_list(link, what, got, want):
         )
 
 
+# Sim-time timeout per test, in ns: about 10 times the test's normal sim time (measured on the RTL
+# run). A test not listed gets DEFAULT_TIMEOUT_NS. Both chip_test and proto_test use it, so a hung
+# test fails at its limit instead of running on.
+DEFAULT_TIMEOUT_NS = 20_000_000
+TIMEOUT_NS = {
+    "test_addressing": 1813000,
+    "test_clkdiv_restart": 1390000,
+    "test_dbg_ctrl_mask": 1000000,
+    "test_exec_stalled": 1000000,
+    "test_forced_instructions": 1333000,
+    "test_forced_runs_while_halted": 1376000,
+    "test_halt_holds_and_step_is_one_tick": 9130000,
+    "test_halt_is_per_sm": 6101000,
+    "test_halt_set_mid_run": 5662000,
+    "test_host_irq": 1874000,
+    "test_i2c_controller_absent_nack": 11316000,
+    "test_i2c_controller_read_100k": 13859000,
+    "test_i2c_controller_read_400k": 9482000,
+    "test_i2c_controller_write_100k": 9600000,
+    "test_i2c_controller_write_400k": 6166000,
+    "test_i2c_target_addr_nack_100k": 5440000,
+    "test_i2c_target_foreign_address_silent_100k": 7843000,
+    "test_i2c_target_foreign_address_silent_400k": 5007000,
+    "test_i2c_target_stretch_while_tx_empty": 12720000,
+    "test_i2c_target_write_100k": 8548000,
+    "test_i2c_target_write_400k": 5934000,
+    "test_i2c_target_write_read_100k": 14484000,
+    "test_i2c_target_write_read_400k": 8555000,
+    "test_id_clk4": 1000000,
+    "test_id_hwcfg": 1000000,
+    "test_imem_depth64_both_pages_stored": 4877000,
+    "test_in_pins_bypass": 1000000,
+    "test_in_pins_sync": 1000000,
+    "test_logic_analyser_capture_div1": 1648000,
+    "test_logic_analyser_capture_div4": 1698000,
+    "test_open_drain": 1402000,
+    "test_pad_in_pads_out": 1000000,
+    "test_pad_inv_oe_turns_pad_on": 1000000,
+    "test_pad_inv_oe_walk": 1039000,
+    "test_pad_inv_open_drain": 1000000,
+    "test_pad_inv_out_walk": 1994000,
+    "test_pad_inv_output_level": 1000000,
+    "test_pad_inv_register": 1000000,
+    "test_program_page1_runs": 1099000,
+    "test_program_runs": 1124000,
+    "test_reset_mid_frame": 1000000,
+    "test_reset_mid_program": 3456000,
+    "test_reset_values": 3867000,
+    "test_rw_masks_and_unmapped": 5760000,
+    "test_rx_burst_clk4": 1000000,
+    "test_rx_loopback_burst": 2561000,
+    "test_rx_stall_full": 1755000,
+    "test_scratch_write_read": 1317000,
+    "test_sm3_absent": 3721000,
+    "test_sm_each_loopback": 2662000,
+    "test_sm_restart_and_fjoin": 1359000,
+    "test_spi_controller_mode0_1mhz": 2599000,
+    "test_spi_controller_mode0_5mhz": 2599000,
+    "test_spi_controller_mode1_1mhz": 2693000,
+    "test_spi_controller_mode1_5mhz": 2693000,
+    "test_spi_controller_mode2_1mhz": 2693000,
+    "test_spi_controller_mode2_5mhz": 2693000,
+    "test_spi_controller_mode3_1mhz": 2787000,
+    "test_spi_controller_mode3_5mhz": 2787000,
+    "test_spi_target_mode0_1mhz": 3795000,
+    "test_spi_target_mode0_5mhz": 3315000,
+    "test_spi_target_mode1_1mhz": 3795000,
+    "test_spi_target_mode1_5mhz": 3315000,
+    "test_status_one_byte": 1000000,
+    "test_step_on_stalled_instruction": 2456000,
+    "test_step_with_halt_and_sm_disabled_has_no_effect": 1173000,
+    "test_step_without_halt_has_no_effect": 1899000,
+    "test_tx_pull_and_drive": 1791000,
+    "test_uart_rx_1000000": 3595000,
+    "test_uart_rx_115200": 11350000,
+    "test_uart_tx_1000000": 2694000,
+    "test_uart_tx_115200": 12103000,
+    "test_ui_in_walk": 3402000,
+    "test_uio_in_walk": 5090000,
+    "test_uio_out_walk": 3005000,
+    "test_uo_out_walk": 1770000,
+    "test_wait_pin_program": 1000000,
+    "test_write_cut_mid_word": 1000000,
+    "test_ws2812_800k": 2159000,
+    "test_ws2812_reset": 3375000,
+}
+
+
 def chip_test(fn):
-    """A cocotb test that the GATES=yes subset (GL_SUBSET) keeps."""
-    return cocotb.test(skip=GATES and fn.__name__ not in GL_SUBSET)(fn)
+    """A cocotb test that the GATES=yes subset (GL_SUBSET) keeps, with a sim-time timeout."""
+    return cocotb.test(
+        skip=GATES and fn.__name__ not in GL_SUBSET,
+        timeout_time=TIMEOUT_NS.get(fn.__name__, DEFAULT_TIMEOUT_NS),
+        timeout_unit="ns",
+    )(fn)
 
 
 async def set_reset(dut, value):

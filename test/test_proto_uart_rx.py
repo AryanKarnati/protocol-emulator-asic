@@ -63,7 +63,9 @@ async def run_uart_rx(dut, baud, name):
     await force(link, 0, SET_PINDIRS_0)  # pin 19 is an input (pio_sm_set_consecutive_pindirs)
 
     div_actual = (cd >> 16) + ((cd >> 8) & 0xFF) / 256
-    sim_baud = round(CLK_HZ_SIM / (8 * div_actual))
+    # The far end sends at the nominal baud: a divider error on the chip must make reception fail,
+    # so the baud is not taken from the divider.
+    sim_baud = baud
     bit_cycles = 8 * div_actual
     good = UartSource(ExtBit(dut, "ext_ui", 3), baud=sim_baud, bits=8)
     bad = UartSource(ExtBit(dut, "ext_ui", 3), baud=sim_baud, bits=9)

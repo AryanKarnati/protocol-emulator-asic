@@ -17,10 +17,13 @@ import os
 from pathlib import Path
 
 import cocotb
-from cocotb.triggers import ClockCycles, FallingEdge
+from cocotb.triggers import ClockCycles, Edge, FallingEdge
+from cocotb.utils import get_sim_time
 
 from test import (  # noqa: F401  (re-exported for the protocol modules)
     CLK_PERIOD_PS,
+    DEFAULT_TIMEOUT_NS,
+    TIMEOUT_NS,
     A_CTRL,
     A_FDEBUG,
     A_FLEVEL,
@@ -49,7 +52,7 @@ from test import (  # noqa: F401  (re-exported for the protocol modules)
     imem,
     rxf,
     sm,
-    start,
+    start as _chip_start,
     txf,
 )
 
@@ -218,5 +221,84 @@ GL_PROTO_SUBSET = {
 
 
 def proto_test(fn):
-    """A cocotb test that the GATES=yes run keeps only if it is in GL_PROTO_SUBSET."""
-    return cocotb.test(skip=GATES and fn.__name__ not in GL_PROTO_SUBSET)(fn)
+    """A cocotb test that the GATES=yes run keeps only if it is in GL_PROTO_SUBSET, with the
+    sim-time timeout of test.TIMEOUT_NS (10 times its normal sim time)."""
+    return cocotb.test(
+        skip=GATES and fn.__name__ not in GL_PROTO_SUBSET,
+        timeout_time=TIMEOUT_NS.get(fn.__name__, DEFAULT_TIMEOUT_NS),
+        timeout_unit="ns",
+    )(fn)
+
+
+async def start(dut, **kwargs):
+    """Reset the chip (test.start), then clear the state a previous test may have left in the
+    testbench: the far-end drive regs and their selects (tb.v spit_*, spic_*) and the ext_ui and
+    ext_uio shadows. Every protocol test starts here."""
+    link = await _chip_start(dut, **kwargs)
+    for name in ("spit_en", "spit_sck", "spit_mosi", "spit_cs_n", "spic_en", "spic_miso"):
+        getattr(dut, name).value = 0
+    dut.spit_cs_n.value = 1  # idle high; the spi_target tests drive it
+    dut.spic_cs_n.value = 1  # the spi controller far end's frame select: inactive until the test frames
+    _EXT["ext_ui"] = 0
+    _EXT["ext_uio"] = 0xFF
+    dut.ext_ui.value = 0
+    dut.ext_uio.value = 0xFF
+    return link
+
+
+def _level(sig):
+    """The probe's level as an int, or -1 while it is X or Z (before reset)."""
+    try:
+        return int(sig.value)
+    except ValueError:
+        return -1
+
+
+class EdgeLog:
+    """Records every change of a 1-bit probe as (time_ps, level). level_at(t) is the level at a
+    sim time, and low_pulses() gives the widths of the low runs. Start it after reset."""
+
+    def __init__(self, sig):
+        self.sig = sig
+        self.changes = [(get_sim_time("ps"), _level(sig))]
+        self._task = None
+
+    def _record(self, t_ps, v):
+        # Several deltas in one timestep are one sample: the last value wins.
+        if self.changes and self.changes[-1][0] == t_ps:
+            self.changes[-1] = (t_ps, v)
+        else:
+            self.changes.append((t_ps, v))
+
+    def start(self):
+        self._task = cocotb.start_soon(self._run())
+        return self
+
+    async def _run(self):
+        while True:
+            await Edge(self.sig)
+            self._record(get_sim_time("ps"), _level(self.sig))
+
+    def stop(self):
+        if self._task is not None:
+            self._task.cancel()
+
+    def rising_edges(self):
+        """Times of the 0 to 1 transitions (a repeated level is not an edge)."""
+        return [t2 for (_, v1), (t2, v2) in zip(self.changes, self.changes[1:]) if v1 == 0 and v2 == 1]
+
+    def level_at(self, t_ps):
+        lvl = self.changes[0][1]
+        for tc, v in self.changes:
+            if tc > t_ps:
+                break
+            lvl = v
+        return lvl
+
+    def low_pulses(self):
+        """(start_ps, width_ps) of each low run that ends with a rising edge."""
+        out = []
+        for (t0, v0), (t1, v1) in zip(self.changes, self.changes[1:]):
+            if v0 == 0 and v1 == 1:
+                out.append((t0, t1 - t0))
+        return out
