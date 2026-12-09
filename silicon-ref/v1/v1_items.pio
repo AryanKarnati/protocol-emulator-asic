@@ -118,3 +118,24 @@
     wait 1 pin 5 side 0 ; stall (pin 5 held low); side-set pin 0 low on the first attempt only
     set pins, 1
 .wrap
+
+; ---- j1. Forced drain under autopull, SM disabled (the program never runs; see v1_j1_forced_drain.config.json).
+;      The host forces: pull block (0x80A0), out null, 32 (0x6060), mov pins, osr (0xA007). TX holds
+;      0x00000000 (loaded by the pull) and 0x00000001 (left in TX). The question: does the OUT that brings the
+;      count to the threshold refill the OSR from TX in the same cycle (engine.md R5, second bullet)?
+;      Pin 0 after the mov: 1 = refilled with 0x00000001, 0 = the OSR was shifted to 0 with no refill.
+.program v1_j1_forced_drain
+.wrap_target
+    wait 1 irq 0        ; parked: the program never runs (SM disabled); the forced instructions do the work
+.wrap
+
+; ---- j2. The pio_i2c drain, SM enabled and parked. TX holds 0x0, 0x0, 0x0, 0x1 before enable: the first
+;      enabled tick (a non-OUT, see R5 third bullet) refills the OSR with 0x0, leaving three TX words.
+;      Then the SDK drain loop: three forced out null, 32, then mov pins, osr (pin 0 = bit 0 of the OSR),
+;      then the extra out null, 32 that the fix adds, then mov pins, osr again.
+;      R5 predicts pin 0 = 1 then 0 (the last drained word stayed in the OSR, then was shifted out).
+;      No refill at the third OUT predicts 0 then 0.
+.program v1_j2_sdk_drain
+.wrap_target
+    wait 1 irq 0        ; parked on the IRQ; the forced instructions run on top of it
+.wrap

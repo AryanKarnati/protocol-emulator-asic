@@ -344,7 +344,11 @@ def run(program_json, program_name, pins, capture_base, samples, out_path,
         #   (after_us, ("instr", hex_word))    write SMx_INSTR for the program SM (forced)
         # Timing is set by MicroPython, so it is microseconds, not cycles. The landing cycle of
         # an action must be read from the trace (its effect on a pin), not from this list.
-        host_actions=None):
+        host_actions=None,
+        # --- whether the program SM is enabled by the enable write (default yes). False leaves it
+        # disabled: forced instructions still run (engine.md F1), but no enabled tick happens, so no
+        # background autopull refill (engine.md R5, third bullet). The capture SM is always enabled.
+        program_enabled=True):
     """Load the program under test on program_sm and the capture program on capture_sm,
     capture `samples` pin samples (8 pins), and write a trace file to out_path.
 
@@ -494,7 +498,8 @@ def run(program_json, program_name, pins, capture_base, samples, out_path,
             | (1 << (CTRL_CLKDIV_RESTART_LSB + capture_sm))
         _w(ctrl_addr, (_r(ctrl_addr) & ~en_mask) | restart)
         ctrl_before = _r(ctrl_addr) & ~en_mask          # SM_ENABLE bits are still 0 here
-        ctrl_after = ctrl_before | en_mask
+        enable_bits = (1 << capture_sm) | ((1 << program_sm) if program_enabled else 0)
+        ctrl_after = ctrl_before | enable_bits
 
         # 12. The single enable write starts both SMs on the same sysclk edge.
         t0 = time.ticks_us()

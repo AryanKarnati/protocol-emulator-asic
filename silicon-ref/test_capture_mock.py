@@ -635,6 +635,27 @@ def test_v1_forced_instruction_is_written_to_sm0_instr():
     assert instr.index(0xE002) < instr.index(0xC000), "in the order of their after_us"
 
 
+def test_v1_j1_enable_write_leaves_the_program_sm_disabled():
+    """program_enabled false: the enable write sets only the capture SM (bit 1), never the program SM
+    (bit 0). Forced instructions still run on a disabled SM (engine.md F1)."""
+    out, mem = _run_v1("v1_j1_forced_drain")
+    enables = [v & 0xF for a, v in mem.log if a == PIO_CTRL and v & 0xF]
+    assert enables and enables[0] == 0b10, enables
+    assert all(e == 0b10 for e in enables), "the program SM bit is never set"
+    instr = [v for a, v in mem.log if a == sm_reg(0, "instr")]
+    assert instr[-3:] == [0x80A0, 0x6060, 0xA007], instr  # after the init writes: pull, out null 32, mov pins osr
+
+
+def test_v1_j2_enables_the_program_sm_and_forces_the_sdk_drain():
+    """j2: the program SM is enabled (bits 0 and 1), then the forced drain is three OUTs, a mov, the extra
+    OUT and a mov, in that order."""
+    out, mem = _run_v1("v1_j2_sdk_drain")
+    enables = [v & 0xF for a, v in mem.log if a == PIO_CTRL and v & 0xF]
+    assert enables and enables[0] == 0b11, enables
+    instr = [v for a, v in mem.log if a == sm_reg(0, "instr")]
+    assert instr[-6:] == [0x6060, 0x6060, 0x6060, 0xA007, 0x6060, 0xA007], instr  # the forced drain, last six
+
+
 def test_host_action_after_capture_end_is_an_error():
     """A host action due after the DMA has finished must fail, not be dropped silently."""
     capture, _ = _install_fakes()
@@ -698,7 +719,7 @@ def test_batch_dry_run_over_all_corpus_and_v1_jobs():
     n_corpus = sum(1 for j in jobs if j["name"].startswith("corpus__"))
     ok_corpus = [n for n in summary["ok"] if n.startswith("corpus__")]
     assert n_corpus == 36 and len(ok_corpus) == 35, (n_corpus, len(ok_corpus))
-    assert len([n for n in summary["ok"] if n.startswith("v1__")]) == 12
+    assert len([n for n in summary["ok"] if n.startswith("v1__")]) == 14  # a..g, i, j1, j2
     for name in summary["ok"]:
         t = tr.read_trace(os.path.join(out, name + ".jsonl"))
         want = 4000 if name.startswith("corpus__") else 40000
