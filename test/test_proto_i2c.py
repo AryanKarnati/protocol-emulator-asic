@@ -273,7 +273,8 @@ async def i2c_write_test(dut, freq, name, sigrok=False):
                     "decoder": "i2c",
                     "options": "scl=probe_i2c_scl:sda=probe_i2c_sda",
                     "annotation": "data-write",
-                    "expect": [0x10] + payload,
+                    # sigrok's i2c data-write annotation text is "Data write: <hex>"
+                    "expect": [f"Data write: {b:02X}" for b in [0x10] + payload],
                 }
             ],
         )
