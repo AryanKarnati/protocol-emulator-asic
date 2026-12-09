@@ -65,6 +65,14 @@ module tb ();
   wire probe_i2c_sda = uio_in[0];   // pin 0 (the bus, after the wired AND)
   wire probe_i2c_scl = uio_in[1];   // pin 1
   wire probe_uart_rx = ui_in[3];    // pin 19 (uart_rx input, driven by the far end through ext_ui)
+  // spi_target (protocols.md 3): SCK 16, MOSI 17, CS_N 18 (ui_in[2:0]), MISO 10 (uo_out[2])
+  wire probe_spit_sck  = ui_in[0];  // pin 16
+  wire probe_spit_mosi = ui_in[1];  // pin 17
+  wire probe_spit_cs   = ui_in[2];  // pin 18
+  wire probe_spit_miso = uo_out[2]; // pin 10
+  // i2c_target (protocols.md 3): SDA 2 (uio[2]), SCL 3 (uio[3]); the bus after the wired AND
+  wire probe_i2t_sda = uio_in[2];
+  wire probe_i2t_scl = uio_in[3];
 
   tt_um_aryankarnati_polyglot user_project (
       .ui_in  (ui_in),    // Dedicated inputs

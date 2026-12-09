@@ -43,18 +43,18 @@ VERILOG_SOURCES += $(PWD)/tb.v
 TOPLEVEL = tb
 
 # List test modules to run, separated by commas and without the .py suffix:
-COCOTB_TEST_MODULES = test,test_debug,test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_i2c,test_proto_la
+COCOTB_TEST_MODULES = test,test_debug,test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la
 
 # Protocol tests (protocols.md section 5). PROTO=1 builds with VCD dumping of the testbench's
 # own signals (tb.vcd), for the sigrok-cli decodes. `make proto-sigrok` runs each test that
 # records a sigrok expectation on its own (one VCD per test), then decodes its VCD with
 # sigrok_check.py. Without sigrok-cli the decode is skipped; with REQUIRE_SIGROK=1 it fails.
 PROTO_SIM_BUILD = sim_build/proto
-PROTO_SIGROK_TESTS ?= test_uart_tx_115200 test_uart_tx_1000000 test_ws2812_800k test_ws2812_reset test_uart_rx_115200 test_spi_controller_mode0_1mhz test_i2c_controller_write_100k
+PROTO_SIGROK_TESTS ?= test_uart_tx_115200 test_uart_tx_1000000 test_ws2812_800k test_ws2812_reset test_uart_rx_115200 test_spi_controller_mode0_1mhz test_spi_target_mode0_1mhz test_i2c_controller_write_100k test_i2c_target_write_100k
 ifeq ($(PROTO),1)
 COMPILE_ARGS += -DVCD_DUMP
 FST =
-COCOTB_TEST_MODULES = test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_i2c,test_proto_la
+COCOTB_TEST_MODULES = test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la
 SIM_BUILD = $(PROTO_SIM_BUILD)
 endif
 
