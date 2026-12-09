@@ -34,8 +34,9 @@ Two more pieces of the LCU are not syntax, but programs use them:
 - **Syntax.** `in lcu, n`, where `n` is 1 to 32. pgasm rejects 0 as it rejects `in pins, 0`.
   The encoding stores 32 as 0 (lcu.md §4.3 says a bit count of 0 means 32 in the encoding).
 - **Semantics.** lcu.md §4.3: it stalls with reason 8 until `n` decoded bits are in the staging
-  register, then shifts them into the ISR. The bit order and the autopush rules follow the
-  ordinary IN.
+  register (a stall for reason 8 sets no FDEBUG flag). Then it is one IN of `n` bits, shifting,
+  counting and autopushing as `in x, n` does. At most one autopush happens, after all `n` bits.
+  The staging register drops the `n` bits at the end of the cycle (lcu.md §4.3).
 - **Text.** The JSON instruction text is `in     lcu, 3` and so on, from `Isa.to_string`.
 
 ## 3. `mov dst, crc`, `mov dst, ~crc`, `mov dst, ::crc`
@@ -65,6 +66,15 @@ Two more pieces of the LCU are not syntax, but programs use them:
 - **Semantics.** lcu.md §4.1. Every `set lcu` writes all four enable bits from `imm`[3:0], so a
   bit that is not named becomes 0. `set lcu, clr` therefore turns every enable off, and
   `set lcu, crc | stuff | tx | rx | clr` turns every enable on and clears the LCU state.
+- **CLR** (lcu.md §4.0) resets the RX decoder, the TX line state and the runs, and the staging
+  register and ERR. It does not change the configuration, the enable bits or the CRC except
+  to set the CRC to its initial value. Programs use it at the start of a frame, not in the middle
+  (lcu.md §4.1, notes):
+  - To start the CRC after a header, `set lcu, clr` with CRC_EN = 0 at the start of the frame,
+    then `set lcu, crc | …` with CRC_EN = 1 and no `clr`. The CRC holds its initial value while
+    CRC_EN = 0.
+  - After a CLR the first NRZ or NRZI sample comes PERIOD/2 later. A receiver that starts on a
+    start edge must CLR within the first half of the first bit, or set RX_RESYNC (§6).
 - **Text.** The JSON text is the number, as in `set lcu, 9` (`crc | rx` is 9).
 
 ## 5. `.page n`
@@ -152,7 +162,51 @@ so the value is in units of 1/16 cycle. A non-exact value gets a warning from th
 The field must lie in `2.0` to `65535.9375` cycles, the raw values 32 to 1048575. Examples at
 60 MHz: USB low speed (1.5 Mbit/s) is 40.0; 10BASE-T (10 Mbit/s) is 6.0.
 
-## 7. The LCU_CFG and LCU_POLY values in the JSON
+### 6.3 IDLE_BITS and the window
+
+IDLE asserts when `16·I ≥ (IDLE_BITS + 1) · 2 · PERIOD` (lcu.md §4.7), so the idle window is
+`2 · (IDLE_BITS + 1)` bit times. With stuffing on, a run of `STUFF_N` equal bits can be that long
+with no edge, so a window no longer than `STUFF_N` can assert in the middle of a stuffed frame.
+For CAN (STUFF_N 5) IDLE_BITS 1 gives a 4-bit window, and it fires after five equal bits plus the
+stuff bit. `.lcu` warns about this:
+
+```
+warning: program P: IDLE_BITS=1 gives an idle window of 4 bit times, not longer than STUFF_N=5, ...
+```
+
+The check is `stuff_n > 0` and `2 · (idle_bits + 1) ≤ stuff_n`. The warning is advisory: the
+program still assembles.
+
+## 7. LCU status pins and program notes
+
+The LCU's status is on virtual pins 24 to 27 of each SM, and `LCU_CFG`[31:28] shows the same
+four at the start of the cycle of a read (lcu.md §4.7). The pins, from lcu.md §4.7:
+
+| Pin | Signal | Notes |
+| --- | --- | --- |
+| 24 | SE0 | `RX_SE0_EN` and both lines low. It does not need RX_EN. |
+| 25 | BITRDY | at least one staged bit |
+| 26 | ERR | sticky. A stuffing error or a staging overrun. Only CLR clears it. |
+| 27 | IDLE | RX_EN, and a Manchester code violation (`viol`), or the idle window of §6.3 has passed |
+| 28 | STUFF_DUE | TXCODE_EN, a stuff bit is due, and (TX_CODE ≠ 2 or the first half is next). Test with `jmp pin`, then send one more coded `out pins, 1`. |
+
+A Manchester code violation sets IDLE, not ERR. Every frame ends in one, so as ERR it would be set
+by every clean frame (lcu.md §4.6, ruling 10). Frames are checked by their CRC.
+
+Program notes (lcu.md §4.6, §4.7; they add no rules):
+
+- **USB end of packet.** SE0 makes D+ fall, and the DPLL samples that fall about PERIOD/2 later as
+  one more bit. That bit is decoded, unstuffed, fed to the CRC and staged, and may set ERR. So
+  within about PERIOD/2 of seeing pin 24, a USB receiver reads the CRC and ERR, or clears RX_EN.
+- **CAN end of frame.** A CAN receiver keeps STUFF_EN on through the CRC delimiter. A stuff bit
+  after the last data bit is then dropped without an error, rather than taken as the delimiter.
+  With IDLE_BITS 3 (an 8-bit window, §6.3), IDLE asserts at the end of the EOF.
+- **Manchester jitter.** At PERIOD 6 the margin is on the interval between consecutive edges:
+  an interval 1.5 cycles or more off nominal is misclassified, and each edge's jitter counts
+  twice. A receiver tolerates per-edge jitter of under 0.5 cycle before it synchronises.
+  NRZ and NRZI with RX_RESYNC tolerate much more.
+
+## 8. The LCU_CFG and LCU_POLY values in the JSON
 
 When a program has a `.lcu`, its JSON carries the three register values (lcu.md §2):
 
@@ -164,7 +218,7 @@ These are decimal, as the rest of the JSON. `LCU_CFG` has the bits of §6 (its e
 0), `LCU_POLY` is the hardware form of §6.1, and `LCU_RXCFG` is `rx_pin | PERIOD << 8`.
 `LCU_CRC` is not written: it is runtime state.
 
-## 8. Other output
+## 9. Other output
 
 `-o hex`, `-o python` and `-o c-sdk` do not write `.page` or `.lcu`. pgasm warns when a
 program with them is written in those formats. Use `-o json` for an LCU program.
@@ -172,7 +226,7 @@ program with them is written in those formats. Use `-o json` for an LCU program.
 The JSON instruction text of an extension instruction is written by `Isa.to_string`. A `.word`
 with an extension encoding is still "reserved", as pioasm writes it.
 
-## 9. Errors
+## 10. Errors
 
 Every error names the line and column. The messages are:
 
@@ -195,11 +249,19 @@ Every error names the line and column. The messages are:
 - `.lcu: PERIOD is X cycles per bit (…), outside 2.0 to 65535.9375`.
 - `.lcu is invalid outside of a program`; `.page is invalid outside of a program`.
 
+Warnings go to stderr and do not stop the assembly:
+
+- `warning: program P: IDLE_BITS=N gives an idle window of W bit times, not longer than STUFF_N=S, …`
+  (§6.3).
+- `warning: program P: PERIOD is not exact in 16.4; rounded …` (§6.2).
+- `warning: program P: .page and .lcu are not written by -o FORMAT (use -o json)`, for the other
+  output formats (§9).
+
 The rules of lcu.md §6 are the source of these checks. Nothing here is a hardware limit that
 the assembler does not check: the hardware fields are range-checked by the assembler, and the
 rest of the register values are the hardware's own.
 
-## 10. Not in this syntax
+## 11. Not in this syntax
 
 - `in lcu, 0`: write `in lcu, 32` (the encoding of 32 is 0).
 - `set lcu` with a bit name and a number in one operand.

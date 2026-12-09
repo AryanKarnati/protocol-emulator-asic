@@ -85,7 +85,9 @@ let () =
              ^ " (use -o json)"));
     List.iter progs ~f:(fun (p : Pio_asm.out_prog) ->
       match p.lcu with
-      | Some r when r.period_rounded ->
+      | Some r ->
+        List.iter r.warnings ~f:(fun w -> Stdlib.prerr_endline ("warning: program " ^ p.name ^ ": " ^ w));
+        if r.period_rounded then
         Stdlib.prerr_endline
           ("warning: program " ^ p.name
            ^ ": PERIOD is not exact in 16.4; rounded to the nearest 1/16 cycle (LCU_RXCFG PERIOD "

@@ -420,6 +420,22 @@ let () =
   | None -> ()
 ;;
 
+(* IDLE_BITS against STUFF_N: the idle window is 2*(IDLE_BITS+1) bit times. *)
+let () =
+  let warns text =
+    match (one (".program t\n.lcu " ^ text ^ "\nnop\n")).lcu with
+    | Some r -> r.warnings
+    | None -> failwith "no lcu"
+  in
+  let base = "clock=60M bitrate=1500k" in
+  check "CAN idle_bits=1 with stuff_n=5 warns" (List.length (warns ("stuff_n=5 idle_bits=1 " ^ base)) = 1);
+  check "CAN idle_bits=0 with stuff_n=5 warns" (List.length (warns ("stuff_n=5 idle_bits=0 " ^ base)) = 1);
+  check "CAN idle_bits=2 (window 6) does not warn" (List.is_empty (warns ("stuff_n=5 idle_bits=2 " ^ base)));
+  check "idle_bits=1 without stuffing does not warn" (List.is_empty (warns ("idle_bits=1 " ^ base)));
+  check "USB idle_bits=2 (window 6, stuff_n 6) warns" (List.length (warns ("stuff_n=6 idle_bits=2 " ^ base)) = 1);
+  check "USB idle_bits=3 (window 8) does not warn" (List.is_empty (warns ("stuff_n=6 idle_bits=3 " ^ base)))
+;;
+
 (* ---------- 6. A program with no extensions, and the word of the pioasm corpus ---------- *)
 
 let () =

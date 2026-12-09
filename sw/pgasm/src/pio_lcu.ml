@@ -18,6 +18,7 @@ type regs =
   ; rxcfg : int (** LCU_RXCFG: RX_PIN in 4:0, PERIOD in 27:8 *)
   ; period : int (** PERIOD in 16.4, the field value *)
   ; period_rounded : bool (** clock / bit rate is not exactly a multiple of 1/16 cycle *)
+  ; warnings : string list (** things that assemble but are probably wrong *)
   }
 
 let keys =
@@ -252,10 +253,28 @@ let compile (kvs : (loc * string * string) list) : regs =
     lor (rx_resync lsl 20)
     lor (idle_bits lsl 21)
   in
+  (* IDLE is 16*I >= (IDLE_BITS+1)*2*PERIOD (lcu.md 4.7), so its window is 2*(IDLE_BITS+1)
+     bit times. With stuffing on, a run of STUFF_N equal bits can be that long without an
+     edge, so a window no longer than STUFF_N fires in the middle of a frame (CAN with
+     STUFF_N 5 and IDLE_BITS 1: 5 equal bits and a stuff bit). docs/isa.md 6.3. *)
+  let window = 2 * (idle_bits + 1) in
+  let warnings =
+    if stuff_n > 0 && window <= stuff_n
+    then
+      [ sprintf
+          "IDLE_BITS=%d gives an idle window of %d bit times, not longer than STUFF_N=%d, \
+           so IDLE can assert in the middle of a stuffed frame (docs/isa.md 6.3)"
+          idle_bits
+          window
+          stuff_n
+      ]
+    else []
+  in
   { cfg
   ; poly = poly_hw
   ; rxcfg = rx_pin lor (period lsl 8)
   ; period
   ; period_rounded
+  ; warnings
   }
 ;;
