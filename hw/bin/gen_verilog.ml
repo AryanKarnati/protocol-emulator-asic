@@ -1,6 +1,8 @@
 (* Prints Verilog to stdout.
 
-   With no argument: the block 1 Tiny Tapeout top, module polyglot, and its submodules.
+   With no argument: the shipped Tiny Tapeout top, module polyglot, with 3 engines and
+   64 words of IMEM (the same Verilog as top --num-sms 3 --imem-depth 64). Its submodules
+   are included.
    With one argument, for the block 2 modules (engine.md section 8):
    - decode: the decoder alone;
    - pio_block: the block with 4 engines;
@@ -11,7 +13,8 @@
    - chip: the chip with 4 engines, 64 words and the debug ports;
    - top_sram: the Tiny Tapeout top with the SRAM trial window (chip.md 8.4).
    - top [--num-sms N] [--imem-depth D]: the Tiny Tapeout top with N engines (1 to 4) and
-     an instruction memory of D words (32 or 64). Defaults 3 and 32 (the shipped chip). LCU and SRAM are absent.
+     an instruction memory of D words (32 or 64). Defaults 3 and 64 (the shipped chip).
+     --imem-depth 32 gives the 3/32 build, which is not shipped. LCU and SRAM are absent.
      With no options it prints the same Verilog as the no-argument form. *)
 
 open Hardcaml
@@ -24,7 +27,7 @@ let usage () =
 (* The options of the [top] subcommand: --num-sms N and --imem-depth D, in either order,
    each given at most once. *)
 let top_options args =
-  let num_sms = ref 3 and imem_depth = ref 32 in
+  let num_sms = ref 3 and imem_depth = ref 64 in
   let rec go = function
     | [] -> ()
     | "--num-sms" :: n :: rest ->
@@ -46,7 +49,9 @@ let top_options args =
 let () =
   match Sys.argv with
   | [| _ |] ->
-    let circuit, database = Polyglot_hw.Top.circuit ~sram:false () in
+    let circuit, database =
+      Polyglot_hw.Top.circuit ~num_sms:3 ~imem_depth:64 ~sram:false ()
+    in
     Rtl.print ~database Rtl.Language.Verilog circuit
   | _ when Array.length Sys.argv >= 2 && Sys.argv.(1) = "top" ->
     let num_sms, imem_depth =
