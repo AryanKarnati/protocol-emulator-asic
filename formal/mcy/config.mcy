@@ -1,0 +1,42 @@
+[options]
+size 300
+tags KILLED KILLED_COCOTB KILLED_LOCKSTEP KILLED_BOTH ABORT SURVIVED ERRORS
+
+[script]
+read_verilog -sv chip_3_64.v
+prep -top chip
+
+[files]
+chip_3_64.v
+
+[logic]
+co = result("cocotb")
+ls = result("lockstep")
+if co == "FAIL" or ls == "FAIL":
+    tag("KILLED")
+    if co == "FAIL" and ls == "FAIL":
+        tag("KILLED_BOTH")
+    elif co == "FAIL":
+        tag("KILLED_COCOTB")
+    else:
+        tag("KILLED_LOCKSTEP")
+elif ls == "ABORT":
+    tag("ABORT")
+elif co == "ERROR" or ls == "ERROR":
+    tag("ERRORS")
+else:
+    tag("SURVIVED")
+
+[report]
+print("mutants: %d" % tags())
+print("strict kills: %d, aborts (lockstep, no output difference): %d, survived: %d, errors: %d" % (tags("KILLED"), tags("ABORT"), tags("SURVIVED"), tags("ERRORS")))
+
+[test cocotb]
+maxbatchsize 1
+expect PASS FAIL ERROR
+run bash $PRJDIR/bench_cocotb.sh
+
+[test lockstep]
+maxbatchsize 1
+expect PASS FAIL ABORT ERROR
+run bash $PRJDIR/bench_lockstep.sh

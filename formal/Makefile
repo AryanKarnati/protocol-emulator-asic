@@ -4,7 +4,8 @@
 #   make -C formal gen        the Verilog, including the debug netlists
 #   make -C formal prove      all SymbiYosys proofs and covers
 #   make -C formal decode     decoder: Cyclesim and Verilator enumeration, and its mutants
-#   make -C formal mutants    all mutant checks (needs `make gen`)
+#   make -C formal mutants    the mutant checks except host link (needs `make gen`; runs `selftest` first)
+#   make -C formal selftest   the runner's preflight rejects the planted bad mutants
 #
 # OPAM_EXEC runs dune inside the OCaml environment. Locally, set it to your switch, e.g.
 #   make -C formal OPAM_EXEC="$$HOME/.local/bin/opam exec --switch=polyglot --"
@@ -23,7 +24,7 @@ export SBY
 
 DUNE = cd $(ROOT) && $(OPAM_EXEC) dune
 
-.PHONY: all gen prove decode mutants d5_slow hostlink hostlink_slices clean
+.PHONY: all gen prove decode mutants selftest d5_slow hostlink hostlink_slices clean
 
 # The bounded D5 checks: manual only, not in CI. D1 (tick every cycle for 1/0, proven
 # unbounded) already implies the 256-gap sum for 1/0, so this only adds evidence for the
@@ -48,25 +49,32 @@ gen:
 	$(PYTHON) tools/add_clkdiv_debug.py build/clkdiv.v build/clkdiv_dbg_b1.v
 	$(PYTHON) tools/add_fifo_join_debug.py build/fifo_join.v build/fifo_join_dbg.v
 
+# Each task must end with "DONE (PASS": a FAIL, an ERROR or an UNKNOWN (k-induction did not
+# close) fails the target, whatever sby's exit code is.
+define pass_task
+	$(SBY) -f $(1) $(2) -d $(3) || true
+	grep -q "DONE (PASS" $(3)/logfile.txt || { echo "NOT PASS: $(1) $(2)"; exit 1; }
+endef
+
 prove: gen
 	# Block 1 FIFO: flags by k-induction, the tracked token unbounded, covers.
-	$(SBY) -f fifo.sby flags_prove -d build/fifo_flags_prove
-	$(SBY) -f fifo_ind.sby prove -d build/fifo_ind_prove
-	$(SBY) -f fifo.sby cover_all -d build/fifo_cover_all
+	$(call pass_task,fifo.sby,flags_prove,build/fifo_flags_prove)
+	$(call pass_task,fifo_ind.sby,prove,build/fifo_ind_prove)
+	$(call pass_task,fifo.sby,cover_all,build/fifo_cover_all)
 	# Block 1 and block 2 divider: the unbounded R10 proof on each netlist, cross-checks, covers.
-	$(SBY) -f clkdiv_dbg.sby prove -d build/clkdiv_dbg_prove
-	$(SBY) -f clkdiv_dbg.sby prove_b1 -d build/clkdiv_dbg_prove_b1
-	$(SBY) -f clkdiv_dbg.sby cover -d build/clkdiv_dbg_cover
-	$(SBY) -f clkdiv_gap.sby prove -d build/clkdiv_gap
-	$(SBY) -f clkdiv_d1.sby prove -d build/clkdiv_d1
-	$(SBY) -f clkdiv.sby bmc_1_255 -d build/clkdiv_bmc_1_255
-	$(SBY) -f clkdiv.sby cover_1_0 -d build/clkdiv_cover_1_0
-	$(SBY) -f clkdiv.sby cover_1_255 -d build/clkdiv_cover_1_255
+	$(call pass_task,clkdiv_dbg.sby,prove,build/clkdiv_dbg_prove)
+	$(call pass_task,clkdiv_dbg.sby,prove_b1,build/clkdiv_dbg_prove_b1)
+	$(call pass_task,clkdiv_dbg.sby,cover,build/clkdiv_dbg_cover)
+	$(call pass_task,clkdiv_gap.sby,prove,build/clkdiv_gap)
+	$(call pass_task,clkdiv_d1.sby,prove,build/clkdiv_d1)
+	$(call pass_task,clkdiv.sby,bmc_1_255,build/clkdiv_bmc_1_255)
+	$(call pass_task,clkdiv.sby,cover_1_0,build/clkdiv_cover_1_0)
+	$(call pass_task,clkdiv.sby,cover_1_255,build/clkdiv_cover_1_255)
 	# Block 2 FIFO join: flags, reset state and mid-run reset by k-induction; the tracked
 	# token, unbounded, k = 2, on the debug netlist; covers.
-	$(SBY) -f fifo_join.sby flags_prove -d build/fj_flags
-	$(SBY) -f fifo_join.sby cover_all -d build/fj_cover_all
-	$(SBY) -f fifo_join_ind.sby prove -d build/fj_ind
+	$(call pass_task,fifo_join.sby,flags_prove,build/fj_flags)
+	$(call pass_task,fifo_join.sby,cover_all,build/fj_cover_all)
+	$(call pass_task,fifo_join_ind.sby,prove,build/fj_ind)
 
 # The decoder: exhaustive Cyclesim test (dune test), then the generated Verilog through
 # Verilator on the same table, then the decoder's own kill-checks.
@@ -77,8 +85,20 @@ decode: gen
 	build/decode_obj/vdecode build/decode_expected.txt
 	./decode/run_mutants.sh
 
-mutants: gen
-	./run_mutants.sh
+# The runner's preflight must reject the planted bad mutants (mutants_selftest/): exit 2, each
+# named as BAD MUTANT, and no solver run. The mutant checks run only after this passes.
+selftest: gen
+	@out=$$(MUTANT_DIR=mutants_selftest ./run_mutants.sh 2>&1); rc=$$?; echo "$$out"; \
+	if [ $$rc -ne 2 ]; then echo "selftest: expected exit 2, got $$rc"; exit 1; fi; \
+	for m in fifo__selftest_noop fifo__selftest_wrong_net fifo__selftest_dead_net \
+	         fifo__selftest_other_net_same_line fifo__selftest_comment_only; do \
+	  echo "$$out" | grep -q "BAD MUTANT $$m" || { echo "selftest: $$m was not rejected"; exit 1; }; \
+	done; echo "selftest: all planted bad mutants rejected"
+
+# The host-link mutants (hostlink__, hostlink_slice__) are run by the hostlink target, not here,
+# so each mutant runs once in CI (the mutants and hostlink jobs both call make).
+mutants: gen selftest
+	EXCLUDE=hostlink_ ./run_mutants.sh
 
 # Host link (block 3): bounded BMC to 72 cycles, the 184-cycle cover, the negative check
 # (the hold rule without the host obligations must fail), and the hostlink mutants.

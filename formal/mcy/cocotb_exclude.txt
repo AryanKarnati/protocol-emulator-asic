@@ -1,0 +1,18 @@
+# cocotb tests left out of the mcy cocotb bench, one test function name per line.
+# They assume the old depth-32 chip (HWCFG 0x1020_0304, IMEM depth 32, EXT without PAGE), and fail
+# on the unmutated 3 SMs / 64 words chip (control run, 2026-12-08):
+#   test_id_hwcfg                       HWCFG value (depth field)
+#   test_id_clk4                        HWCFG at clk/4 (depth field)
+#   test_addressing                     first failure is the HWCFG value in the F=0 burst read;
+#                                       the checks after it were not run at 64 words
+#   test_reset_values                   HWCFG reset value (depth field); later checks not verified
+#   test_rw_masks_and_unmapped          EXT read-back: "EXT has no PAGE bit with IMEM depth 32"
+#   test_imem_depth32_high_writes_ignored  depth 32: writes to words 32..63 are ignored
+#   test_program_ignores_ext            depth 32: EXT.PAGE is ignored
+test_id_hwcfg
+test_id_clk4
+test_addressing
+test_reset_values
+test_rw_masks_and_unmapped
+test_imem_depth32_high_writes_ignored
+test_program_ignores_ext

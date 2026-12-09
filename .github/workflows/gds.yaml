@@ -32,6 +32,10 @@ jobs:
       - name: Run Tiny Tapeout Precheck
         uses: TinyTapeout/tt-gds-action/precheck@ttihp27a
 
+  # The gate-level subset (docs/protocols.md section 5). The TinyTapeout action runs
+  # `GATES=yes make` in test/, and test/test.py keeps only the tests named in GL_SUBSET.
+  # The sigrok-cli install is a step of this job, so the action's tests see it, and
+  # REQUIRE_SIGROK=1 makes a missing decoder fail the job instead of skipping a decode.
   gl_test:
     needs: gds
     runs-on: ubuntu-24.04
@@ -41,8 +45,14 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Install sigrok-cli
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y sigrok-cli
+
       - name: GL test
         uses: TinyTapeout/tt-gds-action/gl_test@ttihp27a
+        env:
+          REQUIRE_SIGROK: "1"
 
   viewer:
     needs: gds
