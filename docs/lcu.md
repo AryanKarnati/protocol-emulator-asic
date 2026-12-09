@@ -56,7 +56,7 @@ The LCU's configuration lives inside `pio_block`, next to the engine that uses i
 | `dbg_lcu_stage`i | 32 | The staged bits, oldest at bit 0. Bits at and above the staging count are 0. |
 | `dbg_lcu_p`i | 21 | P |
 | `dbg_lcu_t`i | 17 | T |
-| `dbg_lcu_i`i | 20 | I |
+| `dbg_lcu_i`i | 5 | I |
 
 The ports exist for all 4 SMs and in both `lcu` settings, as every port does (engine.md §3).
 
@@ -76,7 +76,7 @@ Each LCU holds:
   - the NRZI previous level `rx_level`;
   - the RX stuffing run `rx_run` (§4.5);
   - for Manchester: the count T (17 bits) since the last accepted edge, and the flags `armed` and `viol`;
-  - the idle count I (20 bits);
+  - the idle count I (5 bits, in bit periods);
   - the staging register (32 bits) and its count (0 to 32);
   - the sticky ERR flag.
 
@@ -190,18 +190,18 @@ The RX chain runs every cycle in which RX_EN = 1 at the start of the cycle. It r
 
 `rx_prev_in` takes s(k) at the end of every cycle, RX_EN or not. An edge in cycle k means s(k) ≠ `rx_prev_in`.
 
-**NRZ and NRZI** (RX_CODE 0, 1 or 3): the DPLL. Let H = PERIOD >> 1, in 1/16 cycle. In cycle k:
+**The DPLL.** It runs in every RX mode. NRZ and NRZI (RX_CODE 0, 1 or 3) decode its samples; Manchester discards them and uses only its wraps, for the idle count. Let H = PERIOD >> 1, in 1/16 cycle. In cycle k:
 
 1. If RX_RESYNC = 1 and there is an edge: Pe = 0 and se = 0. Otherwise Pe = P and se = `sampled`.
 2. If se = 0 and Pe ≥ H, sample r = s(k), and set se = 1.
-3. Pn = Pe + 16. If Pn ≥ PERIOD, then Pn = Pn − PERIOD and se = 0.
+3. Pn = Pe + 16. If Pn ≥ PERIOD, then Pn = Pn − PERIOD and se = 0. This is a **wrap**.
 4. At the end of the cycle, P = Pn and `sampled` = se.
 
 P is 21 bits and its additions are modulo 2^21. Step 3 subtracts PERIOD at most once per cycle. PERIOD below 32 (2.0 cycles) is outside the supported range: the rules above still define it, but the lockstep generator keeps PERIOD ≥ 32 and `pgasm` rejects it.
 
 So after an edge the sample is taken ⌈H / 16⌉ cycles later. At PERIOD 40.0 that is 20 cycles after the edge. Without RX_RESYNC the phase runs free from CLR.
 
-Decoding the sample r:
+Decoding the sample r (NRZ and NRZI only):
 
 - NRZ: d = r.
 - NRZI: d = 1 if r = `rx_level` (no transition) when NRZI_ONES = 0. When NRZI_ONES = 1, d = 1 if r ≠ `rx_level`. Then `rx_level` = r.
@@ -216,7 +216,7 @@ At PERIOD 6.0 (96 in 1/16 cycle), with the last accepted edge in cycle k0: an ed
 
 The margin is on the interval between consecutive edges: an interval 1.5 cycles or more off nominal is misclassified at PERIOD 6. Jitter on each edge counts twice, so a Manchester receiver at PERIOD 6 tolerates per-edge jitter of under 0.5 cycle before synchronisation. Tests must stay inside that. NRZ and NRZI with RX_RESYNC tolerate much more (±1 cycle at PERIOD 40 in the contract review).
 
-**Idle count.** I counts cycles since the last edge, saturating at 2^20 − 1: I = 1 at the end of a cycle with an edge, I + 1 otherwise. CLR sets it to 0.
+**Idle count.** I counts DPLL wraps since the last edge, saturating at 31. At the end of a cycle with an edge, I = 0. Otherwise, at the end of a cycle with a wrap, I = I + 1 (saturating). CLR sets it to 0. With RX_RESYNC = 1 every edge restarts the phase, so I counts whole bit periods since the last edge exactly. Without it the count can be up to one bit period early.
 
 **Delivery of d.** At most one bit is delivered per cycle, and it then goes through these steps in the same cycle:
 
@@ -240,7 +240,7 @@ Each SM sees its own LCU on pins 24 to 31 of the pin vector it reads. That cover
 | 24 | SE0 = RX_SE0_EN AND s(k) = 0 AND s′(k) = 0, where s′ is the §4.6 input for pin (RX_PIN + 1) mod 32 (pins 24 to 31 give 0). It does not need RX_EN. |
 | 25 | BITRDY = staging count ≥ 1 |
 | 26 | ERR: a stuffing error or a staging overrun (sticky; only CLR clears it) |
-| 27 | IDLE = RX_EN AND (`viol` = 1 OR 16·I ≥ (IDLE_BITS + 1) · 2 · PERIOD) |
+| 27 | IDLE = RX_EN AND (`viol` = 1 OR I ≥ (IDLE_BITS + 1) · 2) |
 | 28 | STUFF_DUE = TXCODE_EN AND `stuff_due` (§4.4) AND (TX_CODE ≠ 2 OR `tx_half` = first). A program uses it to send a final stuff bit before an end-of-packet, by testing it with `jmp pin`, then sending one more coded `out pins, 1`. |
 | 29 to 31 | 0 |
 
@@ -357,7 +357,7 @@ So the RTL lane's first deliverable is a synthesisable LCU, which need not be ve
 
 If the full LCU does not route or close typical-corner setup, the orchestrator applies cuts in this order, re-trialling after each:
 
-1. Narrow PERIOD to 12.4 bits (the slowest bit rate becomes about 14.6 kbit/s at 60 MHz) and the idle count to 16 bits.
+1. Narrow PERIOD to 12.4 bits (the slowest bit rate becomes about 14.6 kbit/s at 60 MHz).
 2. Drop Manchester RX (10BASE-T RX is Tier 2). RX_CODE = 2 then behaves as NRZ, and HWCFG documents the cut.
 3. Fit the LCU to SMs 0 and 1 only. HWCFG reports it, and USB then needs a different SM plan.
 
@@ -379,3 +379,4 @@ These differ from DESIGN §10 or add to it. They are logged in [ai-usage.md](ai-
 10. **A Manchester code violation sets IDLE, not ERR** (§4.6). Every frame ends in one, so as DESIGN had it ERR would be set by every clean frame and say nothing. ERR now means a stuffing error or a staging overrun.
 11. **`pio_block` outputs the LCU's internal state** for the lockstep (§3). `chip` leaves the ports unconnected, so they cost no wires.
 12. **A stuff bit is due when the run length is at least N**, with a 3-bit saturating length (§4.5). Lowering N under a live run then still gives a stuff bit, instead of leaving the run stuck above N.
+13. **IDLE counts bit periods, not cycles** (§4.6). The DPLL runs in every RX mode, and I counts its wraps since the last edge in 5 bits. This replaces a 20-bit cycle counter and a multiply by PERIOD, after the phase 1 RTL showed the LCU at twice DESIGN's area estimate. With RX_RESYNC the result is the same; without it IDLE can come up to one bit period early.

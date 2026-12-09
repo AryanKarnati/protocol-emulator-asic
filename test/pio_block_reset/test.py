@@ -87,6 +87,9 @@ def drive_idle(dut):
     dut.irq_force.value = 0
     dut.fdebug_clear.value = 0
     dut.fdebug_set.value = 0  # block 3 (engine.md 3)
+    dut.halt.value = 0  # block 4 (engine.md 3): undriven, HALT is X and so are the outputs
+    dut.step.value = 0
+    dut.dbg_sel.value = 0
     dut.txf_push.value = 0
     dut.rxf_pop.value = 0
     dut.instr_write.value = 0
