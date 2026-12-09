@@ -16,12 +16,23 @@
 #
 # A mutant is KILLED when its task reports a failed assertion ("Assert failed" in the log;
 # for hostlink_slice, "returned FAIL" in the abc pdr log). A solver or witness error is not a
-# kill. A mutant that is not killed is SURVIVED and makes this script exit 1.
+# kill. A kill names the assertion: the smtbmc message, or for a slice, the failing output of
+# the abc miter mapped through the witness map to the assert's name and source line. A mutant
+# that is not killed is SURVIVED and makes this script exit 1.
 #
-# A sed script that does not change its source is a BAD mutant. Every selected mutant is
-# checked for this, and for a known family, before any solver runs. A bad mutant (the net
-# names have changed) makes the script print it to stderr and exit 2. Selecting no mutants
-# also exits 2.
+# Each mutant declares the net it is meant to change, on a first line "# net: NAME". The
+# preflight checks, for every selected mutant and before any solver runs, that
+#   1. the sed script changes the netlist (else: no change);
+#   2. it changes exactly one line of the netlist (a line replaced by one line), and the change
+#      is to the code, not to a comment (a comment-only edit is rejected);
+#   3. the tokens that differ between the old and new code (comments ignored) include NAME as a
+#      whole word (else: it changes another net, even if NAME is on the same line);
+#   4. NAME is read by some other line, so the change can reach an output (else: dead net).
+# A mutant that fails any check is a BAD mutant: the script prints it to stderr and exits 2.
+# Selecting no mutants also exits 2. The check does not prove that a rewrite changes behaviour:
+# a rewrite of a live net that is equal to the original passes (no equivalence check is run).
+# MUTANT_DIR (default mutants) names the directory of the .sed files; formal/mutants_selftest
+# holds planted bad mutants, and `make -C formal selftest` checks that each is rejected.
 #
 # ONLY=prefix runs the mutants whose name starts with it. The RETIRED list is printed on every
 # run; retired mutants are not run and do not affect the exit status.
@@ -35,6 +46,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
 
 SBY=${SBY:-sby}
+MUTANT_DIR=${MUTANT_DIR:-mutants}
 killed_n=0
 survived_n=0
 
@@ -77,7 +89,43 @@ src_for() {
   esac
 }
 
+# The net a mutant declares ("# net: NAME" on its first line), empty if none.
+declared_net() {
+  sed -n '1s/^# net: *//p' "$1" | tr -d ' \t'
+}
+
+# The failing assertion of an abc pdr run that returned FAIL: the output index from the log
+# ("Output N of miter ... was asserted"), its name in the witness map (the N-th entry of
+# "asserts" in model/design_aiger.ywa), and the source line the name encodes (the harness
+# file name and line, from check_<file>_v_<line>_assert_<n>). Prints one line.
+slice_assertion() {
+  d=$1
+  idx=$(sed -n 's/.*Output \([0-9][0-9]*\) of miter.*was asserted.*/\1/p' "$d/logfile.txt" | head -1)
+  if [ -z "$idx" ]; then
+    echo "no failing output named in $d/logfile.txt"
+    return
+  fi
+  name=$(awk -v want="$idx" '
+    /"asserts": \[/ { on = 1; i = 0; next }
+    on && /^ *\]/ { exit }
+    on && /\[/ { if (i == want) { print; exit } i++ }' "$d/model/design_aiger.ywa" \
+    | sed -E 's/.*, *"[\\]+([^"]*)".*/\1/')
+  if [ -z "$name" ]; then
+    echo "output $idx (no name in the witness map)"
+    return
+  fi
+  src=$(echo "$name" | sed -E 's/^check_(.*)_v_([0-9]+)_assert_[0-9]+$/\1.v:\2/')
+  echo "output $idx: $name ($src)"
+}
+
 selected() {
+  # EXCLUDE=prefix drops mutants whose name starts with it (the mutants job leaves the host-link
+  # mutants to the hostlink job, so each mutant runs once).
+  if [ -n "${EXCLUDE:-}" ]; then
+    case "$1" in
+      ${EXCLUDE}*) return 1 ;;
+    esac
+  fi
   case "$1" in
     ${ONLY:-}*) return 0 ;;
     *) return 1 ;;
@@ -98,6 +146,7 @@ run_task() {
   rm -rf "$log_dir"
   "$SBY" -f "$1" "$2" -d "$log_dir" >/dev/null 2>&1 || true
   if [ -f "$log_dir/logfile.txt" ] && grep -q "Assert failed" "$log_dir/logfile.txt"; then
+    kill_note=$(grep -m1 "Assert failed" "$log_dir/logfile.txt" | sed 's/^.*Assert failed/Assert failed/')
     return 0
   fi
   return 1
@@ -111,16 +160,18 @@ run_task_clean() {
   "$SBY" -f "$1" "$2" -d "$log_dir" >/dev/null 2>&1 || true
   if [ -f "$log_dir/logfile.txt" ] && grep -q "Assert failed" "$log_dir/logfile.txt" \
      && grep -q "DONE (FAIL" "$log_dir/logfile.txt"; then
+    kill_note=$(grep -m1 "Assert failed" "$log_dir/logfile.txt" | sed 's/^.*Assert failed/Assert failed/')
     return 0
   fi
   return 1
 }
 
-# Preflight: every selected mutant needs a known family, its netlist, a candidate list (slices)
-# and a sed script that changes the netlist. Nothing runs until all of them pass.
+# Preflight: every selected mutant needs a known family, its netlist, a candidate list (slices),
+# a declared net, and a sed script that changes exactly one netlist line, that line naming the
+# declared net, and the net being read by another line. Nothing runs until all of them pass.
 bad=0
 n_selected=0
-for sedf in mutants/*.sed; do
+for sedf in $MUTANT_DIR/*.sed; do
   name=$(basename "$sedf" .sed)
   selected "$name" || continue
   n_selected=$((n_selected + 1))
@@ -138,13 +189,67 @@ for sedf in mutants/*.sed; do
     echo "ERROR: no candidate slices for $name (add it to slice_candidates)" >&2
     exit 2
   fi
-  if sed -f "$sedf" "$src" | cmp -s - "$src"; then
+  net=$(declared_net "$sedf")
+  if [ -z "$net" ]; then
+    echo "BAD MUTANT $name: no '# net: NAME' on the first line" >&2
+    bad=1
+    continue
+  fi
+  mkdir -p build/preflight
+  tmp=build/preflight/$name.v
+  sed -f "$sedf" "$src" > "$tmp"
+  if cmp -s "$tmp" "$src"; then
     echo "BAD MUTANT $name: sed did not change $src" >&2
     bad=1
+    continue
+  fi
+  d=$(diff "$src" "$tmp" || true)
+  nold=$(printf '%s\n' "$d" | grep -c '^<' || true)
+  nnew=$(printf '%s\n' "$d" | grep -c '^>' || true)
+  if [ "$nold" -ne 1 ] || [ "$nnew" -ne 1 ]; then
+    echo "BAD MUTANT $name: changes $nold lines of $src (must be one line)" >&2
+    bad=1
+    continue
+  fi
+  lnum=$(printf '%s\n' "$d" | sed -n 's/^\([0-9][0-9]*\)[acd].*/\1/p' | head -1)
+  oldline=$(printf '%s\n' "$d" | sed -n 's/^< //p')
+  newline=$(printf '%s\n' "$d" | sed -n 's/^> //p')
+  # Code only: a comment is not netlist behaviour, so a change inside a comment does not count.
+  oldc=$(printf '%s\n' "$oldline" | sed -e 's://.*$::' -e 's/[[:space:]]*$//')
+  newc=$(printf '%s\n' "$newline" | sed -e 's://.*$::' -e 's/[[:space:]]*$//')
+  if [ -z "$(printf '%s' "$oldc" | tr -d ' \t')" ] || [ -z "$(printf '%s' "$newc" | tr -d ' \t')" ]; then
+    echo "BAD MUTANT $name: the changed line is a comment in $src: $oldline" >&2
+    bad=1
+    continue
+  fi
+  if [ "$oldc" = "$newc" ]; then
+    echo "BAD MUTANT $name: comment-only edit (the code of the changed line is the same) in $src" >&2
+    bad=1
+    continue
+  fi
+  # The changed line must be the declared net's own driver or read, not an unrelated net on the
+  # same line: the net is the target of the line (the identifier after an optional 'assign'), or
+  # it is among the code tokens that differ between the old and new line (a wrong-net mutant on
+  # a line that also mentions NAME fails both).
+  printf '%s\n' "$oldc" | tr -cs 'A-Za-z0-9_$' '\n' | grep -v '^$' | sort -u > "$tmp.old"
+  printf '%s\n' "$newc" | tr -cs 'A-Za-z0-9_$' '\n' | grep -v '^$' | sort -u > "$tmp.new"
+  changed=$(comm -3 "$tmp.old" "$tmp.new" | tr -d '\t')
+  target=$(printf '%s\n' "$oldc" | sed -n 's/^[[:space:]]*\(assign[[:space:]][[:space:]]*\)\{0,1\}\([A-Za-z_][A-Za-z0-9_$]*\).*/\2/p')
+  if [ "$target" != "$net" ] && ! printf '%s\n' "$changed" | grep -q -x -- "$net"; then
+    echo "BAD MUTANT $name: declared net $net is neither the target of the changed line (\"$target\") nor among its changed tokens (\"$(printf '%s' "$changed" | tr '\n' ' ')\"): $oldline" >&2
+    bad=1
+    continue
+  fi
+  readers=$(awk -v n="$lnum" 'NR != n' "$src" | grep -w -- "$net" \
+            | grep -v -E '^[[:space:]]*(wire|reg|input|output)[[:space:]]' | head -1 || true)
+  if [ -z "$readers" ]; then
+    echo "BAD MUTANT $name: declared net $net is not read by any other line (dead net)" >&2
+    bad=1
+    continue
   fi
 done
 if [ "$bad" -ne 0 ]; then
-  echo "ERROR: bad mutant(s) above: the net names in the netlist have changed. Re-anchor the sed scripts." >&2
+  echo "ERROR: bad mutant(s) above (see the BAD MUTANT lines). Fix the mutant's sed script or its '# net:' line; the netlist itself is generated and must not be edited." >&2
   exit 2
 fi
 if [ "$n_selected" -eq 0 ]; then
@@ -158,7 +263,7 @@ retired | while IFS='|' read -r rname rreason; do
   fi
 done
 
-for sedf in mutants/*.sed; do
+for sedf in $MUTANT_DIR/*.sed; do
   name=$(basename "$sedf" .sed)
   selected "$name" || continue
   family=${name%%__*}
@@ -168,6 +273,7 @@ for sedf in mutants/*.sed; do
   sed -f "$sedf" "$(src_for "$family")" > "$dir/mutant.v"
 
   killed=""
+  kill_note=""
   case "$family" in
     fifo)
       # Flags on the base netlist; the token property on the debug netlist.
@@ -221,6 +327,7 @@ for sedf in mutants/*.sed; do
         "$SBY" -f "$task_sby" pdr -d "$log_dir" >/dev/null 2>&1 || true
         if [ -f "$log_dir/logfile.txt" ] && grep -q "returned FAIL" "$log_dir/logfile.txt"; then
           killed="slice $slice"
+          kill_note=$(slice_assertion "$log_dir")
           break
         fi
       done
@@ -228,7 +335,11 @@ for sedf in mutants/*.sed; do
   esac
 
   if [ -n "$killed" ]; then
-    echo "KILLED   $name (by $killed)"
+    if [ -n "$kill_note" ]; then
+      echo "KILLED   $name (by $killed): $kill_note"
+    else
+      echo "KILLED   $name (by $killed)"
+    fi
     killed_n=$((killed_n + 1))
   else
     echo "SURVIVED $name"

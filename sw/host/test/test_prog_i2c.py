@@ -163,9 +163,40 @@ def test_error_flag_stops_the_write_and_sends_a_stop_after_a_resume():
     err = helper(fifo, chip).write_blocking(0x44, [0x5A])
     assert err == -1
     assert chip.cleared and chip.cleared[0] == 1  # pio_interrupt_clear
-    # After the error: the TX FIFO is drained, the PC is reset to the wrap bottom, then a stop is sent.
-    assert fifo.execs == [0x000C]  # JMP to the wrap bottom (the entry point, 12)
+    # After the error the TX FIFO is already empty, so the drain loop does nothing. The resume still forces
+    # one out null, 32 (0x6060) before the JMP to the wrap bottom (the entry point, 12). Never a PULL.
+    assert fifo.execs == [0x6060, 0x000C]
     assert [w & 0xFFFF for w in fifo.log[-4:]] == [0x0800, 0xF780, 0xFF80, 0xFF81]  # the second stop
+
+
+class DrainFifo(object):
+    """A TX FIFO whose words are popped only by the program's OUT (0x6060), as the SM does it: a forced
+    out null, 32 takes one word from TX into the OSR. The log keeps every exec, in order."""
+
+    def __init__(self, words):
+        self.tx = list(words)
+        self.execs = []
+
+    def tx_fifo(self):
+        return len(self.tx)
+
+    def exec(self, instr):
+        self.execs.append(instr)
+        if instr == 0x6060 and self.tx:
+            self.tx.pop(0)
+
+
+def test_resume_drains_with_out_null_never_pull_noblock():
+    # pio_i2c_resume_after_error with three TX words at the error (engine.md R4: under autopull a PULL is a
+    # no-op while the OSR is full, so the drain must be OUT). Each word needs one 0x6060; then one more 0x6060
+    # (the OSR can still hold the last drained word, engine.md R5); then the JMP to the wrap bottom.
+    fifo = DrainFifo([0x11, 0x22, 0x33])
+    chip = FakeIrqChip(irq=1)
+    helper(fifo, chip)._resume_after_error()
+    assert fifo.tx == []
+    assert 0x8080 not in fifo.execs  # never PULL noblock
+    assert fifo.execs == [0x6060] * 4 + [0x000C]  # three drains, the extra OUT, then the JMP
+    assert chip.cleared == [1]  # the error flag is cleared last
 
 
 def test_fdebug_is_cleared_before_waiting_for_txstall():
@@ -221,12 +252,16 @@ def test_i2c_clkdiv_for_both_rates(chip_i2c, freq, clkdiv):
 @needs_pgsim
 def test_write_to_an_absent_slave_is_refused_by_nack(chip_i2c):
     # Pull-ups high on both lines, no slave: the header is not acknowledged, so the program raises its
-    # error flag (irq wait 0 rel) and the write returns -1 (pio_i2c_write_blocking).
+    # error flag (irq wait 0 rel) and the write returns -1 (pio_i2c_write_blocking). The resume that follows
+    # must leave the SM usable: then a slave that ACKs everything (SDA held low) gets a clean write.
     t, chip = chip_i2c
     needs_v2(chip)
     t.ext(0x00, 0b11)
     obj = I2C.PioI2c(chip, sm=0, freq=400000, program_path=program_path("i2c"))
     assert obj.write_blocking(0x44, [0x5A]) == -1
+    t.ext(0x00, 0b10)  # SDA held low: every ACK slot reads low, so the header and the data are acknowledged
+    assert obj.write_blocking(0x44, [0x5A]) == 0
+    assert obj.sm.tx_fifo() == 0
 
 
 @needs_pgsim
