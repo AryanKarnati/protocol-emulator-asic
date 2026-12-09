@@ -21,6 +21,7 @@ from cocotb.utils import get_sim_time
 from cocotbext.spi import SpiBus, SpiConfig, SpiSlaveBase
 
 from proto_common import (
+    past_budget,
     SET_PINS_0,
     EdgeLog,
     clkdiv_word,
@@ -187,6 +188,11 @@ async def run_spi_controller(dut, name, cpha, cpol, f_sck_mhz, tx_bytes, miso_by
         if st & 1:
             _, (w,) = await link.read(rxf(0))
             got.append(w & 0xFF)
+        if past_budget():
+            raise AssertionError(
+                f"{name} ({mode}): host loop used its sim-time budget with {len(got)} of "
+                f"{len(tx_bytes)} bytes (STATUS={st:#x})"
+            )
     if len(got) < len(tx_bytes):
         raise AssertionError(f"{name} ({mode}): controller returned {len(got)} of {len(tx_bytes)} bytes")
 

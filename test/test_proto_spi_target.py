@@ -19,6 +19,9 @@ from cocotb.triggers import ClockCycles
 from cocotbext.spi import SpiBus, SpiConfig, SpiMaster
 
 from proto_common import (
+    A_FLEVEL,
+    A_FSTAT,
+    past_budget,
     configure_sm,
     enable,
     ext_reset,
@@ -122,6 +125,13 @@ async def _run_spi_target(dut, name, freq_hz, cpha, sigrok):
             if st & 1:
                 _, (w,) = await link.read(rxf(0))
                 rx.append(w & 0xFF)
+            if past_budget():
+                fstat = await link.reg(A_FSTAT)
+                flevel = await link.reg(A_FLEVEL)
+                raise AssertionError(
+                    f"{name}: target returned {len(rx)} of {n} RX words (sim-time budget, STATUS={st:#x}, "
+                    f"FSTAT={fstat:#x}, FLEVEL={flevel:#x})"
+                )
         raise AssertionError(f"{name}: target returned {len(rx)} of {n} RX words")
 
     mosi_all = []

@@ -12,6 +12,7 @@
 # that test alone with -DVCD_DUMP, moves tb.vcd to proto_vcd/<name>.vcd, and runs
 # sigrok_check.py on the pair.
 
+import functools
 import json
 import os
 from pathlib import Path
@@ -220,14 +221,36 @@ GL_PROTO_SUBSET = {
 }
 
 
+# The sim-time budget of the running protocol test. Bounded poll loops check past_budget() and raise
+# their named assertion (with a register dump) before the cocotb sim timeout kills the test.
+_BUDGET = {"start_ps": None, "limit_ps": None}
+BUDGET_FRACTION = 0.8  # the named assertion fires at 80% of the test's timeout
+
+
+def past_budget(fraction=BUDGET_FRACTION):
+    """True once the running protocol test has used `fraction` of its sim-time timeout."""
+    if _BUDGET["start_ps"] is None:
+        return False
+    return get_sim_time("ps") >= _BUDGET["start_ps"] + fraction * _BUDGET["limit_ps"]
+
+
 def proto_test(fn):
     """A cocotb test that the GATES=yes run keeps only if it is in GL_PROTO_SUBSET, with the
-    sim-time timeout of test.TIMEOUT_NS (10 times its normal sim time)."""
+    sim-time timeout of test.TIMEOUT_NS (10 times its normal sim time). The wrapper starts the sim-time
+    budget that past_budget() reads."""
+    limit_ns = TIMEOUT_NS.get(fn.__name__, DEFAULT_TIMEOUT_NS)
+
+    @functools.wraps(fn)
+    async def wrapped(dut):
+        _BUDGET["start_ps"] = get_sim_time("ps")
+        _BUDGET["limit_ps"] = limit_ns * 1000
+        await fn(dut)
+
     return cocotb.test(
         skip=GATES and fn.__name__ not in GL_PROTO_SUBSET,
-        timeout_time=TIMEOUT_NS.get(fn.__name__, DEFAULT_TIMEOUT_NS),
+        timeout_time=limit_ns,
         timeout_unit="ns",
-    )(fn)
+    )(wrapped)
 
 
 async def start(dut, **kwargs):
