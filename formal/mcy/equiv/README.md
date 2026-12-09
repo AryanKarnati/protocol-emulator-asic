@@ -38,3 +38,20 @@ Caveats (read before using a verdict):
 5. The 3/32 evidence from the earlier checker (5 proven equivalent ids: 267, 65, 191, 138 full and
    300 pins-only; 62 not proven) is prior evidence about the 3/32 netlist only. The ids in this
    directory's runs are for the 3/64 netlist, and do not carry over.
+
+## Provenance check of the 3/64 netlist (2026-12-09)
+
+Per-module md5 (after the whole-file text, no renaming) of gen_chip's `build/chip_3_64.v` against
+`src/polyglot.v`: decode, clkdiv_dbg, sm, fifo_join and pio_block match exactly. The top does not
+match. The shipped top `polyglot` is the chip core plus glue that the netlist does not have: a
+reset synchroniser (`rst_sync1`, `core_rst_n`, about 81 references) and a two-stage input
+synchroniser on `ui_in[7]`. The netlist uses the raw `rst_n` and has no synchroniser.
+
+Evidence: dsec of the shipped top (renamed port `clk` to `clock`) against the pins-only reference
+of the netlist: NOT EQUIVALENT after 422 s. Random-stimulus simulation (iverilog, 300000 cycles,
+reset pulses included): 22 mismatches, all on `uo_out[7]`, the netlist driving 1 where the shipped
+top drives 0.
+
+Consequence: the mcy mutants were applied to the netlist behind the pins, so the shipped top's
+glue is not mutated and not covered by the mcy numbers. The mcy kill rates describe the core behind
+raw pins. The glue is covered by the cocotb suite run on the shipped top, not by mcy.
