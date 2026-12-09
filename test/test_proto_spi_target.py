@@ -70,6 +70,15 @@ def _master(dut, freq_hz):
 
 
 async def run_spi_target(dut, name, freq_hz, sigrok=False):
+    try:
+        await _run_spi_target(dut, name, freq_hz, sigrok)
+    finally:
+        # spit_en is a sim-wide reg: clear it so later tests (the logic analyser on pins 16 to 19)
+        # see ext_ui again.
+        dut.spit_en.value = 0
+
+
+async def _run_spi_target(dut, name, freq_hz, sigrok):
     link = await start(dut)
     ext_reset(dut, ui=0, uio=0xFF)
     dut.spit_sck.value = 0
