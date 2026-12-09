@@ -5,6 +5,7 @@ on:
   # when a file they depend on changes.
   push:
   pull_request:
+    branches: [main]
     paths:
       - 'hw/**'
       - 'isa/**'
@@ -16,7 +17,8 @@ on:
 # Four jobs, each with its own setup, so they run in parallel. Each has a 30-minute limit.
 #   proofs:   SymbiYosys proofs and covers.
 #   decoder:  the exhaustive decoder check (Cyclesim test and Verilator).
-#   mutants:  every kill-check (mutants of the netlists).
+#   mutants:  the kill-checks of the FIFO, divider and FIFO-join netlists (33 mutants; the 19
+#             host-link mutants run once, in hostlink).
 #   hostlink: the unbounded host-link slices (abc pdr) and lemmas (about 4 minutes), BMC to 72 cycles,
 #             the cover, the negative hold check, the default hostlink mutants and the slice mutants.
 # The estimate for a 2-core runner is 17 to 26 minutes for the whole run, so a single job
@@ -121,7 +123,7 @@ jobs:
           version: '2026-11-17'
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Generate Verilog and run every kill-check
+      - name: Generate Verilog and run the non-host-link kill-checks
         shell: bash
         run: |
           make -C formal mutants OPAM_EXEC="opam exec --"

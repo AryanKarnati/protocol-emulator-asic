@@ -35,27 +35,30 @@ jobs:
           # make will return success even if the tests fail, so check results.xml for failed tests
           python -m cocotb_tools.check_results results.xml
 
-      - name: Install sigrok-cli
-        shell: bash
-        run: sudo apt-get install -y sigrok-cli
-
       # The sigrok-checked protocol tests (test/ target proto-sigrok): each runs alone, its VCD is
-      # decoded by sigrok-cli, and REQUIRE_SIGROK=1 makes a missing sigrok-cli a failure. The guard
-      # keeps this step a no-op on a branch whose test/Makefile has no such target yet.
+      # decoded by sigrok-cli (installed above), and REQUIRE_SIGROK=1 makes a missing sigrok-cli a
+      # failure. A missing target fails this step; it is not skipped. The results go to their own
+      # file (COCOTB_RESULTS_FILE), so test/results.xml from the main run is not overwritten.
       - name: Protocol tests decoded by sigrok-cli
         shell: bash
+        env:
+          REQUIRE_SIGROK: "1"
+          COCOTB_RESULTS_FILE: proto-results.xml
         run: |
           cd test
-          if grep -q '^proto-sigrok:' Makefile; then
-            REQUIRE_SIGROK=1 make proto-sigrok
-          else
-            echo "test/Makefile has no proto-sigrok target on this branch; step skipped"
-          fi
+          grep -q '^proto-sigrok:' Makefile || { echo "test/Makefile has no proto-sigrok target"; exit 1; }
+          rm -f proto-results.xml
+          make proto-sigrok
+          # make returns success even if a test fails: check the proto results on their own.
+          test -f proto-results.xml || { echo "proto-results.xml was not written"; exit 1; }
+          python -m cocotb_tools.check_results proto-results.xml
 
       - name: Test Summary
         uses: test-summary/action@v2.4
         with:
-          paths: "test/results.xml"
+          paths: |
+            test/results.xml
+            test/proto-results.xml
         if: always()
 
       - name: upload waveform and test results
@@ -66,4 +69,5 @@ jobs:
           path: |
             test/tb.fst
             test/results.xml
+            test/proto-results.xml
             test/output/*
