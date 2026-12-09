@@ -62,6 +62,8 @@ endif
 include $(shell cocotb-config --makefiles)/Makefile.sim
 
 # One sigrok-decoded test: its own simulation (so its VCD holds only it), then the decode.
+# Each test writes its own results file (COCOTB_RESULTS_FILE, which overrides any value in the
+# environment), so the main run's results.xml is left alone.
 # The VCD and the expectation are kept under proto_vcd/ and proto_expect/. Defined after the
 # include, so `make` still runs cocotb's default target.
 .PHONY: proto-sigrok
@@ -70,9 +72,9 @@ proto-sigrok:
 	mkdir -p proto_vcd proto_results
 	rc=0; \
 	for t in $(PROTO_SIGROK_TESTS); do \
-		rm -f results.xml tb.vcd; \
-		$(MAKE) PROTO=1 COCOTB_TEST_FILTER="\.$$t$$" || rc=1; \
-		if [ -f results.xml ]; then mv results.xml proto_results/$$t.xml; else rc=1; fi; \
+		rm -f tb.vcd; \
+		COCOTB_RESULTS_FILE=proto_results/$$t.xml $(MAKE) PROTO=1 COCOTB_TEST_FILTER="\.$$t$$" || rc=1; \
+		[ -f proto_results/$$t.xml ] || rc=1; \
 		if [ -f tb.vcd ]; then mv tb.vcd proto_vcd/$$t.vcd; else rc=1; fi; \
 		python3 sigrok_check.py $$t || rc=1; \
 	done; \
