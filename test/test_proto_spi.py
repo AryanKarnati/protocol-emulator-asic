@@ -20,7 +20,7 @@
 
 import statistics
 
-from cocotb.triggers import ClockCycles, Event
+from cocotb.triggers import ClockCycles, Event, FallingEdge
 from cocotbext.spi import SpiBus, SpiConfig, SpiSlaveBase
 
 from proto_common import (
@@ -82,6 +82,8 @@ class SpiFarEnd(SpiSlaveBase):
     async def _run(self):
         cpha = int(self._config.cpha)
         lead_level = 1 - int(self._config.cpol)  # the leading edge moves SCK away from idle
+        # The frame starts when the test drives CS active (after configuration, before enable).
+        await FallingEdge(self._cs)
         if not cpha:
             self._miso.value = self._bit(0)  # preload: the first bit is on MISO before the first edge
         n = 0
@@ -171,6 +173,12 @@ async def run_spi_controller(dut, name, cpha, cpol, f_sck_mhz, tx_bytes, miso_by
     far = SpiFarEnd(bus, cpol, cpha, bits_of(miso_bytes), nbits)
     sck = EdgeLog(dut.probe_spi_sck).start()
     mode = f"mode {2 * cpol + cpha} at {f_sck_mhz} MHz"
+    # Frame the transfer: CS active after the chip is configured (PINCTRL, PAD_INV, pin init) and
+    # at least one SCK half period (6 clocks at 5 MHz) before the first edge. The PAD_INV setup edge on
+    # SCK happens before this, so it is outside the frame. This is stimulus framing, not a chip
+    # deviation: a real system frames with CS as well.
+    dut.spic_cs_n.value = 0
+    await ClockCycles(dut.clk, 100)
     await enable(link, 1)
 
     # The host loop of pio_spi_write8_read8_blocking: push while TX has room, pull while RX has a
@@ -194,6 +202,8 @@ async def run_spi_controller(dut, name, cpha, cpol, f_sck_mhz, tx_bytes, miso_by
     while not far.done.is_set() and waited < FAR_END_CYCLES:
         await ClockCycles(dut.clk, 16)
         waited += 16
+    await ClockCycles(dut.clk, 40)  # the last edge and a half period
+    dut.spic_cs_n.value = 1  # frame closed
     sck.stop()
     if not far.done.is_set():
         raise AssertionError(f"{name} ({mode}): far end saw {len(far.rx_bits)} of {nbits} bits")
@@ -210,7 +220,8 @@ async def run_spi_controller(dut, name, cpha, cpol, f_sck_mhz, tx_bytes, miso_by
         )
     _check_rate(sck, f_sck_mhz, name, mode)
     if sigrok:
-        opts = f"clk=probe_spi_sck:mosi=probe_spi_mosi:miso=probe_spi_miso:cpol={cpol}:cpha={cpha}"
+        opts = (f"clk=probe_spi_sck:mosi=probe_spi_mosi:miso=probe_spi_miso"
+                f":cs=probe_spic_cs:cs_polarity=active-low:cpol={cpol}:cpha={cpha}")
         record_sigrok(
             name,
             [

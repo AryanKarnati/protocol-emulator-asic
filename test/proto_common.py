@@ -238,7 +238,7 @@ async def start(dut, **kwargs):
     for name in ("spit_en", "spit_sck", "spit_mosi", "spit_cs_n", "spic_en", "spic_miso"):
         getattr(dut, name).value = 0
     dut.spit_cs_n.value = 1  # idle high; the spi_target tests drive it
-    dut.spic_cs_n.value = 0  # dummy CS of the spi controller far end: held active
+    dut.spic_cs_n.value = 1  # the spi controller far end's frame select: inactive until the test frames
     _EXT["ext_ui"] = 0
     _EXT["ext_uio"] = 0xFF
     dut.ext_ui.value = 0

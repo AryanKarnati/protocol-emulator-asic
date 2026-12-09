@@ -59,7 +59,10 @@ module tb ();
   // pin, so spic_cs_n is a dummy reg the far end holds active (low) for the whole test.
   reg spic_en = 1'b0;
   reg spic_miso = 1'b0;
-  reg spic_cs_n = 1'b0;
+  // The frame select of the far end (active low). The test drives it after configuration and before
+  // the SM is enabled, so the PAD_INV setup edge on SCK (before the frame) is outside any frame.
+  reg spic_cs_n = 1'b1;
+  wire probe_spic_cs = spic_cs_n;
   wire spic_bit0 = spic_en ? spic_miso : (spit_en ? spit_sck : ext_ui[0]);
   wire [4:0] ext_ui_drv = {ext_ui[4:3], spit_en ? spit_cs_n : ext_ui[2], spit_en ? spit_mosi : ext_ui[1], spic_bit0};
   wire [7:0] ui_in = {spi_cs_n, spi_mosi, spi_sck, ext_ui_drv};
