@@ -89,7 +89,7 @@ echo "$kept_n" > "$build/cocotb_expected.txt"
 
 project=$build/project
 rm -rf "$project" && mkdir -p "$project"
-cp "$here/config.mcy" "$here/bench_cocotb.sh" "$here/bench_lockstep.sh" "$here/mutate_one.sh" \
+cp -p "$here/config.mcy" "$here/bench_cocotb.sh" "$here/bench_lockstep.sh" "$here/mutate_one.sh" \
    "$here/wrap_polyglot.v" "$build/$chip" "$project/"
 sed -i "s/^size [0-9]*/size $mutants/" "$project/config.mcy"
 
