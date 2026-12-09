@@ -2,6 +2,9 @@
 # mcy test "cocotb": the cocotb suite in test/ (RTL mode, unchanged) on each mutant of the batch.
 # The mutant replaces the chip netlist behind the shipped top's pins (wrap_polyglot.v). Writes
 # "IDX PASS|FAIL|ERROR" to output.txt. FAIL includes a hang killed by the 900 s limit.
+# Note: the 3/64 mutant numbers (215 of 299 strict kills) were measured with 26 cocotb tests (the
+# depth-32 tests excluded). With the full suite (67 testcases in the 2026-12-09 control, no
+# exclusions), cocotb-only kills may rise slightly.
 # Needs POLY_REPO (the worktree) and POLY_MCY (formal/mcy) in the environment, from run.sh.
 exec 2>&1
 export YOSYS=$HOME/.local/oss-cad-suite/bin/yosys
