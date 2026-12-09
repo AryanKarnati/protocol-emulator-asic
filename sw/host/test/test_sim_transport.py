@@ -90,7 +90,7 @@ def test_missing_server_is_an_error(tmp_path):
 
 
 def test_default_command_is_the_shipped_chip(monkeypatch):
-    """The defaults start chip-serve with the shipped chip: 3 SMs and a 32-word IMEM."""
+    """The defaults start chip-serve with the shipped chip: 3 SMs and a 64-word IMEM."""
     import subprocess
 
     seen = {}
@@ -103,4 +103,4 @@ def test_default_command_is_the_shipped_chip(monkeypatch):
     pg.SimTransport(pgsim="pgsim")
     cmd = seen["cmd"]
     assert cmd[cmd.index("--num-sms") + 1] == "3"
-    assert cmd[cmd.index("--imem-depth") + 1] == "32"
+    assert cmd[cmd.index("--imem-depth") + 1] == "64"

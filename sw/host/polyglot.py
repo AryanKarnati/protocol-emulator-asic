@@ -1474,11 +1474,12 @@ class PioSpiTransport(object):
 class SimTransport(object):
     """Speaks chip.md section 12 to `pgsim chip-serve` (CPython only)."""
 
-    def __init__(self, pgsim="pgsim", num_sms=3, imem_depth=32, sck_half=3, cs_setup=4, cs_gap=4):
+    def __init__(self, pgsim="pgsim", num_sms=3, imem_depth=64, sck_half=3, cs_setup=4, cs_gap=4):
         import subprocess
 
-        # The defaults are the shipped chip: 3 SMs and a 32-word IMEM. The 4-SM, 64-word chip of the
-        # block 3 exit checks is num_sms=4, imem_depth=64.
+        # The defaults are the shipped chip: 3 SMs and a 64-word IMEM in two pages (HWCFG 0x20400304).
+        # The 32-word build is imem_depth=32, and the 4-SM, 64-word chip of the block 3 exit checks
+        # is num_sms=4, imem_depth=64.
         cmd = [
             pgsim,
             "chip-serve",

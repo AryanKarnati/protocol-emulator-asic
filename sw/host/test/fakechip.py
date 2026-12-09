@@ -17,10 +17,10 @@ IMEM_BASE = 0x100
 
 
 class FakeChip(object):
-    """The shipped chip by default: 3 SMs and a 32-word IMEM (chip.md 3). Pass num_sms=4,
-    imem_depth=64 for the 4-SM, 64-word chip."""
+    """The shipped chip by default: 3 SMs and a 64-word IMEM in two pages (chip.md 3). Pass
+    imem_depth=32 for the 32-word build, and num_sms=4 for the 4-SM chip."""
 
-    def __init__(self, num_sms=3, imem_depth=32, version=2):
+    def __init__(self, num_sms=3, imem_depth=64, version=2):
         self.num_sms = num_sms
         self.imem_depth = imem_depth
         self.version = version  # HWCFG version: 1 (block 3) has no DBG_CTRL or PAD_INV

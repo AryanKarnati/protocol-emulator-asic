@@ -39,7 +39,7 @@ def program_path(name):
     return os.path.join(PROGRAMS, name, name + ".json")
 
 
-def make_chip(num_sms=3, imem_depth=32):
+def make_chip(num_sms=3, imem_depth=64):
     """A chip behind SimTransport. Returns (transport, chip); the caller closes the transport."""
     t = pg.SimTransport(pgsim=PGSIM, num_sms=num_sms, imem_depth=imem_depth)
     return t, pg.Chip(t)
