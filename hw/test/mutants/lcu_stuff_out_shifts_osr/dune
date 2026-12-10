@@ -1,0 +1,14 @@
+(rule
+ (targets pgsim.ml)
+ (deps ../../../../sw/pgsim/pgsim.ml)
+ (action
+  (run %{exe:../tool/mutate.exe} ../../../../sw/pgsim/pgsim.ml pgsim.ml "    if due
+    then stuff_out_b (stuff_value lc)" "    if due
+    then (ignore (osr_take sm); stuff_out_b (stuff_value lc))")))
+
+(rule (targets pgsim.mli) (deps ../../../../sw/pgsim/pgsim.mli) (action (copy ../../../../sw/pgsim/pgsim.mli pgsim.mli)))
+
+(library
+ (name pgsim_mut_lcu_stuff_out_shifts_osr)
+ (modules pgsim)
+ (libraries polyglot_isa))

@@ -36,4 +36,7 @@
   pgsim_mut_lcu_overrun_early
   pgsim_mut_lcu_clr_vs_set
   pgsim_mut_lcu_stuff_due_half
-  pgsim_mut_lcu_dbg_field_shift))
+  pgsim_mut_lcu_dbg_field_shift
+  pgsim_mut_lcu_can_stuff_value
+  pgsim_mut_lcu_tx_run_gate
+  pgsim_mut_lcu_stuff_out_shifts_osr))

@@ -38,6 +38,9 @@ let lcu_names =
   ; "lcu_clr_vs_set"
   ; "lcu_stuff_due_half"
   ; "lcu_dbg_field_shift"
+  ; "lcu_can_stuff_value"
+  ; "lcu_tx_run_gate"
+  ; "lcu_stuff_out_shifts_osr"
   ]
 ;;
 
@@ -85,5 +88,8 @@ let make ?(lcu = false) name ~num_sms : Polyglot_lockstep.Dut.port_dut option =
   | "lcu_clr_vs_set" -> port ~lcu:true (module Pgsim_mut_lcu_clr_vs_set.Pgsim)
   | "lcu_stuff_due_half" -> port ~lcu:true (module Pgsim_mut_lcu_stuff_due_half.Pgsim)
   | "lcu_dbg_field_shift" -> port ~lcu:true (module Pgsim_mut_lcu_dbg_field_shift.Pgsim)
+  | "lcu_can_stuff_value" -> port ~lcu:true (module Pgsim_mut_lcu_can_stuff_value.Pgsim)
+  | "lcu_tx_run_gate" -> port ~lcu:true (module Pgsim_mut_lcu_tx_run_gate.Pgsim)
+  | "lcu_stuff_out_shifts_osr" -> port ~lcu:true (module Pgsim_mut_lcu_stuff_out_shifts_osr.Pgsim)
   | _ -> None
 ;;

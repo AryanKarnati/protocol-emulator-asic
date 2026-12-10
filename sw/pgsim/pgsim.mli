@@ -182,6 +182,12 @@ val lcu_reg : t -> int -> int -> int
 (** dbg_word of SM [i] for dbg_sel 7 to 10 (engine.md 3): the LCU register words. *)
 val lcu_dbg_word : t -> int -> int -> int
 
+(** Coverage counters of the model (block 5 lockstep): [cov.(i)] counts the events named by
+    [cov_names.(i)]. TX and RX codes count coded OUTs and RX-enabled cycles. Process-wide. *)
+val cov_names : string array
+
+val cov : int array
+
 (** dbg_lcu_flags, dbg_lcu_stage, dbg_lcu_p, dbg_lcu_t and dbg_lcu_i of SM [i] (lcu.md 3). *)
 val lcu_dbg : t -> int -> int * int * int * int * int
 

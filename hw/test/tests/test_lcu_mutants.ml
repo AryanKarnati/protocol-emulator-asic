@@ -24,6 +24,23 @@ let pgsim_dut ~num_sms =
   Dut.pgsim ~lcu:true (module Pgsim : Dut.PGSIM) ~name:"pgsim" ~pads_from_pins_in:true ~num_sms
 ;;
 
+(* The directed STUFF_DUE case (Gen.directed_stuff_due): the reference passes it, and it catches
+   the STUFF_DUE mutant at the first sample. Each mutant's result on it is printed. *)
+let () =
+  let d = Gen.directed_stuff_due ~num_sms:1 in
+  (match run ~dut_of:pgsim_dut d with
+   | Lockstep.Pass _ -> ()
+   | Lockstep.Fail f -> failwith ("reference mismatch on the directed STUFF_DUE case\n" ^ Lockstep.report f));
+  List.iter
+    (fun name ->
+      let dut_of ~num_sms =
+        Option.get (Polyglot_mutant_duts.Mutant_duts.make ~lcu:true name ~num_sms)
+      in
+      match run ~dut_of d with
+      | Lockstep.Fail _ -> Printf.printf "directed STUFF_DUE case catches %s\n%!" name
+      | Lockstep.Pass _ -> Printf.printf "directed STUFF_DUE case misses %s\n%!" name)
+    Polyglot_mutant_duts.Mutant_duts.lcu_names
+
 let () =
   for i = 0 to 4 do
     match run ~dut_of:pgsim_dut (Gen.generate_lcu_one ~seed:900 i) with
@@ -46,7 +63,7 @@ let () =
         incr i
       done;
       match !caught_at with
-      | Some k -> Printf.printf "mutant %-24s caught at LCU case %d\n" name k
+      | Some k -> Printf.printf "mutant %-24s caught at LCU case %d\n%!" name k
       | None -> failwith ("LCU mutant not caught in " ^ string_of_int budget ^ " cases: " ^ name))
     Polyglot_mutant_duts.Mutant_duts.lcu_names;
   print_endline "lcu mutants: all caught"
