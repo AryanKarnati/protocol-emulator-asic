@@ -98,20 +98,40 @@ let instr_g ~len : Isa.t G.t =
   G.union [ jmp; wait; inp; out; push; pull; mov; irq; set ]
 ;;
 
-(* One program word: legal, or (at a small rate) a reserved or LCU word. *)
-let prog_word_g ~len =
+(* The three LCU instructions (lcu.md 4.1 to 4.3) and coded OUTs. The encodings are those of
+   Isa.encode: IN source 100, MOV source 100 (crc), SET destination 011 (lcu) with imm5 in the
+   low bits. A coded OUT is an ordinary OUT PINS, 1 (TXCODE_EN decides whether it is coded). *)
+let lcu_word_g =
   weighted
-    [ 0.97, G.map (instr_g ~len) ~f:Isa.encode
-    ; 0.03, pick reserved_words
+    [ 0.35, G.map (int_g 1 32) ~f:(fun n -> Isa.encode (Isa.In { delay_side = 0; source = In_lcu; bit_count = n }))
+    ; 0.25, G.map (pick [ Isa.Op_none; Op_invert ]) ~f:(fun op ->
+        Isa.encode (Isa.Mov { delay_side = 0; dest = Mov_osr; op; source = Ms_crc }))
+    ; 0.15, G.map (int_g 0 31) ~f:(fun imm -> Isa.encode (Isa.Set { delay_side = 0; dest = Set_lcu; data = imm }))
+    ; 0.25, ret (Isa.encode (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 }))
     ]
-;;
+
+(* One program word. Reserved words are the LCU encodings too, which are only reserved when the
+   LCU is absent, so they are kept for lcu = false cases. With [lcu], LCU instructions are a
+   larger share of the words. *)
+let prog_word_g ~len ~lcu =
+  if lcu
+  then
+    weighted
+      [ 0.9, G.map (instr_g ~len) ~f:Isa.encode
+      ; 0.02, pick reserved_words
+      ; 0.08, lcu_word_g
+      ]
+  else
+    weighted
+      [ 0.97, G.map (instr_g ~len) ~f:Isa.encode
+      ; 0.03, pick reserved_words
+      ]
 
 (* A word for a forced or IMEM write: mostly legal, sometimes any 16-bit word. *)
 let word_g ~len =
   weighted [ 0.9, G.map (instr_g ~len) ~f:Isa.encode; 0.1, int_g 0 0xFFFF ]
-;;
 
-let program_g len : int list G.t = G.list_with_length (prog_word_g ~len) ~length:len
+let program_g ~lcu len : int list G.t = G.list_with_length (prog_word_g ~len ~lcu) ~length:len
 
 (* ------------------------------------------------------------------------------------ *)
 (* Configuration (datasheet 3.7 fields, through the RP2040 register encoders) *)
@@ -206,7 +226,7 @@ let enable_g =
 let sm_g = int_g 0 3
 
 (* One event at [cycle], as a list (a pin pulse is two events). *)
-let event_g ~len ~cycles (cycle : int) : (int * Case.event) list G.t =
+let event_g ?(lcu = false) ~len ~cycles (cycle : int) : (int * Case.event) list G.t =
   let single e = ret [ cycle, e ] in
   let kinds =
     [ (* pad changes: single pins and pulses are the common ones *)
@@ -250,7 +270,17 @@ let event_g ~len ~cycles (cycle : int) : (int * Case.event) list G.t =
     ; G.map (int_g 1 15) ~f:(fun m -> [ cycle, Case.Step m ])
     ]
   in
-  G.union kinds
+  let lcu_kinds =
+    [ (* host LCU register writes (lcu.md 2, 3): CFG, POLY, RXCFG and CRC, random data *)
+      G.map (G.both (G.both sm_g (int_g 0 3)) w32_g) ~f:(fun ((sm, reg), d) ->
+        [ cycle, Case.Lcu_write (sm, reg, d) ])
+    ; (* LCU_CFG with random fields; the enables and CLR come from SET LCU in programs *)
+      G.map (G.both sm_g (int_g 0 0xFFFFFF)) ~f:(fun (sm, d) ->
+        [ cycle, Case.Lcu_write (sm, 0, d) ])
+    ; G.map (int_g 0 3) ~f:(fun k -> [ cycle, Case.Dbg_sel (if k = 0 then 0 else 6 + k) ])
+    ]
+  in
+  G.union (if lcu then kinds @ lcu_kinds else kinds)
 ;;
 
 (* One step of a debug episode at [cy]: mostly a STEP, sometimes a forced instruction (which runs
@@ -290,24 +320,169 @@ let episode_g ~len ~cycles : (int * Case.event) list G.t =
   ret (((c0, Case.Halt hm) :: List.concat evs) @ release)
 ;;
 
-let events_g ~len ~cycles : (int * Case.event) list G.t =
+let events_g ~lcu ~len ~cycles : (int * Case.event) list G.t =
   bind (int_g 0 80) (fun n ->
-    G.map (G.all (List.init n (fun _ -> bind (int_g 0 (cycles - 1)) (fun cy -> event_g ~len ~cycles cy))))
+    G.map (G.all (List.init n (fun _ -> bind (int_g 0 (cycles - 1)) (fun cy -> event_g ~lcu ~len ~cycles cy))))
       ~f:List.concat)
+;;
+
+(* ------------------------------------------------------------------------------------ *)
+(* LCU stimulus (block 5, lcu.md). Each case with [lcu] sets up every SM's LCU registers,
+   enables RX with a forced set lcu, and drives encoded frames into the RX pin. The encoder only
+   makes stimulus: both models see the same pins, so the lockstep does not depend on it being
+   exact. Bit flips give stuffing errors; random pad events add noise. *)
+
+(* LCU_CFG from its fields (lcu.md 2, DESIGN 10.1). *)
+let lcu_cfg_word ~tx_code ~nrzi_ones ~manch_inv ~tx_diff ~stuff_n ~stuff_same ~rx_code ~se0
+    ~crc_dir ~crc_w ~refl ~init_ones ~resync ~idle_bits =
+  tx_code lor (nrzi_ones lsl 2) lor (manch_inv lsl 3) lor (tx_diff lsl 4) lor (stuff_n lsl 5)
+  lor (stuff_same lsl 8) lor (rx_code lsl 9) lor (se0 lsl 11) lor (crc_dir lsl 12)
+  lor ((crc_w - 1) lsl 13) lor (refl lsl 18) lor (init_ones lsl 19) lor (resync lsl 20)
+  lor (idle_bits lsl 21)
+;;
+
+(* Stuffing and line coding of a frame (lcu.md 4.5, 4.4). Returns the idle level and one list of
+   sub-levels per line bit (one for NRZ and NRZI, two for Manchester). *)
+let lcu_frame_encode ~code ~nrzi_ones ~manch_inv ~stuff_n ~stuff_same bits =
+  let out = ref [] in
+  let emit b = out := b :: !out in
+  let v = ref 0 in
+  let len = ref 0 in
+  List.iter
+    (fun b ->
+      emit b;
+      if stuff_n > 0
+      then
+        if stuff_same = 0
+        then (
+          if b = 1 then incr len else len := 0;
+          if !len >= stuff_n
+          then (
+            emit 0;
+            len := 0))
+        else (
+          if !len > 0 && b = !v then incr len
+          else (
+            v := b;
+            len := 1);
+          if !len >= stuff_n
+          then (
+            let s = 1 - !v in
+            emit s;
+            v := s;
+            len := 1)))
+    bits;
+  let line = List.rev !out in
+  let lv = ref 1 in
+  let segs =
+    List.map
+      (fun b ->
+        if code = 2
+        then (
+          let h = b lxor manch_inv in
+          [ 1 - h; h ])
+        else if code = 1
+        then (
+          if b = nrzi_ones then lv := 1 - !lv;
+          [ !lv ])
+        else [ b ])
+      line
+  in
+  (if code = 2 then 0 else 1), segs
+;;
+
+(* Pin events of one frame starting at [start]: the level changes at each sub-bit boundary. *)
+let lcu_frame_events ~pin ~per ~start ~code (idle, segs) : (int * Case.event) list =
+  let nsub = if code = 2 then 2 else 1 in
+  let step = per / nsub in
+  let evs = ref [ start - 1, Case.Pin_set (pin, idle) ] in
+  let cur = ref idle in
+  let t = ref start in
+  List.iter
+    (fun seg ->
+      List.iter
+        (fun l ->
+          if l <> !cur
+          then (
+            evs := (!t, Case.Pin_set (pin, l)) :: !evs;
+            cur := l);
+          t := !t + step)
+        seg)
+    segs;
+  List.rev !evs
+;;
+
+let lcu_stim_g ~num_sms : (int * Case.event) list G.t =
+  let ( let* ) x f = bind x f in
+  let* pin = int_g 0 7 in
+  let* per = G.map (int_g 16 24) ~f:(fun k -> 2 * k) in
+  let* code = int_g 0 2 in
+  let* nrzi_ones = int_g 0 1 in
+  let* manch_inv = int_g 0 1 in
+  let* tx_code = int_g 0 2 in
+  let* tx_diff = int_g 0 1 in
+  let* stuff_n = int_g 0 7 in
+  let* stuff_same = int_g 0 1 in
+  let* se0 = int_g 0 1 in
+  let* crc_dir = int_g 0 1 in
+  let* crc_w = int_g 1 32 in
+  let* refl = int_g 0 1 in
+  let* init_ones = int_g 0 1 in
+  let* resync = int_g 0 1 in
+  let* idle_bits = int_g 0 7 in
+  let* poly = int_g 0 0xFFFF_FFFF in
+  let* imm = int_g 8 15 in
+  let cfg =
+    lcu_cfg_word ~tx_code ~nrzi_ones ~manch_inv ~tx_diff ~stuff_n ~stuff_same ~rx_code:code
+      ~se0 ~crc_dir ~crc_w ~refl ~init_ones ~resync ~idle_bits
+  in
+  let rxcfg = (per lsl 12) lor pin in
+  (* Setup: one host write per cycle (Case allows one LCU write a cycle), cycles 0 to 3n-1. *)
+  let writes =
+    List.concat (List.init num_sms (fun sm ->
+      [ sm, 0, cfg; sm, 1, poly; sm, 2, rxcfg ]))
+  in
+  let setup = List.mapi (fun k (sm, reg, d) -> k, Case.Lcu_write (sm, reg, d)) writes in
+  (* RX enabled by a forced SET LCU (RX_EN is bit 3 of imm5), in cycles 12 onward. *)
+  let enables =
+    List.init num_sms (fun sm ->
+      12 + sm, Case.Instr_write (sm, Isa.encode (Isa.Set { delay_side = 0; dest = Set_lcu; data = imm })))
+  in
+  let* nframes = int_g 1 3 in
+  let* frames =
+    G.all
+      (List.init nframes (fun _ ->
+         let* n = int_g 4 32 in
+         let* bits = G.list_with_length (int_g 0 1) ~length:n in
+         let* flip = weighted [ 0.6, ret (-1); 0.4, int_g 0 (n - 1) ] in
+         let* gap = int_g 20 80 in
+         ret (bits, flip, gap)))
+  in
+  let start = ref 24 in
+  let frame_evs =
+    List.concat_map
+      (fun (bits, flip, gap) ->
+        let bits = List.mapi (fun i b -> if i = flip then 1 - b else b) bits in
+        let evs = lcu_frame_events ~pin ~per ~start:!start ~code (lcu_frame_encode ~code ~nrzi_ones ~manch_inv ~stuff_n ~stuff_same bits) in
+        start := !start + (List.length bits * per) + gap;
+        evs)
+      frames
+  in
+  ret (setup @ enables @ frame_evs)
 ;;
 
 (* ------------------------------------------------------------------------------------ *)
 (* Whole cases *)
 
-let case_g : Case.t G.t =
+let case_g_with ~lcu : Case.t G.t =
   let ( let* ) x f = bind x f in
   let ( let+ ) x f = G.map x ~f in
   let* len = int_g 1 32 in
   let* num_sms = int_g 1 4 in
-  let* prog = program_g len in
+  let* prog = program_g ~lcu len in
   (* A second program in page 1, at IMEM words 32 and up (engine.md 9). *)
   let* len1 = int_g 1 32 in
-  let* prog1 = program_g len1 in
+  let* prog1 = program_g ~lcu len1 in
   let* page0 =
     weighted
       [ 0.6, ret []
@@ -316,7 +491,7 @@ let case_g : Case.t G.t =
       ]
   in
   let* initial = G.all (List.init 4 (fun _ -> let* fj = fjoin_g in sm_cfg_g ~len ~fjoin:fj)) in
-  let* cycles = int_g 20 300 in
+  let* cycles = if lcu then int_g 200 2000 else int_g 20 300 in
   (* Most cases enable an SM at cycle 0, so the program runs from the start. *)
   let* enable0 =
     weighted [ 0.85, G.map enable_g ~f:(fun v -> [ 0, Case.Sm_enable v ]); 0.15, ret [] ]
@@ -330,7 +505,8 @@ let case_g : Case.t G.t =
   let* episodes =
     bind (int_g 0 2) (fun k -> G.map (G.all (List.init k (fun _ -> episode_g ~len ~cycles))) ~f:List.concat)
   in
-  let+ events = events_g ~len ~cycles in
+  let* events = events_g ~lcu ~len ~cycles in
+  let+ lcu_ev = if lcu then lcu_stim_g ~num_sms else ret [] in
   let imem = Array.make Case.imem_words 0 in
   List.iteri (fun i w -> imem.(i) <- w) prog;
   List.iteri (fun i w -> imem.(32 + i) <- w) prog1;
@@ -339,13 +515,18 @@ let case_g : Case.t G.t =
     ; imem
     ; initial = Array.of_list initial
     ; initial_sync = sync
-    ; lcu = false
     ; cycles
-    ; events = enable0 @ page0 @ resets @ events @ episodes
+    ; events = enable0 @ page0 @ resets @ events @ episodes @ lcu_ev
+    ; lcu
     }
 ;;
 
+let case_g : Case.t G.t = case_g_with ~lcu:false
+
 let generator : Case.t G.t = case_g
+
+(* LCU cases: the LCU built in (lcu = true) and the LCU stimulus of [lcu_stim_g]. *)
+let case_lcu_g : Case.t G.t = case_g_with ~lcu:true
 
 (* ------------------------------------------------------------------------------------ *)
 (* Shrinking. Candidates are smaller cases; each is normalised before it is run. The
@@ -629,6 +810,12 @@ let shrink_failing ~check ~limit (c : Case.t) (f : Lockstep.failure) =
 
 (* One generated case, the i-th from [seed], for hand-off files. *)
 (* The unbiased case of index [i]. *)
+(* An LCU case (lcu = true), with the LCU stimulus of [case_lcu_g]. *)
+let generate_lcu_one ~seed i : Case.t =
+  let random = Splittable_random.create (Base.Random.State.make [| seed; i; 0x1C0 |]) in
+  Case.normalise (G.generate case_lcu_g ~size:(i mod 31) ~random)
+;;
+
 let generate_raw ~seed i : Case.t =
   let random = Splittable_random.create (Base.Random.State.make [| seed; i |]) in
   Case.normalise (G.generate generator ~size:(i mod 31) ~random)
