@@ -43,6 +43,7 @@ gen:
 	$(DUNE) exec --root . --display=quiet ./formal/gen/gen_formal.exe -- clkdiv > $(CURDIR)/build/clkdiv.v
 	$(DUNE) exec --root . --display=quiet ./formal/gen/gen_formal.exe -- clkdiv_dbg > $(CURDIR)/build/clkdiv_dbg.v
 	$(DUNE) exec --root . --display=quiet ./formal/gen/gen_formal.exe -- fifo_join > $(CURDIR)/build/fifo_join.v
+	$(DUNE) exec --root . --display=quiet ./hw/bin/gen_verilog.exe -- lcu > $(CURDIR)/build/lcu.v
 	$(DUNE) exec --root . --display=quiet ./hw/bin/gen_verilog.exe -- decode > $(CURDIR)/build/decode.v
 	$(DUNE) exec --root . --display=quiet ./formal/decode/dump_expected.exe > $(CURDIR)/build/decode_expected.txt
 	$(PYTHON) tools/add_fifo_debug.py build/fifo_4x32.v build/fifo_4x32_dbg.v
@@ -75,6 +76,10 @@ prove: gen
 	$(call pass_task,fifo_join.sby,flags_prove,build/fj_flags)
 	$(call pass_task,fifo_join.sby,cover_all,build/fj_cover_all)
 	$(call pass_task,fifo_join_ind.sby,prove,build/fj_ind)
+	# Block 5 LCU, cheap invariants (L4): reset values, staging count, enables, ERR, CLR,
+	# virtual pins. k-induction, k = 2. The cover checks the triggers are reached.
+	$(call pass_task,lcu_inv.sby,prove,build/lcu_inv_prove)
+	$(call pass_task,lcu_inv.sby,cover,build/lcu_inv_cover)
 
 # The decoder: exhaustive Cyclesim test (dune test), then the generated Verilog through
 # Verilator on the same table, then the decoder's own kill-checks.

@@ -1,0 +1,194 @@
+// Formal harness for the block 5 LCU, cheap unbounded invariants (PROPERTIES.md, Block 5 LCU, L4 group).
+//
+// Sources: docs/lcu.md sections 2, 4.0, 4.1, 4.7 and 3 (dbg words), and the port meanings in
+// hw/lcu.mli. The harness reads only the LCU's ports. Nothing here needs the LCU_CFG field
+// layout, so these properties do not depend on DESIGN 10.1.
+//
+// Checked by k-induction (lcu_inv.sby prove):
+//   L4a reset values, while rst_n is low;
+//   L4b the staging count is never above 32, and the staged bits above the count are 0;
+//   L4c the enable bits (cfg_rd[27:24]) become set_imm[3:0] after set_fire, and change in no other cycle;
+//   L4d ERR (virtual pin 26) stays set until a CLR;
+//   L4e CLR puts the state of lcu.md 4.0 back to its reset values;
+//   L4f virtual pins 24 to 31 agree with their lcu.md 4.7 definitions, where the definition
+//        does not need a configuration field (pins 25 to 27 and 28 in part, and LCU_CFG[31:28]).
+//
+// The reset is as in fifo_harness.v: low in the first step, and again whenever rst_req is high.
+// Input assumptions (lcu.mli, "Assumptions about the inputs"): in_n is 1 to 32, an IN takes no
+// more bits than are staged, and an OUT that completes is an OUT that is attempted.
+
+module lcu_inv_harness (input clk);
+
+  reg started = 1'b0;
+  always @(posedge clk) started <= 1'b1;
+  (* anyseq *) wire rst_req;
+  wire rst_n = started && !rst_req;
+
+  // Free inputs (lcu.mli, I).
+  (* anyseq *) wire wr;
+  (* anyseq *) wire [1:0] wr_reg;
+  (* anyseq *) wire [31:0] wdata;
+  (* anyseq *) wire [31:0] pins;
+  (* anyseq *) wire set_fire;
+  (* anyseq *) wire [4:0] set_imm;
+  (* anyseq *) wire out_pins1;
+  (* anyseq *) wire out_proc;
+  (* anyseq *) wire [4:0] out_base;
+  (* anyseq *) wire out_data0;
+  (* anyseq *) wire in_fire;
+  (* anyseq *) wire [5:0] in_n;
+  (* anyseq *) wire in_right;
+
+  wire [7:0] vpins;
+  wire stuff_out;
+  wire no_shift;
+  wire coded;
+  wire level;
+  wire [31:0] dm;
+  wire [31:0] in_val;
+  wire in_short;
+  wire [31:0] crc;
+  wire [31:0] cfg_rd;
+  wire [31:0] poly_rd;
+  wire [31:0] rxcfg_rd;
+  wire [31:0] dbg_flags;
+  wire [31:0] dbg_stage;
+  wire [20:0] dbg_p;
+  wire [16:0] dbg_t;
+  wire [4:0] dbg_i;
+
+  lcu dut (
+    .clk(clk),
+    .rst_n(rst_n),
+    .wr(wr),
+    .wr_reg(wr_reg),
+    .wdata(wdata),
+    .pins(pins),
+    .set_fire(set_fire),
+    .set_imm(set_imm),
+    .out_pins1(out_pins1),
+    .out_proc(out_proc),
+    .out_base(out_base),
+    .out_data0(out_data0),
+    .in_fire(in_fire),
+    .in_n(in_n),
+    .in_right(in_right),
+    .vpins(vpins),
+    .stuff_out(stuff_out),
+    .no_shift(no_shift),
+    .coded(coded),
+    .level(level),
+    .dm(dm),
+    .in_val(in_val),
+    .in_short(in_short),
+    .crc(crc),
+    .cfg_rd(cfg_rd),
+    .poly_rd(poly_rd),
+    .rxcfg_rd(rxcfg_rd),
+    .dbg_flags(dbg_flags),
+    .dbg_stage(dbg_stage),
+    .dbg_p(dbg_p),
+    .dbg_t(dbg_t),
+    .dbg_i(dbg_i)
+  );
+
+  // Input constraints (lcu.mli). An IN takes n in 1 to 32 bits, and only bits that are staged.
+  wire [5:0] cnt = dbg_flags[5:0];
+  always @(*) begin
+    assume (in_n >= 6'd1 && in_n <= 6'd32);
+    assume (!in_fire || in_n <= cnt);
+    assume (!out_proc || out_pins1);
+  end
+
+  // The previous cycle, for the edge properties. p_rst_n is 0 in the first step.
+  reg p_rst_n = 1'b0;
+  reg p_set = 1'b0;
+  reg [4:0] p_imm = 5'd0;
+  reg [3:0] p_en = 4'd0;
+  reg p_err = 1'b0;
+  always @(posedge clk) begin
+    p_rst_n <= rst_n;
+    p_set <= set_fire;
+    p_imm <= set_imm;
+    p_en <= cfg_rd[27:24];
+    p_err <= vpins[2];
+  end
+
+  // L4a. Reset values (lcu.mli, Clocking and lcu.md 4.0). The tx_level, rx_level and armed
+  // bits are 1 (dbg_flags 14, 18, 20); everything else is 0.
+  always @(*) begin
+    if (!rst_n) begin
+      assert (cfg_rd == 32'd0);
+      assert (poly_rd == 32'd0);
+      assert (rxcfg_rd == 32'd0);
+      assert (crc == 32'd0);
+      assert (vpins == 8'd0);
+      assert (dbg_flags == 32'h00144000);
+      assert (dbg_stage == 32'd0);
+      assert (dbg_p == 21'd0);
+      assert (dbg_t == 17'd0);
+      assert (dbg_i == 5'd0);
+    end
+  end
+
+  // L4b. The staging count is at most 32, and bits at and above the count are 0 (lcu.md 3).
+  wire [31:0] stage_keep = (32'd1 << cnt) - 32'd1;
+  always @(*) begin
+    assert (cnt <= 6'd32);
+    assert ((dbg_stage & ~stage_keep) == 32'd0);
+  end
+
+  // L4f. Virtual pins (lcu.md 4.7). Pins 24 to 27 are LCU_CFG[31:28]. Bits 5 to 7 are 0.
+  // BITRDY (25) is "staging count >= 1". ERR (26) is the sticky flag, dbg_flags bit 23.
+  // IDLE (27) needs RX_EN (cfg_rd[27]), viol (dbg bit 21) or I >= 2 (IDLE_BITS is at least 0).
+  // STUFF_DUE (28) needs TXCODE_EN (cfg_rd[26]). SE0 (24) needs RX_SE0_EN, so it is not checked.
+  always @(*) begin
+    assert (cfg_rd[31:28] == vpins[3:0]);
+    assert (vpins[7:5] == 3'd0);
+    assert (vpins[1] == (cnt != 6'd0));
+    assert (vpins[2] == dbg_flags[23]);
+    if (!cfg_rd[27]) assert (!vpins[3]);
+    if (cfg_rd[27] && dbg_flags[21]) assert (vpins[3]);
+    if (vpins[3]) assert (cfg_rd[27] && (dbg_flags[21] || dbg_i >= 5'd2));
+    if (!cfg_rd[26]) assert (!vpins[4]);
+  end
+
+  // L4c. Enable bits (lcu.md 2, 4.1). After a set_fire cycle they hold set_imm[3:0]; in every
+  // other cycle outside reset they do not change.
+  always @(*) begin
+    if (rst_n && p_rst_n) begin
+      if (p_set) assert (cfg_rd[27:24] == p_imm[3:0]);
+      else assert (cfg_rd[27:24] == p_en);
+    end
+  end
+
+  // L4d. ERR is sticky: it stays set until a CLR (lcu.md 4.0, 4.7).
+  always @(*) begin
+    if (rst_n && p_rst_n && p_err && !(p_set && p_imm[4])) assert (vpins[2]);
+  end
+
+  // L4e. CLR (set_imm[4] with set_fire, lcu.md 4.1) sets the state of lcu.md 4.0 at the end
+  // of its cycle. dbg_flags bit 22 (rx_prev_in) is not cleared, so it is masked out.
+  always @(*) begin
+    if (rst_n && p_rst_n && p_set && p_imm[4]) begin
+      assert ((dbg_flags & 32'hFFBFFFFF) == 32'h00144000);
+      assert (vpins[2] == 1'b0);
+      assert (dbg_p == 21'd0);
+      assert (dbg_t == 17'd0);
+      assert (dbg_i == 5'd0);
+    end
+  end
+
+`ifdef COVER
+  // Covers: the triggers are reached, so the properties above are not vacuous.
+  always @(*) begin
+    if (started) begin
+      cover (rst_n && vpins[2]);
+      cover (rst_n && cnt == 6'd32);
+      cover (rst_n && p_rst_n && p_set && p_imm[4] && p_err);
+      cover (rst_n && p_rst_n && p_set && !p_imm[4] && p_imm[3:0] != p_en);
+    end
+  end
+`endif
+
+endmodule

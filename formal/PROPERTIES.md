@@ -215,3 +215,27 @@ Mutant files are `formal/mutants/<family>__<name>.sed`. `run_mutants.sh` applies
 generated netlist and expects a task to report "Assert failed" (for the host-link slices, "returned
 FAIL"). It exits 1 if a mutant survives, and 2 if a sed script does not change its netlist (a bad
 mutant) or no mutant is selected; the bad-mutant check runs before any solver.
+
+## Block 5 LCU (`lcu`, docs/lcu.md, hw/lcu.mli)
+
+**Disclosure.** The proofs lane did not read `hw/*.ml`, `sw/pgsim/`, `hw/test/` or `test/`. The
+properties come from `docs/lcu.md`, `hw/lcu.mli`, `docs/engine.md` and `docs/chip.md`. The
+generated `formal/build/lcu.v` was used only to list ports.
+
+**Open.** Properties 1 to 3 (stuffing bound, decode(encode(x)) = x, serial CRC) are not written.
+They need the LCU_CFG field layout (bits 23:0: TX_CODE, RX_CODE, STUFF_N, STUFF_SAME, CRC width,
+reflect, init, RX_RESYNC, RX_PIN, PERIOD and so on). lcu.md 2 names those fields and defers
+their positions to DESIGN 10.1, which the lane's source list does not include. Pending the
+owner's answer.
+
+| ID | Sentence | Status | How it is checked |
+| --- | --- | --- | --- |
+| L4a | While rst_n is low, the config and CRC and POLY and RXCFG reads are 0, the virtual pins are 0, dbg_flags is 0x00144000 (tx_level, rx_level and armed set), and the staging, P, T and I state is 0. | Proven, unbounded, k-induction, k = 2 | Ports only (`lcu_inv_harness.v`, `lcu_inv.sby prove`). |
+| L4b | The staging count is never above 32, and the staged bits at and above the count are 0. | Proven, unbounded, k = 2 | Ports only (`lcu_inv.sby prove`). |
+| L4c | After a set_fire cycle the enable bits hold set_imm[3:0], and outside reset they change in no other cycle. | Proven, unbounded, k = 2 | Ports only (`lcu_inv.sby prove`). |
+| L4d | ERR (pin 26) stays set until a CLR. | Proven, unbounded, k = 2 | Ports only (`lcu_inv.sby prove`). |
+| L4e | A CLR returns the state of lcu.md 4.0 to its reset values, and leaves dbg_flags bit 22 (rx_prev_in) as it was. | Proven, unbounded, k = 2 | Ports only (`lcu_inv.sby prove`). |
+| L4f | Virtual pins: LCU_CFG[31:28] are pins 24 to 27; BITRDY is staging count at least 1; ERR is dbg bit 23; pins 5 to 7 are 0; IDLE implies RX_EN and (viol or I at least 2), and is 1 when RX_EN and viol; STUFF_DUE implies TXCODE_EN. Pin 24 (SE0) and the exact IDLE and STUFF_DUE rules need the config fields, so they are not in this row. | Proven, unbounded, k = 2 | Ports only (`lcu_inv.sby prove`). |
+| L4 cover | Every trigger above is reached: ERR, staging count 32, CLR with ERR set, and an enable write. | Cover, reached at steps 2 to 34 | `lcu_inv.sby cover` (boolector, depth 40). |
+
+Mutants for block 5 are not yet written (they depend on the layout question above).
