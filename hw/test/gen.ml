@@ -540,6 +540,15 @@ let lcu_stim_g ~num_sms ~cycles : (int * Case.event) list G.t =
   (* Host TX pushes at random cycles, so an autopull or a program's PULL can load the OSR with
      data for the coded OUTs (their stuff bits, lcu.md 4.5). *)
   let samples = if tx_profile then [] else samples in
+  (* IN LCU, 32 on SM 0 at one to three random cycles: the staging register is nearly full in most
+     cases (overruns), so the full-width IN LCU reads it, and it is counted in every run. *)
+  let* nin = int_g 1 3 in
+  let* in_lcu32 =
+    G.all
+      (List.init nin (fun _ ->
+         let* c = int_g 30 (max 31 (cycles - 10)) in
+         ret (c, Case.Instr_write (0, Isa.encode (Isa.In { delay_side = 0; source = In_lcu; bit_count = 32 })))))
+  in
   let* npush = int_g 2 10 in
   let* pushes =
     if tx_profile
@@ -575,7 +584,7 @@ let lcu_stim_g ~num_sms ~cycles : (int * Case.event) list G.t =
       @ [ mc, Case.Instr_write (0, Isa.encode (Isa.Mov { delay_side = 0; dest = Mov_osr; op = Op_none; source = Ms_crc })) ])
     else []
   in
-  ret (setup @ enables @ frame_evs @ List.concat noise @ clr @ samples @ pushes @ tx_outs)
+  ret (in_lcu32 @ setup @ enables @ frame_evs @ List.concat noise @ clr @ samples @ pushes @ tx_outs)
 ;;
 
 (* ------------------------------------------------------------------------------------ *)
@@ -970,6 +979,49 @@ let directed_stuff_due ~num_sms : Case.t =
           ; 26, Case.Instr_write (0, Isa.encode (Isa.Pull { delay_side = 0; if_empty = false; block = false })) ]
     }
 ;;
+
+(* Two directed NRZ cases for the TX run and the OSR of a stuff OUT (lcu.md 4.4, 4.5). Both use
+   STUFF_N 1 and STUFF_SAME 0 on SM 0, with a PULL NOBLOCK that loads the OSR from a TX word, and
+   coded OUT PINS 1 on fixed cycles.
+
+   [directed_tx_run_gate]: STUFF_EN is off for the first OUTs (TXCODE_EN only) and on from cycle 50.
+   TX run tracking moves only with STUFF_EN, so the first OUT with STUFF_EN on sees an empty run and
+   sends its data bit with no stuff bit. A mutant that keeps tracking the run while STUFF_EN is off
+   sends a stuff bit there.
+
+   [directed_stuff_osr]: STUFF_EN on from the start, data 0xAAAAAAAA: a stuff bit follows every 1.
+   A stuff OUT must not take a bit from the OSR, so the data bits come out unchanged. *)
+let directed_nrz_stuff ~phase2 ~num_sms:_ : Case.t =
+  let cfg = { Case.clkdiv = 0x10000; execctrl = 0x1F000; shiftctrl = 0x000C_0000; pinctrl = 0x1400_0000 } in
+  let lcfg = lcu_cfg_word ~tx_code:0 ~nrzi_ones:0 ~manch_inv:0 ~tx_diff:0 ~stuff_n:1 ~stuff_same:0
+      ~rx_code:0 ~se0:0 ~crc_dir:0 ~crc_w:8 ~refl:0 ~init_ones:0 ~resync:0 ~idle_bits:0 in
+  let set imm = Isa.encode (Isa.Set { delay_side = 0; dest = Set_lcu; data = imm }) in
+  let out = Isa.encode (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 }) in
+  let pull = Isa.encode (Isa.Pull { delay_side = 0; if_empty = false; block = false }) in
+  let outs at = List.map (fun c -> c, Case.Instr_write (0, out)) at in
+  let events =
+    [ 0, Case.Lcu_write (0, 0, lcfg)
+    ; 12, Case.Instr_write (0, set (if phase2 then 4 else 6))
+    ; 25, Case.Tx_push (0, if phase2 then 0xFFFF_FFFF else 0xAAAA_AAAA)
+    ; 26, Case.Instr_write (0, pull) ]
+    @ outs [ 30; 34; 38; 42 ]
+    @ (if phase2
+       then [ 50, Case.Instr_write (0, set 6) ] @ outs [ 54; 58; 62; 66; 70 ]
+       else outs [ 46; 50; 54; 58 ])
+  in
+  Case.normalise
+    { Case.num_sms = 1
+    ; lcu = true
+    ; imem = Array.make Case.imem_words 0
+    ; initial = Array.make 4 cfg
+    ; initial_sync = 3
+    ; cycles = 120
+    ; events
+    }
+;;
+
+let directed_tx_run_gate () = directed_nrz_stuff ~phase2:true ~num_sms:1
+let directed_stuff_osr () = directed_nrz_stuff ~phase2:false ~num_sms:1
 
 (* An LCU case (lcu = true), with the LCU stimulus of [case_lcu_g]. *)
 let generate_lcu_one ~seed i : Case.t =

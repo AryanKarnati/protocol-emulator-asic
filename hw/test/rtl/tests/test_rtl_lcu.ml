@@ -53,6 +53,8 @@ let check label (c : Case.t) =
 
 let () =
   check "directed STUFF_DUE (1 SM)" (Gen.directed_stuff_due ~num_sms:1);
+  check "directed TX run gate (1 SM)" (Gen.directed_tx_run_gate ());
+  check "directed stuff OSR (1 SM)" (Gen.directed_stuff_osr ());
   List.iter
     (fun sms ->
       for i = 0 to count - 1 do

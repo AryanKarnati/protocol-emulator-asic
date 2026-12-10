@@ -26,20 +26,30 @@ let pgsim_dut ~num_sms =
 
 (* The directed STUFF_DUE case (Gen.directed_stuff_due): the reference passes it, and it catches
    the STUFF_DUE mutant at the first sample. Each mutant's result on it is printed. *)
+(* The directed cases of Gen: the reference passes each, and each mutant's result on each
+   is printed. *)
+let directed =
+  [ "STUFF_DUE", Gen.directed_stuff_due ~num_sms:1
+  ; "TX run gate", Gen.directed_tx_run_gate ()
+  ; "stuff OSR", Gen.directed_stuff_osr () ]
+
 let () =
-  let d = Gen.directed_stuff_due ~num_sms:1 in
-  (match run ~dut_of:pgsim_dut d with
-   | Lockstep.Pass _ -> ()
-   | Lockstep.Fail f -> failwith ("reference mismatch on the directed STUFF_DUE case\n" ^ Lockstep.report f));
   List.iter
-    (fun name ->
-      let dut_of ~num_sms =
-        Option.get (Polyglot_mutant_duts.Mutant_duts.make ~lcu:true name ~num_sms)
-      in
-      match run ~dut_of d with
-      | Lockstep.Fail _ -> Printf.printf "directed STUFF_DUE case catches %s\n%!" name
-      | Lockstep.Pass _ -> Printf.printf "directed STUFF_DUE case misses %s\n%!" name)
-    Polyglot_mutant_duts.Mutant_duts.lcu_names
+    (fun (label, d) ->
+      (match run ~dut_of:pgsim_dut d with
+       | Lockstep.Pass _ -> ()
+       | Lockstep.Fail f ->
+         failwith ("reference mismatch on the directed " ^ label ^ " case\n" ^ Lockstep.report f));
+      List.iter
+        (fun name ->
+          let dut_of ~num_sms =
+            Option.get (Polyglot_mutant_duts.Mutant_duts.make ~lcu:true name ~num_sms)
+          in
+          match run ~dut_of d with
+          | Lockstep.Fail _ -> Printf.printf "directed %s case catches %s\n%!" label name
+          | Lockstep.Pass _ -> ())
+        Polyglot_mutant_duts.Mutant_duts.lcu_names)
+    directed
 
 let () =
   for i = 0 to 4 do
