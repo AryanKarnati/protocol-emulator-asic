@@ -84,12 +84,16 @@ def test_manchester_frame_through_the_host_scripts(chip_lcu):
     assert crc_ok is True
 
 
-def test_usb_packet_through_the_host_scripts(chip_lcu):
+@pytest.mark.parametrize(
+    "payload",
+    [[0xA5, 0x5A], [0xFF, 0xFF, 0x7F]],
+    ids=["a5 5a", "ff ff 7f (stuffing: six 1s in a row)"],
+)
+def test_usb_packet_through_the_host_scripts(chip_lcu, payload):
     chip, t = chip_lcu
     guard = Guard()
     utx = load_host("lcu_usb_tx")
     urx = load_host("lcu_usb_rx")
-    payload = [0xA5, 0x5A]
     tx = utx.UsbTx(chip, sm=0, path=program_json("lcu_usb_tx"), idle=guard)
     rx = urx.UsbRx(chip, sm=1, path=program_json("lcu_usb_rx"), idle=guard)
     # The RX is armed first: the TX's bus is released (the pull-up holds J) until the first packet
@@ -293,3 +297,69 @@ def test_manchester_top_up_within_the_measured_gap_sends_the_frame(chip_lcu):
     got, ok = rx.read_frame(len(payload))
     assert got == payload
     assert ok is True
+
+
+# ---- USB host pure checks: parse_packet for every payload length, and the RX PERIOD ----
+
+
+def _usb_rx_words(pid, payload, crc_reg, se0):
+    """The RX words of a packet, built from the known bytes as the program pushes them: the full
+    words hold 4 bytes each, first byte in [7:0]; the flush word holds the k = (n + 3) % 4
+    trailing bytes at the top (bit 32 - 8k + 8j)."""
+    stream = [pid] + list(payload) + [crc_reg & 0xFF, (crc_reg >> 8) & 0xFF]
+    n = len(payload)
+    full = len(stream) // 4
+    words = []
+    for i in range(full):
+        w = 0
+        for j in range(4):
+            w |= stream[4 * i + j] << (8 * j)
+        words.append(w)
+    k = (n + 3) % 4
+    flush = 0
+    for j in range(k):
+        flush |= stream[4 * full + j] << (32 - 8 * k + 8 * j)
+    words.append(flush)
+    words.append(crc_reg)
+    urx = load_host("lcu_usb_rx")
+    words.append((1 << urx.SE0_BIT) if se0 else 0)
+    return words
+
+
+@pytest.mark.parametrize("n", list(range(0, 9)))
+def test_usb_parse_packet_known_bytes_every_length(n):
+    urx = load_host("lcu_usb_rx")
+    payload = [(0x11 * (i + 1)) & 0xFF for i in range(n)]
+    words = _usb_rx_words(0xC3, payload, urx.RESIDUE, True)
+    assert len(words) == urx.rx_word_count(n)
+    assert urx.parse_packet(words, n) == (0xC3, payload, True, True, False)
+    # a wrong CRC register is reported as a bad CRC, with the payload still parsed
+    bad = _usb_rx_words(0xC3, payload, urx.RESIDUE ^ 0x0001, True)
+    assert urx.parse_packet(bad, n) == (0xC3, payload, False, True, False)
+
+
+def test_usb_rx_period_is_640_at_60_mhz():
+    import json
+
+    j = json.load(open(program_json("lcu_usb_rx")))
+
+    def find(node):
+        if isinstance(node, dict):
+            if "LCU_RXCFG" in node:
+                return node["LCU_RXCFG"]
+            for v in node.values():
+                r = find(v)
+                if r is not None:
+                    return r
+        if isinstance(node, list):
+            for v in node:
+                r = find(v)
+                if r is not None:
+                    return r
+        return None
+
+    rxcfg = find(j)
+    assert rxcfg is not None
+    period = (rxcfg >> 8) & 0xFFFFF
+    # PERIOD = clock / bitrate in 16.4: 16 * 60e6 / 1.5e6 cycles
+    assert period == 16 * 60_000_000 // 1_500_000 == 640

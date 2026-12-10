@@ -67,7 +67,8 @@ Packet types (the program's budget is 31 of 32 instructions, so the set below is
 - DATA0 and DATA1 with 1 to 8 payload bytes: supported, and tested at chip level.
 - Zero-length DATA (the control status stage): NOT supported. The payload loop runs once for a
   zero count, so a zero-length packet would send a stray bit. The host refuses it (`frame_words`
-  raises). Supporting it needs two more instructions than the program has; see lcu_usb_tx/host.py.
+  raises). The program has one free instruction (31 of 32), which is not enough for the zero-count
+  case; supporting it needs a second instruction for the payload-loop skip.
 - Handshakes (ACK, NAK, STALL: PID only, no CRC): NOT supported, for the same budget reason.
 - Tokens (CRC-5): not supported (one CRC configuration per pair).
 - The host refuses every other header, so the program never hangs on a header the host can send.
@@ -165,8 +166,9 @@ access, which is 1280 cycles of data, so the host reads about a quarter as often
   that is not the residue. The trace (`lcu_usb_tx.trace`) is one packet.
 - `sw/host/test/test_lcu_host_programs.py`: one packet through each host script on
   `pgsim chip-serve --lcu --loop` (the pads loop back inside the chip), and the pure FIFO helpers.
-  **Open:** the chip-level USB packet is marked strict xfail. The RX reads a constant line through
-  the uio pads (0xFF bytes), while the same program passes the pgsim loopback. Not yet isolated.
+  The chip-level packets (a5 5a, and ff ff 7f for stuffing) pass; the xfail is gone. The
+  pure tests cover `parse_packet` for every length 0 to 8 with known bytes, and the RX PERIOD
+  (640 at 60 MHz).
 
 ## lcu.md points that made these programs awkward
 

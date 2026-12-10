@@ -412,10 +412,25 @@ let usb_check_wire name wire stuffed =
         let dp = (wire.(c) lsr 4) land 1 and dm = (wire.(c) lsr 5) land 1 in
         if dp <> lvl || dm <> 1 - lvl then ok := false))
     levels;
+  (* The EOP: SE0 (both lines low) starts within a few cycles of the last symbol's end and lasts
+     2 bit times (80 cycles), with a tolerance of 70 to 90 cycles; then the bus is J. *)
   let end_ = first + (40 * List.length levels) in
-  for c = end_ + 10 to end_ + 70 do
-    if c < Array.length wire && wire.(c) land 0x30 <> 0 then ok := false
+  let n = Array.length wire in
+  let se0 c = wire.(c) land 0x30 = 0 in
+  let s = ref (-1) in
+  for c = max 0 (end_ - 10) to min (n - 1) (end_ + 15) do
+    if !s < 0 && se0 c then s := c
   done;
+  if !s < 0
+  then ok := false
+  else (
+    let c = ref !s in
+    while !c < n && se0 !c do
+      incr c
+    done;
+    let len = !c - !s in
+    if len < 70 || len > 90 then ok := false;
+    if !c >= n || wire.(!c) land 0x30 <> 0x20 then ok := false);
   check (name ^ ": TX wire is the expected NRZI symbols with stuffing, then SE0") !ok
 ;;
 
