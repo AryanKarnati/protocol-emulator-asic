@@ -121,7 +121,9 @@ host constant.
   bit-serial CRC-16/USB, independent of the LCU. One corrupted payload symbol gives a CRC register
   that is not the residue. The trace (`lcu_usb_tx.trace`) is one packet.
 - `sw/host/test/test_lcu_host_programs.py`: one packet through each host script on
-  `pgsim chip-serve --lcu`, through `SimTransport`, and the pure FIFO helpers.
+  `pgsim chip-serve --lcu --loop` (the pads loop back inside the chip), and the pure FIFO helpers.
+  **Open:** the chip-level USB packet is marked strict xfail. The RX reads a constant line through
+  the uio pads (0xFF bytes), while the same program passes the pgsim loopback. Not yet isolated.
 
 ## lcu.md points that made these programs awkward
 

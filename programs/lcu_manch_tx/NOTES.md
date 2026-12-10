@@ -100,6 +100,10 @@ user's choice; these are the pins the program and test use.
 
 - `dune test` in `programs/lcu_manch_tx` and `programs/lcu_manch_rx`: pgasm JSON matches the
   committed JSON.
+- `sw/host/test/test_lcu_host_programs.py`: one frame through the host scripts on
+  `pgsim chip-serve --lcu --loop`. **Open:** the chip-level frame is marked strict xfail: the RX
+  payload is off by one bit in some bytes, while the pgsim loopback of the same program passes.
+  Not yet isolated.
 - `sw/pgsim/test/test_lcu_programs.ml`: loopback of TX and RX, five payloads (1, 4, 16, 33 and 7
   bytes). Each frame: the TX wire bits equal the frame; the RX words give the payload and
   status 1; with one bit inverted, status 0. CRC-32 expected values are zlib's.
