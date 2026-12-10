@@ -339,6 +339,7 @@ let case_g : Case.t G.t =
     ; imem
     ; initial = Array.of_list initial
     ; initial_sync = sync
+    ; lcu = false
     ; cycles
     ; events = enable0 @ page0 @ resets @ events @ episodes
     }
@@ -372,6 +373,8 @@ let event_bits (ev : Case.event) =
   | Fdebug_set m -> popcount m
   | Reset_low -> 0
   | Halt m | Step m -> popcount m
+  | Lcu_write (sm, reg, d) -> sm + reg + popcount d
+  | Dbg_sel v -> popcount v
 ;;
 
 let nondefault_regs (c : Case.t) =

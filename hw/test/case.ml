@@ -42,9 +42,15 @@ type event =
   | Reset_low (** rst_n low for this cycle and the next (engine.md 5: at least 2 cycles) *)
   | Halt of int (** HALT level of each SM in the mask, from this cycle on (engine.md 10) *)
   | Step of int (** STEP pulse for the SMs in the mask, this cycle only (engine.md 10) *)
+  | Lcu_write of int * int * int
+    (** SM, register (0 LCU_CFG, 1 LCU_POLY, 2 LCU_RXCFG, 3 LCU_CRC), data: a host write to one
+        LCU register, this cycle only (lcu.md 3) *)
+  | Dbg_sel of int (** dbg_sel level, from this cycle on: 0 or 7 to 10 (engine.md 3) *)
 
 type t =
   { num_sms : int
+  ; lcu : bool (** the LCU of block 5 is built in (lcu.md 1); with false, the LCU registers
+                   read 0 and the three LCU encodings are reserved *)
   ; imem : int array (* 64 words, pages 0 and 1; words past the program are 0, which is JMP 0 *)
   ; initial : sm_cfg array (* 4 entries; entries past num_sms are ignored *)
   ; initial_sync : int
@@ -149,11 +155,15 @@ let normalise (c : t) : t =
         | Fdebug_set m -> Some (cy, Fdebug_set (m land m32))
         | Reset_low -> Some (cy, Reset_low)
         | Halt m -> Some (cy, Halt (m land 0xF))
-        | Step m -> Some (cy, Step (m land 0xF)))
+        | Step m -> Some (cy, Step (m land 0xF))
+        | Lcu_write (sm, reg, d) ->
+          if once cy `Lcu then Some (cy, Lcu_write (sm land 3, reg land 3, d land m32)) else None
+        | Dbg_sel v -> Some (cy, Dbg_sel (v land 0xF)))
       events
   in
   ignore cur_cfg;
   { num_sms
+  ; lcu = c.lcu
   ; imem
   ; initial
   ; initial_sync = c.initial_sync land m32
@@ -189,6 +199,7 @@ let dense (c : t) : Ports.inputs array =
   let sm_ext = Array.make 4 0 in
   let rxf_sel = ref 0 in
   let halt = ref 0 in
+  let dsel = ref 0 in
   Array.init n_total (fun n ->
     let idle = Ports.idle ~rst_n:true in
     let idle = if n >= load_cycles && rst.(n - load_cycles) then { idle with Ports.rst_n = false } else idle in
@@ -238,7 +249,11 @@ let dense (c : t) : Ports.inputs array =
           | Imem_write (a, d) -> pulses := { !pulses with Ports.imem_write = Some (a, d) }
           | Reset_low -> ()
           | Halt m -> halt := m
-          | Step m -> pulses := { !pulses with Ports.step = !pulses.Ports.step lor m })
+          | Step m -> pulses := { !pulses with Ports.step = !pulses.Ports.step lor m }
+          | Lcu_write (sm, reg, d) ->
+            pulses :=
+              { !pulses with Ports.lcu_write = 1 lsl sm; lcu_reg = reg; lcu_wdata = d }
+          | Dbg_sel v -> dsel := v)
         by_cycle.(cy);
       { !pulses with
         Ports.sm_enable = !sm_enable
@@ -251,6 +266,7 @@ let dense (c : t) : Ports.inputs array =
       ; pins_ext = !ext
       ; sm_ext = Array.copy sm_ext
       ; rxf_sm = (match !pulses.Ports.rxf_pop with Some s -> s | None -> !rxf_sel)
+      ; dbg_sel = !dsel
       }))
 ;;
 
@@ -292,6 +308,8 @@ let event_to_json cy ev : Yojson.Safe.t =
   | Reset_low -> base "reset_low" []
   | Halt m -> base "halt" [ i "mask" m ]
   | Step m -> base "step" [ i "mask" m ]
+  | Lcu_write (sm, reg, d) -> base "lcu_write" [ i "sm" sm; i "reg" reg; i "data" d ]
+  | Dbg_sel v -> base "dbg_sel" [ i "value" v ]
 ;;
 
 let cfg_to_json c : Yojson.Safe.t =
@@ -307,6 +325,7 @@ let to_json (c : t) : Yojson.Safe.t =
   `Assoc
     [ "format", `String format_name
     ; "version", `Int 2
+    ; "lcu", `Bool c.lcu
     ; "num_sms", `Int c.num_sms
     ; "load_cycles", `Int load_cycles
     ; "cycles", `Int c.cycles
@@ -351,6 +370,8 @@ let of_json (j : Yojson.Safe.t) : t =
       | "reset_low" -> Reset_low
       | "halt" -> Halt (int "mask" o)
       | "step" -> Step (int "mask" o)
+      | "lcu_write" -> Lcu_write (int "sm" o, int "reg" o, int "data" o)
+      | "dbg_sel" -> Dbg_sel (int "value" o)
       | op -> failwith ("unknown event op " ^ op)
     in
     cy, ev
@@ -363,6 +384,7 @@ let of_json (j : Yojson.Safe.t) : t =
   let initial = to_list (member "initial" j) |> List.map cfg |> Array.of_list in
   if Array.length initial <> 4 then failwith "initial must have 4 entries";
   { num_sms = int "num_sms" j
+  ; lcu = (match member "lcu" j with `Bool b -> b | _ -> false)
   ; imem
   ; initial
   ; initial_sync = int "initial_sync_bypass" j
@@ -399,6 +421,8 @@ let kind_name = function
   | Imem_write _ -> "imem_write"
   | Sm_ext _ -> "sm_ext"
   | Rxf_sel _ -> "rxf_sel"
+  | Lcu_write _ -> "lcu_write"
+  | Dbg_sel _ -> "dbg_sel"
   | Fdebug_set _ -> "fdebug_set"
   | Reset_low -> "reset_low"
   | Halt _ -> "halt"
