@@ -780,7 +780,7 @@ let rx_chain lc ~s =
         then Bool.to_int (r = lc.rx_level)
         else Bool.to_int (r <> lc.rx_level)
       in
-      if rc = 1 then lc.rx_level <- r;
+      lc.rx_level <- r; (* lcu.md 4.6, ruling 16: every NRZ and NRZI sample *)
       rx_deliver lc d);
     (* Idle count (lcu.md 4.6): DPLL wraps since the last edge, saturating at 31. *)
     lc.idle <- (if edge then 0 else if wrap then min 31 (lc.idle + 1) else lc.idle));
