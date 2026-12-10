@@ -34,17 +34,22 @@ d5_slow: gen
 	$(SBY) -f clkdiv_d5.sby d5_1_255 -d build/d5_1_255
 
 # The block 5 LCU bounded serial-vs-combinational CRC (S3b), manual or nightly, not in CI:
-# about 8 minutes per configuration (CRC-16 505 s, CRC-15 558 s at depth 40). CRC-32 did
-# not finish at depth 40 (stopped at step 30 after 8.7 hours), so it is not run here.
+# depth 40, messages up to 32 bits (CRC-5 61 s, CRC-7 12 s, CRC-15 558 s, CRC-16 505 s).
+# CRC-32 at depth 40 with up to 32 bits did not finish (stopped at step 30 after 8.7 hours).
+# CRC-32 with up to 8 bits closes at depth 40 (about 11 minutes, under a 20-minute limit).
+# CRC-32 with up to 16 bits was not run, because the 8-bit attempt closed.
 crc_slow: gen
 	$(call pass_task,lcu_crc_fixed.sby,crc5,build/lcu_crcfix_crc5)
 	$(call pass_task,lcu_crc_fixed.sby,crc7,build/lcu_crcfix_crc7)
 	$(call pass_task,lcu_crc_fixed.sby,crc15,build/lcu_crcfix_crc15)
 	$(call pass_task,lcu_crc_fixed.sby,crc16,build/lcu_crcfix_crc16)
+	$(call pass_task,lcu_crc_fixed.sby,crc32_l8,build/lcu_crcfix_crc32_l8)
 
-# The block 5 LCU decode loopback at depth 160 (S2, NRZI), manual, not in CI (CI uses 96).
+# The block 5 LCU decode loopback at depth 160 (S2, all three codes), manual, not in CI (CI uses 96).
 loop_slow: gen
 	$(call pass_task,lcu_loop.sby,nrzi160,build/lcu_loop_nrzi160)
+	$(call pass_task,lcu_loop.sby,nrz5_160,build/lcu_loop_nrz5_160)
+	$(call pass_task,lcu_loop.sby,man_160,build/lcu_loop_man_160)
 
 all: gen prove decode mutants
 

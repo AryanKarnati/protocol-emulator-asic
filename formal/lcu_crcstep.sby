@@ -1,12 +1,21 @@
 [tasks]
 prove
 rx
+rx_prove
+rx_prove4
+rx_prove8
 cover_tx
 cover_rx
 
 [options]
 prove: mode prove
 prove: depth 2
+rx_prove: mode prove
+rx_prove: depth 2
+rx_prove4: mode prove
+rx_prove4: depth 4
+rx_prove8: mode prove
+rx_prove8: depth 8
 rx: mode bmc
 rx: depth 40
 cover_tx: mode cover
@@ -20,6 +29,9 @@ smtbmc boolector
 [script]
 prove: read_verilog -formal lcu_crcstep_harness.v
 rx: read_verilog -formal -DRX_MODE lcu_crcstep_harness.v
+rx_prove: read_verilog -formal -DRX_MODE lcu_crcstep_harness.v
+rx_prove4: read_verilog -formal -DRX_MODE lcu_crcstep_harness.v
+rx_prove8: read_verilog -formal -DRX_MODE lcu_crcstep_harness.v
 cover_tx: read_verilog -formal -DCOVER lcu_crcstep_harness.v
 cover_rx: read_verilog -formal -DRX_MODE -DCOVER lcu_crcstep_harness.v
 read_verilog -formal lcu.v

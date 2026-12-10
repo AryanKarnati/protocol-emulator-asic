@@ -50,9 +50,11 @@ module lcu_loop_harness (input clk);
   always @(posedge clk) started <= 1'b1;
   wire rst_n = started;
 
-  // Time, free-running. 128 is a multiple of 2 and 4, so the schedule survives the wrap.
-  reg [6:0] t = 7'd0;
-  always @(posedge clk) t <= t + 7'd1;
+  // Time, saturating at 255, so it never wraps within the depths used (up to 160). A wrap
+  // would restart the setup writes and the CLR at t = 1..3, and gate the OUTs off for four
+  // cycles (t < 4), which a continuous line does not do. The CI depth (96) never reaches it.
+  reg [7:0] t = 8'd0;
+  always @(posedge clk) if (t != 8'hff) t <= t + 8'd1;
 
   // Setup: cycle 1 writes LCU_CFG to both LCUs; cycle 2 writes LCU_RXCFG; cycle 3 sets the
   // enables (A: TXCODE_EN, B: RX_EN) with CLR. OUTs start at cycle 4.

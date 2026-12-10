@@ -5,7 +5,7 @@
 // The reference is the one of lcu_crc_harness.v (long division by G = x^w + P, written as the
 // table x^k mod G, combined with the initial value and the message). The check is in every cycle
 // from the first after CLR; the message bits are free (out_data0), and out_pins1 is free while
-// fewer than 32 bits are fed, so L is symbolic. Bounded: BMC at the depth given in lcu_crc_fixed.sby.
+// fewer than MAXL (32) bits are fed, so L is symbolic. Bounded: BMC at the depth given in lcu_crc_fixed.sby.
 //
 // Define one of CRC5, CRC16, CRC32, CRC15, CRC7 (the configuration).
 
@@ -38,6 +38,16 @@ module lcu_crc_fixed (input clk);
   localparam INIT = 1'b0;
 `endif
 
+  // The message cap: 32 by default; MAXL8 or MAXL16 bound the symbolic length to 8 or 16 bits
+  // (the CRC-32 attempts in make crc32_slow).
+`ifdef MAXL8
+  localparam [5:0] MAXL = 6'd8;
+`elsif MAXL16
+  localparam [5:0] MAXL = 6'd16;
+`else
+  localparam [5:0] MAXL = 6'd32;
+`endif
+
   reg started = 1'b0;
   always @(posedge clk) started <= 1'b1;
   wire rst_n = started;
@@ -56,7 +66,7 @@ module lcu_crc_fixed (input clk);
   (* anyseq *) wire data_in;
   reg [5:0] fed = 6'd0;
   reg [31:0] m_acc = 32'd0;
-  wire out_pins1 = (cyc >= 5'd4) && pin_free && (fed < 6'd32);
+  wire out_pins1 = (cyc >= 5'd4) && pin_free && (fed < MAXL);
   always @(posedge clk) begin
     if (!rst_n) begin
       fed <= 6'd0;

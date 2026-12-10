@@ -6,6 +6,8 @@ cover_nrzi
 cover_nrz5
 cover_man
 nrzi160
+nrz5_160
+man_160
 
 [options]
 nrzi: mode bmc
@@ -22,6 +24,10 @@ cover_man: mode cover
 cover_man: depth 96
 nrzi160: mode bmc
 nrzi160: depth 160
+nrz5_160: mode bmc
+nrz5_160: depth 160
+man_160: mode bmc
+man_160: depth 160
 
 [engines]
 smtbmc boolector
@@ -34,6 +40,8 @@ cover_nrzi: read_verilog -formal -DCASE_NRZI -DCOVER lcu_loop_harness.v
 cover_nrz5: read_verilog -formal -DCASE_NRZ5 -DCOVER lcu_loop_harness.v
 cover_man: read_verilog -formal -DCASE_MAN -DCOVER lcu_loop_harness.v
 nrzi160: read_verilog -formal -DCASE_NRZI lcu_loop_harness.v
+nrz5_160: read_verilog -formal -DCASE_NRZ5 lcu_loop_harness.v
+man_160: read_verilog -formal -DCASE_MAN lcu_loop_harness.v
 read_verilog -formal lcu.v
 prep -top lcu_loop_harness
 
