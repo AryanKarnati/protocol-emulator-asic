@@ -993,3 +993,56 @@ let () =
   hwcfg_bit ();
   print_endline "lcu: CRC catalogue, zlib, stuffing, Manchester TX, IN LCU, CLR, lcu off, HWCFG: passed"
 ;;
+
+(* (r16) lcu.md 4.6, ruling 16: rx_level follows every NRZ and NRZI sample. Three NRZ samples of
+   a low line leave rx_level at 0. The receiver then switches to NRZI with the line still low: the
+   first NRZI bit has no transition, so with NRZI_ONES 0 it decodes as 1. The staged bits are
+   0 0 0 0 1 (oldest first): four NRZ zeros then the NRZI bit. *)
+let rx_level_switch () =
+  let t = block () in
+  lcu_write t 0 (lcu_cfg ~rx_code:0 ~resync:1 ());
+  lcu_write t 2 (512 lsl 8);
+  rx_begin t ~idle:0 (set_lcu (rx_en lor clr));
+  let switch = 5 + (3 * 32) + 16 in
+  let pad _ = 0 in
+  for n = 0 to 5 + (3 * 32) + 16 + 40 - 1 do
+    t.Pgsim.ext <- pad (n + sync);
+    if n = switch then lcu_write t 0 (lcu_cfg ~rx_code:1 ~nrzi_ones:0 ~resync:1 ());
+    ignore (Pgsim.step t)
+  done;
+  check_staged "rx_level NRZ then NRZI" ~bits:[ 0; 0; 0; 0; 1 ] ~err:false t
+;;
+
+(* (r17) lcu.md 4.4, ruling 17 (engine F1): a forced stuff-bit OUT neither refills the OSR nor
+   shifts it. Autopull at threshold 1, STUFF_N 1. A forced PULL and a forced data OUT leave the
+   run at 1 and the OSR at count 1 with the TX FIFO empty. A word is then pushed, and the forced
+   stuff OUT must leave the OSR count at 1 and the word in the FIFO. *)
+let forced_stuff_no_refill () =
+  let t = Pgsim.create ~lcu:true () in
+  Pgsim.set_config t 0
+    { Pgsim.Config.reset with out_count = 1; out_base = 0; autopull = true; pull_thresh = 1 };
+  lcu_write t 0 (lcu_cfg ~tx_code:0 ~stuff_n:1 ~stuff_same:0 ());
+  force t (set_lcu (stuff_en lor txcode_en));
+  Pgsim.write_tx t 0 1;
+  force t (enc (Isa.Pull { delay_side = 0; if_empty = false; block = true }));
+  force t out1;
+  let d = Pgsim.debug t 0 in
+  check "forced data OUT: OSR count 1, run pending" (d.Pgsim.osr_count = 1);
+  Pgsim.write_tx t 0 0;
+  ignore (Pgsim.step t);
+  let before = Pgsim.debug t 0 in
+  check "word pushed, not yet consumed" (before.Pgsim.tx_fifo = [ 0 ]);
+  force t out1;
+  let d = Pgsim.debug t 0 in
+  check
+    (Printf.sprintf "forced stuff OUT: OSR count %d, expected 1" d.Pgsim.osr_count)
+    (d.Pgsim.osr_count = 1);
+  check "forced stuff OUT: the pushed word is still in the TX FIFO" (d.Pgsim.tx_fifo = [ 0 ]);
+  check "forced stuff OUT: pin is the stuff bit 0" (Pgsim.pins_out t land 1 = 0)
+;;
+
+let () =
+  rx_level_switch ();
+  forced_stuff_no_refill ();
+  Printf.printf "lcu rulings 16 and 17: passed\n"
+;;

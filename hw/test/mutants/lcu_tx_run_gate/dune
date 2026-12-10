@@ -1,0 +1,14 @@
+(rule
+ (targets pgsim.ml)
+ (deps ../../../../sw/pgsim/pgsim.ml)
+ (action
+  (run %{exe:../tool/mutate.exe} ../../../../sw/pgsim/pgsim.ml pgsim.ml "let tx_run_update ~stuff b =
+    if stuff_active lc" "let tx_run_update ~stuff b =
+    if lc_stuff_n lc > 0")))
+
+(rule (targets pgsim.mli) (deps ../../../../sw/pgsim/pgsim.mli) (action (copy ../../../../sw/pgsim/pgsim.mli pgsim.mli)))
+
+(library
+ (name pgsim_mut_lcu_tx_run_gate)
+ (modules pgsim)
+ (libraries polyglot_isa))

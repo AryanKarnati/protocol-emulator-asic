@@ -45,7 +45,10 @@ type breach =
    read here, and the others are read to cover the block). *)
 let dbg_offsets = [ 0x00; 0x04; 0x08; 0x0C; 0x10; 0x14; 0x18; 0x2C; 0x30; 0x34; 0x38; 0x3C ]
 
-let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_sms () : Chip_case.t =
+(* [lcu] builds the chip with the LCU (block 5, chip.md 8.1 version 3): the SM LCU registers are
+   written and read through the host link (+0x1C to +0x28 of each SM block), and the programs are
+   LCU programs from Gen.generate_lcu_one. *)
+let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu = false) ~seed ~num_sms () : Chip_case.t =
   let st = st_of seed in
   let rint n = Random.State.int st n in
   (* A uniform 32-bit value (Random.State.int takes bounds below 2^30). *)
@@ -206,6 +209,8 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
     let c =
       if Array.length programs > 0 && chance 0.8
       then programs.(rint (Array.length programs))
+      else if lcu
+      then Polyglot_lockstep.Gen.generate_lcu_one ~seed:seed' (rint 1000)
       else Polyglot_lockstep.Gen.generate_raw ~seed:seed' (rint 1000)
     in
     Array.iteri (fun k w -> if w <> 0 then write_op (0x100 + (4 * k)) w) c.Polyglot_lockstep.Case.imem;
@@ -401,11 +406,33 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
   if chance 0.8 then pad_test ();
   if chance 0.3 then debug_episode ();
   if chance 0.4 then walk_sweep ();
+  (* LCU register operations (block 5, chip.md 8.1): a write of random data, or a read, of one of
+     the four SM LCU registers (CFG, POLY, RXCFG, CRC). The write may land in the same frame
+     sequence as a SET LCU from a program, so host writes and program writes interleave. *)
+  let lcu_op () =
+    let sm = sm_pick () in
+    let off = 0x1C + (4 * rint 4) in
+    let addr = 0x200 + (0x40 * sm) + off in
+    if chance 0.5 then write_op addr (r32 ()) else read_op ~fixed:(chance 0.5) addr (1 + rint 2)
+  in
+  (* The LCU setup of a case: each present SM gets a random CFG, POLY and RXCFG, and the chip's
+     HWCFG is read (chip.md 8.1, version 3). *)
+  if lcu
+  then (
+    for sm = 0 to num_sms - 1 do
+      let base = 0x200 + (0x40 * sm) in
+      write_op (base + 0x1C) (r32 ());
+      write_op (base + 0x20) (r32 ());
+      write_op (base + 0x24) (r32 ())
+    done;
+    read_op ~fixed:false 0x004 1);
   (* Random operations, until the target length after the prefix. *)
   let loop_start = len () in
   while len () - loop_start < target do
     let r = rint 100 in
-    if imem_depth = 32 && chance 0.06
+    if lcu && chance 0.06
+    then lcu_op ()
+    else if imem_depth = 32 && chance 0.06
     then imem_high_op ()
     else if num_sms < 4 && chance 0.05
     then absent_sm_op ()
@@ -456,7 +483,7 @@ let generate ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ~seed ~num_s
     else status_poll ()
   done;
   let cycles = Array.of_list (List.rev !buf) in
-  { num_sms; imem_depth; cycles }
+  { num_sms; imem_depth; lcu; cycles }
 
 (* The corpus through the host link (chip.md 11): each program is loaded as a host loads it, with
    IMEM writes, the SM configuration and the enable. It then runs for [cycles] cycles with CS_N
@@ -516,7 +543,7 @@ let corpus ?(cycles = 3000) ?(imem_depth = 64) ~num_sms (c : Polyglot_lockstep.C
     read 0x050 2;
     frame (Array.init 8 (fun _ -> 0))
   done;
-  { num_sms; imem_depth; cycles = Array.of_list (List.rev !buf) }
+  { num_sms; imem_depth; lcu = false; cycles = Array.of_list (List.rev !buf) }
 
 
 (* Coverage of a chip case (chip.md 11): the scenarios it reaches, from a replay on the model
@@ -739,7 +766,7 @@ module Directed = struct
 
   let idle b n = for _ = 1 to n do emit b ~csn:1 ~mosi:0 ~sck:0 done
   let finish b ~num_sms ~imem_depth : Chip_case.t =
-    { num_sms; imem_depth; cycles = Array.of_list (List.rev b.buf) }
+    { num_sms; imem_depth; lcu = false; cycles = Array.of_list (List.rev b.buf) }
   ;;
 
   let start () = { buf = []; ext_ui = 0; ext_uio = 0 }
