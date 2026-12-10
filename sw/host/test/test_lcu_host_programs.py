@@ -10,6 +10,7 @@ instead of hanging.
 The loopback for each pair:
   Manchester: TX pin 11 (uo_out[3]) to RX pin 20 (ui_in[4]).
   USB LS: D+ pin 4 and D- pin 5 (uio[4], uio[5]), both driven by the TX; the RX reads pin 4.
+  CAN 2.0A: TX pin 11 to RX pin 20, the same pads as the Manchester pair.
 
 The pure FIFO helpers (frame_words, parse_words, count_word, parse_packet) are checked too.
 """
@@ -152,3 +153,76 @@ def test_usb_parse_packet_flags():
     assert urx.parse_packet(bad, 1) == (0xC3, [0xA5], False, True, True)
     with pytest.raises(ValueError):
         urx.parse_packet(words[:3], 1)
+
+
+# ---- CAN 2.0A (lcu_can_tx, lcu_can_rx) ----
+
+
+@pytest.mark.parametrize(
+    "ident, data",
+    [(0x123, [0xA5]), (0x7FF, [0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00]), (0x000, [])],
+)
+def test_can_frame_through_the_host_scripts(chip_lcu, ident, data):
+    chip, t = chip_lcu
+    guard = Guard()
+    ctx = load_host("lcu_can_tx")
+    crx = load_host("lcu_can_rx")
+    tx = ctx.CanTx(chip, sm=0, path=program_json("lcu_can_tx"), idle=guard)
+    rx = crx.CanRx(chip, sm=1, path=program_json("lcu_can_rx"), idle=guard)
+    rx.start()
+    tx.start()
+    rx.expect(len(data))  # the RX takes the bit count before the frame
+    tx.send_frame(ident, data)
+    words = rx.collect(len(data))
+    got_id, got, crc_ok, err = crx.parse_frame(words, len(data))
+    assert got_id == ident
+    assert got == data
+    assert crc_ok is True
+    assert err == 0
+
+
+# ---- the CAN FIFO helpers (no chip) ----
+
+
+def _can_bits(ident, data):
+    """The reference bits of a frame, SOF to the CRC, unstuffed: the CRC-15 of the frame bits."""
+    bits = [0] + [(ident >> i) & 1 for i in range(10, -1, -1)] + [0, 0, 0]
+    bits += [(len(data) >> i) & 1 for i in range(3, -1, -1)]
+    for b in data:
+        bits += [(b >> i) & 1 for i in range(7, -1, -1)]
+    crc = 0
+    for b in bits:
+        fb = ((crc >> 14) & 1) ^ b
+        crc = (crc << 1) & 0x7FFF
+        if fb:
+            crc ^= 0x4599
+    return bits + [(crc >> i) & 1 for i in range(14, -1, -1)]
+
+
+def test_can_tx_words_are_the_header_and_the_packed_bits():
+    ctx = load_host("lcu_can_tx")
+    words = ctx.frame_words(0x123, [0xA5])
+    assert words[0] == 27 - 1  # SOF to the last data bit: 19 + 8 bits, minus 1
+    bits = _can_bits(0x123, [0xA5])[:27]
+    for i, b in enumerate(bits):
+        assert (words[1 + i // 32] >> (i % 32)) & 1 == b
+
+
+def test_can_rx_parse_reads_the_packed_words():
+    crx = load_host("lcu_can_rx")
+    for ident, data in [(0x123, [0xA5]), (0x2AB, [0x12, 0x34, 0x56]), (0x000, [])]:
+        n = len(data)
+        bits = _can_bits(ident, data)
+        nb = len(bits)
+        q, k = divmod(nb, 32)
+        words = []
+        for j in range(q):
+            words.append(sum(bits[32 * j + i] << i for i in range(32)))
+        part = sum(bits[32 * q + i] << i for i in range(k))
+        words.append(part << (32 - k))  # the partial word: right-aligned at the top
+        words.append(0)  # the CRC register after the last bit: 0 for a good frame
+        words.append(0)  # the pins: no ERR
+        assert crx.parse_frame(words, n) == (ident, data, True, 0)
+        bad = list(words)
+        bad[q + 1] = 0x1234_0000  # a residue that is not zero
+        assert crx.parse_frame(bad, n)[2] is False

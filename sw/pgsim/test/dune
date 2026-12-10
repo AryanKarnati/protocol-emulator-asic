@@ -26,7 +26,11 @@
   ../../../programs/lcu_usb_tx/lcu_usb_tx.json
   ../../../programs/lcu_usb_tx/lcu_usb_tx.config.json
   ../../../programs/lcu_usb_rx/lcu_usb_rx.json
-  ../../../programs/lcu_usb_rx/lcu_usb_rx.config.json)
+  ../../../programs/lcu_usb_rx/lcu_usb_rx.config.json
+  ../../../programs/lcu_can_tx/lcu_can_tx.json
+  ../../../programs/lcu_can_tx/lcu_can_tx.config.json
+  ../../../programs/lcu_can_rx/lcu_can_rx.json
+  ../../../programs/lcu_can_rx/lcu_can_rx.config.json)
  (action
   (run ./test_lcu_programs.exe)))
 
@@ -71,3 +75,24 @@
   lcu_usb.actual.trace)
  (action
   (diff ../../../programs/lcu_usb_tx/lcu_usb_tx.trace lcu_usb.actual.trace)))
+
+; The CAN TX and RX of a one-byte frame on the wire, against the committed trace.
+(rule
+ (target lcu_can.actual.trace)
+ (deps
+  ../../../programs/lcu_can_tx/lcu_can_tx.json
+  ../../../programs/lcu_can_tx/lcu_can_tx.config.json
+  ../../../programs/lcu_can_rx/lcu_can_rx.json
+  ../../../programs/lcu_can_rx/lcu_can_rx.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run ./test_lcu_programs.exe --trace can))))
+
+(rule
+ (alias runtest)
+ (deps
+  ../../../programs/lcu_can_tx/lcu_can_tx.trace
+  lcu_can.actual.trace)
+ (action
+  (diff ../../../programs/lcu_can_tx/lcu_can_tx.trace lcu_can.actual.trace)))

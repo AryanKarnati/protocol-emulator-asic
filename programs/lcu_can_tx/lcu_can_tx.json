@@ -1,0 +1,62 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "lcu_can_tx",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 16,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"lcu": {"LCU_CFG": 115104, "LCU_POLY": 2335309824, "LCU_RXCFG": 491520},
+			"instructions": [
+				{"hex": "E001", "instruction": "set    pins, 1"},
+				{"hex": "E081", "instruction": "set    pindirs, 1"},
+				{"hex": "E077", "instruction": "set    lcu, 23"},
+				{"hex": "80A0", "instruction": "pull   block"},
+				{"hex": "6020", "instruction": "out    x, 32"},
+				{"hex": "E041", "instruction": "set    y, 1"},
+				{"hex": "17D1", "instruction": "jmp    pin, 17                [23]"},
+				{"hex": "7F01", "instruction": "out    pins, 1                [31]"},
+				{"hex": "BF42", "instruction": "nop                           [31]"},
+				{"hex": "1F46", "instruction": "jmp    x--, 6                 [31]"},
+				{"hex": "0094", "instruction": "jmp    y--, 20"},
+				{"hex": "EB29", "instruction": "set    x, 9                   [11]"},
+				{"hex": "0AD7", "instruction": "jmp    pin, 23                [10]"},
+				{"hex": "FF01", "instruction": "set    pins, 1                [31]"},
+				{"hex": "BF42", "instruction": "nop                           [31]"},
+				{"hex": "BF42", "instruction": "nop                           [31]"},
+				{"hex": "174D", "instruction": "jmp    x--, 13                [23]"},
+				{"hex": "7F01", "instruction": "out    pins, 1                [31]"},
+				{"hex": "BF42", "instruction": "nop                           [31]"},
+				{"hex": "1F06", "instruction": "jmp    6                      [31]"},
+				{"hex": "A0F4", "instruction": "mov    osr, ::crc"},
+				{"hex": "E02E", "instruction": "set    x, 14"},
+				{"hex": "0006", "instruction": "jmp    6"},
+				{"hex": "7F01", "instruction": "out    pins, 1                [31]"},
+				{"hex": "BF42", "instruction": "nop                           [31]"},
+				{"hex": "BF42", "instruction": "nop                           [31]"},
+				{"hex": "170D", "instruction": "jmp    13                     [23]"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

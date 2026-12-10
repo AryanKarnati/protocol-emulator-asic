@@ -1,0 +1,24 @@
+; lcu_can_rx: CAN 2.0A bit receiver (500 kbit/s, NRZ), own program.
+; NOTES.md in lcu_can_tx/ has the algorithm, the FIFO format, the pins and the limits.
+; The bits are packed 32 to a word (autopush), so a frame needs a few FIFO words, not one per bit.
+.program lcu_can_rx
+.lcu rx=nrz stuff_n=5 stuff_same=1 crc_poly=0x4599 crc_width=15 crc_refin=0 crc_refout=0 crc_init=0 crc_dir=rx rx_pin=20 rx_resync=1 idle_bits=7 clock=60M bitrate=500k
+.wrap_target
+start:
+    pull block                ; the number of bits to read, from SOF through the CRC
+    mov y, osr
+    wait 0 pin 20             ; SOF: the first dominant (0) level after the idle
+    set lcu, 27               ; CLR, CRC_EN, STUFF_EN, RX_EN: the DPLL starts at the SOF edge
+loop: jmp y--, body
+    jmp done
+body: in lcu, 1               ; one data bit (stuff bits are dropped by the LCU); autopush at 32
+    mov x, crc                ; kept for the last bit: the CRC after the CRC bits
+    mov osr, pins           ; and the pins (ERR, IDLE) at that point
+    jmp loop
+done: set lcu, 0              ; stop sampling, so the tail is not received
+    push block                ; the partial word: the bits after the last full word, right-aligned
+    mov isr, x
+    push block                ; the CRC register: 0 for a good frame
+    mov isr, osr
+    push block                ; the pins: bit 26 ERR, bit 27 IDLE
+.wrap
