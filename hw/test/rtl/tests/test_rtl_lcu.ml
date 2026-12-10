@@ -78,6 +78,28 @@ let () =
     (fun i name ->
       Printf.printf "  %-14s %9d%s\n" name Pgsim.cov.(i) (if Pgsim.cov.(i) = 0 then "  ZERO" else ""))
     Pgsim.cov_names;
+  (* Coverage gate (default run and above): every counter below must be hit at least once. *)
+  let required =
+    [ "tx_outs_code0"; "tx_outs_code1"; "tx_outs_code2"; "tx_outs_code3"
+    ; "rx_bits_code0"; "rx_bits_code1"; "rx_bits_code2"; "rx_bits_code3"
+    ; "stuff_sent"; "stuff_removed"; "stuff_error"; "overrun"; "violation"; "idle_rise"; "se0_rise"
+    ; "in_lcu_1_8"; "in_lcu_9_16"; "in_lcu_17_31"; "in_lcu_32"; "in_lcu_autopush"; "clr"
+    ; "dbg_sel_7"; "dbg_sel_8"; "dbg_sel_9"; "dbg_sel_10" ]
+  in
+  let zero =
+    List.filter
+      (fun name ->
+        let idx = ref (-1) in
+        Array.iteri (fun i n -> if n = name then idx := i) Pgsim.cov_names;
+        !idx < 0 || Pgsim.cov.(!idx) = 0)
+      required
+  in
+  let gated = count >= 60 && Sys.getenv_opt "LCU_INDEX" = None in
+  if zero <> [] && gated
+  then (
+    Printf.printf "coverage gate FAILED: zero counters: %s\n" (String.concat " " zero);
+    incr failures);
+  Printf.printf "coverage gate: %s\n" (if not gated then "not enforced (small run)" else if zero = [] then "all required counters hit" else "failed");
   Printf.printf "rtl lcu lockstep: %d cases, %d mismatching\n" !cases !failures;
   if !failures > 0 then exit 1
 ;;
