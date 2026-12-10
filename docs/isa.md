@@ -135,7 +135,8 @@ is exact to 1e-6 Hz, so the PERIOD of `clock=1.5M bitrate=1500k` is exact.
 | `stuff_same` | 0 or 1 | 0 | STUFF_SAME, [8]: 0 counts 1s (USB, HDLC), 1 counts equal bits (CAN) |
 | `se0` | 0 or 1 | 0 | RX_SE0_EN, [11] |
 | `crc_dir` | `tx` or `rx` | `tx` | CRC_DIR, [12]. Needs `crc_poly` |
-| `crc_poly` | number, up to `crc_width` bits | (none) | `LCU_POLY`, from the catalogue polynomial (§7) |
+| `crc_poly` | number, up to `crc_width` bits | (none) | `LCU_POLY`, from the catalogue polynomial (§7), normal notation |
+| `crc_poly_hw` | number, the exact `LCU_POLY` value | (none) | `LCU_POLY`, as written in lcu.md §5. Right-aligned in the low `crc_width` bits when `crc_refin` is 1, left-aligned in the top `crc_width` bits when it is 0. Give one of `crc_poly` or `crc_poly_hw`, not both |
 | `crc_width` | 1 to 32 | (none) | CRC_WIDTH−1, [17:13] |
 | `crc_refin` | 0 or 1 | 0 | CRC_REFLECT, [18] |
 | `crc_refout` | 0 or 1, equal to `crc_refin` | 0 | (none: the hardware has one reflect bit) |
@@ -146,8 +147,21 @@ is exact to 1e-6 Hz, so the PERIOD of `clock=1.5M bitrate=1500k` is exact.
 | `rx_resync` | 0 or 1 | 0 | RX_RESYNC, [20] |
 | `idle_bits` | 0 to 7 | 0 | IDLE_BITS, [23:21] |
 
-Any CRC key (`crc_poly`, `crc_width`, `crc_refin`, `crc_refout`, `crc_init`, `crc_dir`)
-needs both `crc_poly` and `crc_width`. Without any of them the CRC is unused: CRC_WIDTH−1 and
+The CRC keys are the `crc_poly` or `crc_poly_hw` pair with `crc_width`. Give the polynomial in
+one notation only. `crc_poly` is the normal (MSB-first) polynomial, as in the CRC catalogue, and
+`crc_poly_hw` is the register value that lcu.md §5 prints. The two map as follows (the hardware
+form is the reflected one when `crc_refin` is 1):
+
+| Catalogue | Width | `crc_poly` (normal) | `crc_poly_hw` (lcu.md §5) |
+| --- | --- | --- | --- |
+| CRC-5/USB | 5 | `0x05` | `0x14` |
+| CRC-16/USB | 16 | `0x8005` | `0xA001` |
+| CRC-32/ISO-HDLC | 32 | `0x04C11DB7` | `0xEDB88320` |
+| CRC-15/CAN | 15 | `0x4599` | `0x4599 << 17` (`0x8B320000`) |
+| CRC-7/MMC | 7 | `0x09` | `0x09 << 25` (`0x12000000`) |
+
+Any CRC key (`crc_poly`, `crc_poly_hw`, `crc_width`, `crc_refin`, `crc_refout`, `crc_init`,
+`crc_dir`) needs the polynomial and `crc_width`. Without any of them the CRC is unused: CRC_WIDTH−1 and
 `LCU_POLY` are 0, and a program that sets CRC_EN must give the CRC keys.
 
 The enable bits (`LCU_CFG`[27:24]) are never written from `.lcu`. A program sets them with
@@ -286,7 +300,8 @@ Every error names the line and column. The messages are:
   and the 0/1 keys; `.lcu K: 'V' must be nrz, nrzi or manchester`; `… must be tx or rx`;
   `… must be a positive number of Hz or bit/s`.
 - `.lcu crc_poly: 0xN does not fit in crc_width W bits`.
-- `.lcu: the CRC keys need both crc_poly and crc_width`.
+- `.lcu crc_poly_hw: 0xN does not fit crc_width W with crc_refin=R`, and `.lcu: give crc_poly or crc_poly_hw, not both`.
+- `.lcu <key>: the CRC keys need crc_poly (or crc_poly_hw) and crc_width`.
 - `.lcu crc_refin=1 and crc_refout=0 differ: the LCU has one reflect bit (docs/lcu.md 5)`:
   refin must equal refout.
 - `.lcu crc_init: 'V' is neither 0 nor all ones within crc_width W bits`.
@@ -307,7 +322,7 @@ Warnings go to stderr and do not stop the assembly:
   output formats (§9).
 - `warning: program P: stuff_same has no effect when stuff_n is 0`;
   `… nrzi_ones has no effect: neither tx nor rx is nrzi`; `… crc_poly 0: the CRC has no feedback
-  taps …`; `… rx_pin 23 with se0=1 …` (§6.4).
+  taps …` (and `crc_poly_hw 0`); `… rx_pin 23 with se0=1 …` (§6.4).
 - `note: program P: IDLE cannot be relied on: …` (§6.3), a note for an unbounded gap.
 
 The rules of lcu.md §6 are the source of these checks. Every `.lcu` field is range-checked, and
