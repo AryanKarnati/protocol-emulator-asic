@@ -1,0 +1,32 @@
+(* The chip lockstep with the LCU (block 5, chip.md 8.1 version 3) at the shipped configuration,
+   3 SMs and 64 words. Clean LCU cases pass against the RTL chip built with the LCU (lcu = true),
+   and the HWCFG of the model reads 0x31400304 (version 3, LCU bit 24, 3 SMs, 64 words).
+   LCU_CASES sets the count (default 4; a longer run is the nightly). *)
+
+open Polyglot_chiplock
+
+let cases =
+  match Sys.getenv_opt "LCU_CASES" with
+  | Some s -> int_of_string s
+  | None -> 4
+;;
+
+let cycles = 3000
+
+let () =
+  (* HWCFG (chip.md 8.1): version 3, LCU, 3 SMs, 64 words. *)
+  let m = Chip.create ~num_sms:3 ~imem_depth:64 ~lcu:true () in
+  let hwcfg = Chip.read_reg m ~ui_in:0 ~uio_ext:0 0x004 in
+  if hwcfg <> 0x3140_0304
+  then failwith (Printf.sprintf "HWCFG with the LCU: 0x%08x, expected 0x31400304" hwcfg);
+  Chip_lockstep.check_port_list ();
+  for i = 0 to cases - 1 do
+    let seed = 8000 + i in
+    let c = Chip_gen.generate ~target:cycles ~seed ~imem_depth:64 ~lcu:true ~num_sms:3 () in
+    match Chip_lockstep.run c with
+    | Chip_lockstep.Pass _ -> ()
+    | Chip_lockstep.Fail f ->
+      failwith (Printf.sprintf "LCU chip case %d (seed %d): %s" i seed (Chip_lockstep.describe f))
+  done;
+  Printf.printf "chip lcu lockstep: %d cases at 3 SMs, 64 words, all passing; HWCFG 0x31400304\n" cases
+;;
