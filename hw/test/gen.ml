@@ -1023,6 +1023,36 @@ let directed_nrz_stuff ~phase2 ~num_sms:_ : Case.t =
 let directed_tx_run_gate () = directed_nrz_stuff ~phase2:true ~num_sms:1
 let directed_stuff_osr () = directed_nrz_stuff ~phase2:false ~num_sms:1
 
+(* Directed SE0 read timing (lcu.md 4.7, 3): RX_PIN 3 and RX_PIN+1 are driven low, then 4 high
+   (cycles 10 to 19), then 3 high (30 to 39), with RX_SE0_EN, on SM0. Every cycle an in pins, 32
+   instruction runs, so pin 24 as the instruction sees it is in ISR and dbg_word (dbg_sel 7) bit 28
+   is compared with it. [bypass] sets the pins' sync bypass. *)
+let directed_se0_read ~bypass : Case.t =
+  let cfg = { Case.clkdiv = 0x10000; execctrl = 0x1F000; shiftctrl = 0x000C_0000; pinctrl = 0x1400_0000 } in
+  let lcfg = lcu_cfg_word ~tx_code:0 ~nrzi_ones:0 ~manch_inv:0 ~tx_diff:0 ~stuff_n:0 ~stuff_same:0
+      ~rx_code:0 ~se0:1 ~crc_dir:0 ~crc_w:32 ~refl:0 ~init_ones:0 ~resync:1 ~idle_bits:0 in
+  let isr_in = Isa.encode (Isa.In { delay_side = 0; source = In_pins; bit_count = 32 }) in
+  let pad_events =
+    [ 0, Case.Ext_pins 0
+    ; 10, Case.Ext_pins (1 lsl 4)
+    ; 20, Case.Ext_pins 0
+    ; 30, Case.Ext_pins (1 lsl 3)
+    ; 40, Case.Ext_pins 0 ]
+  in
+  let instr = List.init 58 (fun k -> k + 2, Case.Instr_write (0, isr_in)) in
+  Case.normalise
+    { Case.num_sms = 1
+    ; lcu = true
+    ; imem = Array.make Case.imem_words 0
+    ; initial = Array.make 4 cfg
+    ; initial_sync = (if bypass then 0xFFFF_FFFF else 0)
+    ; cycles = 60
+    ; events =
+        [ 0, Case.Lcu_write (0, 0, lcfg); 1, Case.Lcu_write (0, 2, (512 lsl 8) lor 3) ]
+        @ pad_events @ instr
+    }
+;;
+
 (* An LCU case (lcu = true), with the LCU stimulus of [case_lcu_g]. *)
 let generate_lcu_one ~seed i : Case.t =
   let random = Splittable_random.create (Base.Random.State.make [| seed; i; 0x1C0 |]) in

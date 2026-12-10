@@ -1046,3 +1046,43 @@ let () =
   forced_stuff_no_refill ();
   Printf.printf "lcu rulings 16 and 17: passed\n"
 ;;
+
+(* SE0 read timing (lcu.md 4.7, 3): LCU_CFG[28] (pin 24) read in cycle k and pin 24 seen by an
+   instruction in cycle k are both s(k) = 0 and s'(k) = 0 for RX_PIN 3 and RX_PIN+1 = 4, with
+   RX_SE0_EN. The pads are driven for cycle k before the read. The level of pad k-lat reaches the
+   instruction in cycle k: lat is 3 through the synchroniser and 1 with sync_bypass (engine R1). *)
+let se0_read_timing ~bypass =
+  let t = block () in
+  if bypass then t.Pgsim.sync_bypass <- 0xFFFF_FFFF;
+  lcu_write t 0 (lcu_cfg ~resync:1 ~se0:1 ());
+  lcu_write t 2 ((512 lsl 8) lor 3);
+  let lat = if bypass then 1 else 3 in
+  let pads =
+    Array.init 60 (fun k ->
+      if k >= 10 && k < 20 then 1 lsl 4 else if k >= 30 && k < 40 then 1 lsl 3 else 0)
+  in
+  let pad_at k = if k < 0 then 0 else pads.(k) in
+  let expected k =
+    let p = pad_at (k - lat) in
+    (p lsr 3) land 1 = 0 && (p lsr 4) land 1 = 0
+  in
+  let isr_in = enc (Isa.In { delay_side = 0; source = In_pins; bit_count = 32 }) in
+  for k = 0 to 59 do
+    t.Pgsim.ext <- pads.(k);
+    let view_reg = (Pgsim.lcu_reg t 0 0 lsr 28) land 1 in
+    Pgsim.write_instr t 0 isr_in;
+    ignore (Pgsim.step t);
+    let view_instr = ((Pgsim.debug t 0).Pgsim.isr lsr 24) land 1 in
+    let e = Bool.to_int (expected k) in
+    check
+      (Printf.sprintf "se0 timing (bypass %b) cycle %d: LCU_CFG[28] = %d, pin 24 = %d, expected %d"
+         bypass k view_reg view_instr e)
+      (view_reg = e && view_instr = e)
+  done
+;;
+
+let () =
+  se0_read_timing ~bypass:false;
+  se0_read_timing ~bypass:true;
+  Printf.printf "lcu SE0 read timing: passed\n"
+;;
