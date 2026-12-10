@@ -361,3 +361,8 @@ module Hier = Hierarchy.In_scope (I) (O)
 
 (* The LCU as module [lcu] inside the engine's module. *)
 let hierarchical scope i = Hier.hierarchical ~scope ~name:"lcu" (fun _ i -> create i) i
+
+(* The LCU alone, as a circuit named [lcu] (gen_verilog lcu). Flat: no submodule. *)
+module Circuit_io = Circuit.With_interface (I) (O)
+
+let circuit () = Circuit_io.create_exn ~name:"lcu" create

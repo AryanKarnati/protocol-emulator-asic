@@ -8,6 +8,7 @@
    - pio_block: the block with 4 engines;
    - pio_block1: the block with 1 engine.
    Each prints the module with all of its submodules.
+   - lcu: the LCU of block 5 alone (lcu.md), module [lcu], ports as in hw/lcu.mli.
    --lcu builds the LCU in (block 5, lcu.md 1); --no-lcu (the default) does not.
    Block 3 (chip.md section 3):
    - hostlink: the SPI host link alone;
@@ -21,7 +22,7 @@
 open Hardcaml
 
 let usage () =
-  prerr_endline "usage: gen_verilog [--lcu | --no-lcu] [decode | pio_block | pio_block1 | hostlink | chip | top_sram | top [--num-sms N] [--imem-depth D]]";
+  prerr_endline "usage: gen_verilog [--lcu | --no-lcu] [decode | lcu | pio_block | pio_block1 | hostlink | chip | top_sram | top [--num-sms N] [--imem-depth D]]";
   exit 2
 ;;
 
@@ -89,6 +90,7 @@ let () =
     in
     Rtl.print ~database Rtl.Language.Verilog circuit
   | [ "hostlink" ] -> Rtl.print Rtl.Language.Verilog (Polyglot_hw.Hostlink.circuit ())
+  | [ "lcu" ] -> Rtl.print Rtl.Language.Verilog (Polyglot_hw.Lcu.circuit ())
   | [ "chip" ] ->
     let circuit, database =
       Polyglot_hw.Chip.circuit_with_database_lcu ~lcu ~num_sms:4 ~imem_depth:64 ~sram:false
