@@ -1,0 +1,46 @@
+; lcu_manch_tx: a generic Manchester frame transmitter with a CRC-32 (IEEE 802.3 convention).
+; Own program. See NOTES.md for the FIFO format, the pin and the limits.
+;
+; Line: Manchester, IEEE 802.3 polarity (MANCH_INV 0: a 1 is low then high), 1 Mbit/s at a
+; 60 MHz clock, so 60 cycles per bit. Pin 14 (uo_out[6]) is the line.
+; CRC: CRC-32/ISO-HDLC, reflected, init ones, final XOR by ~crc (zlib.crc32 compatible).
+;
+; A bit is 60 cycles: pull ifempty (1), the first half OUT with delay 29 (30 cycles), the
+; second half OUT with delay 27 (28 cycles), and the loop jmp (1). The first half peeks the
+; bit and the second half consumes it and feeds the CRC. The pull refills the OSR at a byte
+; boundary in the bit's own slot, so bytes add no cycles. Segment changes (preamble to the
+; covered bytes, and to the CRC) cost 1 or 2 cycles each, once per frame.
+;
+; The OSR refills at 8 bits (PULL_THRESH 8, see config.json), so each FIFO word is one byte in
+; bits [7:0].
+
+.program lcu_manch_tx
+.lcu tx=manchester manch_inv=0 crc_poly=0x04C11DB7 crc_width=32 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=tx clock=60M bitrate=1M
+
+start:
+    set pindirs, 1          ; pin 14 is an output (SET base 14, count 1)
+    pull block              ; header: [15:0] raw bits - 1, [31:16] CRC-covered bits - 1
+    out x, 16               ; X = raw bits - 1
+    out y, 16               ; Y = covered bits - 1
+    mov isr, y              ; keep the covered count in ISR while Y counts
+    set lcu, 21             ; CLR, CRC_EN and TXCODE_EN
+    mov y, x                ; Y = raw bits - 1
+raw_bit:
+    pull ifempty block      ; the next byte, at a byte boundary
+    out pins, 1 [29]       ; first half
+    out pins, 1 [27]       ; second half
+    jmp y-- raw_bit
+    set lcu, 21             ; CLR again: the CRC starts at its initial value for the body
+    mov y, isr
+cov_bit:
+    pull ifempty block
+    out pins, 1 [29]
+    out pins, 1 [27]
+    jmp y-- cov_bit
+    mov osr, ~crc           ; the CRC of the body, complemented; the CRC bits are not fed back
+    set y, 31
+crc_bit:
+    out pins, 1 [29]
+    out pins, 1 [28]
+    jmp y-- crc_bit
+    set pins, 0             ; idle low after the frame (the line rests low for the RX)
