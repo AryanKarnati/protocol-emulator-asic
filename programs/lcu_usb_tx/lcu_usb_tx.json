@@ -1,0 +1,65 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "lcu_usb_tx",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 29,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"lcu": {"LCU_CFG": 909521, "LCU_POLY": 40961, "LCU_RXCFG": 163840},
+			"instructions": [
+				{"hex": "E002", "instruction": "set    pins, 2"},
+				{"hex": "E083", "instruction": "set    pindirs, 3"},
+				{"hex": "E076", "instruction": "set    lcu, 22"},
+				{"hex": "80A0", "instruction": "pull   block"},
+				{"hex": "7F01", "instruction": "out    pins, 1                [31]"},
+				{"hex": "603F", "instruction": "out    x, 31"},
+				{"hex": "E64F", "instruction": "set    y, 15                  [6]"},
+				{"hex": "80E0", "instruction": "pull   ifempty block"},
+				{"hex": "7E01", "instruction": "out    pins, 1                [30]"},
+				{"hex": "0787", "instruction": "jmp    y--, 7                 [7]"},
+				{"hex": "E067", "instruction": "set    lcu, 7"},
+				{"hex": "00D6", "instruction": "jmp    pin, 22"},
+				{"hex": "80E0", "instruction": "pull   ifempty block"},
+				{"hex": "7D01", "instruction": "out    pins, 1                [29]"},
+				{"hex": "074B", "instruction": "jmp    x--, 11                [7]"},
+				{"hex": "A0EC", "instruction": "mov    osr, ~crc"},
+				{"hex": "E04F", "instruction": "set    y, 15"},
+				{"hex": "00D8", "instruction": "jmp    pin, 24"},
+				{"hex": "7E01", "instruction": "out    pins, 1                [30]"},
+				{"hex": "0791", "instruction": "jmp    y--, 17                [7]"},
+				{"hex": "00DA", "instruction": "jmp    pin, 26"},
+				{"hex": "001B", "instruction": "jmp    27"},
+				{"hex": "7E01", "instruction": "out    pins, 1                [30]"},
+				{"hex": "070B", "instruction": "jmp    11                     [7]"},
+				{"hex": "7E01", "instruction": "out    pins, 1                [30]"},
+				{"hex": "0711", "instruction": "jmp    17                     [7]"},
+				{"hex": "7E01", "instruction": "out    pins, 1                [30]"},
+				{"hex": "FF00", "instruction": "set    pins, 0                [31]"},
+				{"hex": "FF00", "instruction": "set    pins, 0                [31]"},
+				{"hex": "EF00", "instruction": "set    pins, 0                [15]"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

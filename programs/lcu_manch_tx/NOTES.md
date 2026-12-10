@@ -40,7 +40,7 @@ over all covered bits including the received FCS; a good frame leaves the residu
 `0xDEBB20E3` (the CRC-32 residue, `CRC_INIT` ones, reflected).
 
 Clock and bit timing: 60 MHz, clkdiv 1.0, one bit = 60 cycles (1 Mbit/s). The RX DPLL uses
-`PERIOD` 960 (60.0 cycles, in 16.4 fixed point) with `rx=manchester` and `rx_pin=23`.
+`PERIOD` 960 (60.0 cycles, in 16.4 fixed point) with `rx=manchester` and `rx_pin=20`.
 
 ## FIFO word formats
 
@@ -69,11 +69,12 @@ The RX is primed with the residue as its first TX word, which is part of the RX 
 | Signal | Chip pin | Pad | Use |
 | --- | --- | --- | --- |
 | TX line | 11 | `uo_out[3]` | `out pins, 1` and `set pins`, `pindirs` set to output. Not pin 14: that is HOST_IRQ while HOSTIRQ_EN is set (chip.md 8.3) |
-| RX line | 23 | `ui_in[7]` | `RX_PIN` for the DPLL; the TX line (pin 11) is wired to it in the test |
+| RX line | 20 | `ui_in[4]` | `RX_PIN` for the DPLL; the TX line (pin 11) is wired to it in the test |
 
 Why these pads: they are free in the protocols.md table (used pins are 0–3, 8–10, 12, 13,
-16–19). Pins 14 and 23 are the free output and input on `uo_out[6]` and `ui_in[7]`, and the
-pgsim loopback wires pin 14 to pin 23 through the external pad vector. The board wiring is the
+16–19). Pin 11 is the output on `uo_out[3]`, and pin 20 the input on `ui_in[4]`. The chip-serve
+external pads can drive `ui_in[4:0]` (pins 16 to 20), so the chip-level test wires pin 11 to pin 20;
+the pgsim loopback does the same through the external pad vector. The board wiring is the
 user's choice; these are the pins the program and test use.
 
 ## Limits

@@ -1,7 +1,7 @@
 (* Loopback tests of the LCU protocol programs in programs/ (own programs, NOTES.md in each).
 
    Each pair runs on one pgsim block. The TX program drives pin 11 (uo_out[3]); the test wires
-   it to pin 23 (ui_in[7]), which is the RX program's RX_PIN, through the external pad vector.
+   it to the RX program's RX_PIN (pin 20, ui_in[4]) through the external pad vector.
    The test can invert that wire for one bit time to check the CRC indication.
 
    Checks, per frame:
@@ -49,7 +49,7 @@ let words n = (Pioasm_json.load (file n ".json")).Pioasm_json.words
    the page of its config.json (page 0 is IMEM 0 to 31, page 1 is 32 to 63). *)
 let setup ~tx ~rx ~stx ~srx =
   let p = Pgsim.create ~lcu:true () in
-  (* The pad vector is the external one: the test wires the TX pin (11) to pin 23 (see run_frame). *)
+  (* The pad vector is the external one: the test wires the TX pin (11) to pin 20 (see run_frame). *)
   p.Pgsim.pads_given <- true;
   let place n sm =
     let cd, ex, sh, pc, page = read_cfg n in
@@ -97,7 +97,7 @@ let run_frame p ~stx ~srx ~tx_words ~residue ~cycles ~inv =
     let lvl = (Pgsim.pins_out p lsr tx_pin) land 1 in
     wire.(c) <- lvl;
     if !t0 < 0 && lvl = 1 then t0 := c - 30;
-    rx_pad := (lvl lxor if inv ~t0:!t0 c then 1 else 0) lsl 23;
+    rx_pad := (lvl lxor if inv ~t0:!t0 c then 1 else 0) lsl 20;
     if not (rxempty p srx)
     then (
       match Pgsim.read_rx p srx with
@@ -187,6 +187,213 @@ let manch_tests () =
     manch_vectors
 ;;
 
+(* ---- Bus harness (USB and CAN): the TX drives the bus pins, the RX reads them ----
+
+   [bus po] gives the external pad vector for the RX from the TX output [po] (pins_out). With
+   [flip t0 c] the RX sees the bus inverted in cycle [c], where [t0] is the cycle where the wire
+   first goes high (-1 until then). The wire levels are returned per cycle, and the RX words. *)
+let run_bus p ~stx ~srx ~tx_words ~rx_words ~cycles ~bus ?(flip = fun _ _ -> false) () =
+  Pgsim.set_enabled p stx true;
+  Pgsim.set_enabled p srx true;
+  let ptx = ref tx_words and prx = ref rx_words in
+  let wire = Array.make cycles 0 in
+  let rx_out = ref [] in
+  let t0 = ref (-1) in
+  for c = 0 to cycles - 1 do
+    (match !ptx with
+     | w :: rest when not (txfull p stx) ->
+       Pgsim.write_tx p stx w;
+       ptx := rest
+     | _ -> ());
+    (match !prx with
+     | w :: rest when not (txfull p srx) ->
+       Pgsim.write_tx p srx w;
+       prx := rest
+     | _ -> ());
+    p.Pgsim.ext <- bus (Pgsim.pins_out p) lxor (if flip !t0 c then 0x30 else 0);
+    ignore (Pgsim.step p);
+    let po = Pgsim.pins_out p in
+    wire.(c) <- po;
+    if !t0 < 0 && (po lsr 4) land 1 = 1 then t0 := c;
+    if not (rxempty p srx)
+    then (
+      match Pgsim.read_rx p srx with
+      | Some w -> rx_out := w :: !rx_out
+      | None -> ())
+  done;
+  wire, List.rev !rx_out
+;;
+
+(* ---- USB low-speed packets (lcu_usb_tx, lcu_usb_rx) ----
+
+   1.5 Mbit/s at 60 MHz: one bit is 40 cycles. D+ is pin 4 and D- is pin 5 (uio[4], uio[5]).
+   The TX drives both (TX_DIFF); the RX reads D+ as RX_PIN 4 and SE0 from pins 4 and 5. J is
+   D+ 0, D- 1; K is D+ 1, D- 0; SE0 is both 0. NRZI: a 0 toggles, a 1 keeps the level. The
+   wire is J at idle; each stuffed bit is one 40-cycle symbol. *)
+
+(* CRC-16/USB, bit-serial and independent of the LCU: reflected, poly 0xA001, init ones, final
+   XOR ones. The check value for "123456789" is 0xB4C8. *)
+let usb_crc16 bytes =
+  let c = ref 0xFFFF in
+  List.iter
+    (fun b ->
+      for i = 0 to 7 do
+        let d = (b lsr i) land 1 in
+        let fb = d lxor (!c land 1) in
+        c := !c lsr 1;
+        if fb = 1 then c := !c lxor 0xA001
+      done)
+    bytes;
+  !c lxor 0xFFFF
+;;
+
+(* The LCU CRC register after a good packet, without the final XOR: the residue. *)
+let usb_residue = 0xB001
+
+(* USB stuffing: after six 1s in a row a 0 is inserted before the next bit, and one is inserted
+   at the end of the packet if the run is six. *)
+let usb_stuff bits =
+  let out = ref [] and run = ref 0 in
+  List.iter
+    (fun b ->
+      if !run >= 6
+      then (
+        out := 0 :: !out;
+        run := 0);
+      out := b :: !out;
+      run := if b = 1 then !run + 1 else 0)
+    bits;
+  if !run >= 6 then out := 0 :: !out;
+  List.rev !out
+;;
+
+(* NRZI from J: a 0 toggles the level, and the level (1 = K) is the symbol on D+. *)
+let usb_levels bits =
+  let l = ref 0 in
+  List.map
+    (fun b ->
+      if b = 0 then l := 1 - !l;
+      !l)
+    bits
+;;
+
+(* A DATA packet: sync 0x80, the PID, the payload and its CRC-16 (low byte first). The sync
+   and the PID are coded like the rest, so the stuffing counts them. *)
+let usb_packet_bits ~pid ~payload =
+  let crc = usb_crc16 payload in
+  usb_stuff (lsb_bits ([ 0x80; pid ] @ payload @ [ crc land 0xFF; crc lsr 8 ]))
+;;
+
+(* The TX FIFO words: the header (payload bits - 1, shifted left: bit 0 is the idle 0), the
+   sync byte, the PID, then the payload bytes. *)
+let usb_tx_words ~pid ~payload =
+  let header = (8 * List.length payload - 1) lsl 1 in
+  (header :: [ 0x80; pid ]) @ payload
+;;
+
+(* The bus for the USB pair: D+ and D- as the TX drives them, read back by the RX. *)
+let usb_bus po = ((po lsr 4) land 3) lsl 4
+
+(* One DATA packet through the loopback. Returns the wire and the RX words. *)
+let usb_run ?(flip = fun _ _ -> false) ~payload ~pid () =
+  let p = setup ~tx:"lcu_usb_tx" ~rx:"lcu_usb_rx" ~stx:0 ~srx:1 in
+  let nsym = List.length (usb_packet_bits ~pid ~payload) in
+  let cycles = (40 * (nsym + 12)) + 600 in
+  let wire, rx =
+    run_bus
+      p
+      ~stx:0
+      ~srx:1
+      ~tx_words:(usb_tx_words ~pid ~payload)
+      ~rx_words:[ List.length payload + 2 ]
+      ~cycles
+      ~bus:usb_bus
+      ~flip
+      ()
+  in
+  wire, rx
+;;
+
+(* The RX words of a packet: the PID, the payload and 2 CRC bytes, the CRC register, and the
+   end-of-packet pins. *)
+let usb_split n rx =
+  match rx with
+  | pid_w :: rest when List.length rest = n + 4 ->
+    let bytes = List.filteri (fun i _ -> i < n) rest in
+    let crc_w = List.nth rest (n + 2) in
+    let eop_w = List.nth rest (n + 3) in
+    Some ((pid_w lsr 24) land 0xFF, List.map (fun w -> (w lsr 24) land 0xFF) bytes, crc_w land 0xFFFF, eop_w)
+  | _ -> None
+;;
+
+(* The TX wire against the expected symbols. The first high of D+ is the first K (sync bit 0 is
+   0, so it is the first symbol); symbol k lasts 40 cycles from there. Each symbol is sampled at
+   its middle, and SE0 follows the last one for two bit times. *)
+let usb_check_wire name wire stuffed =
+  let levels = usb_levels stuffed in
+  let first =
+    let r = ref (-1) in
+    Array.iteri (fun i v -> if !r < 0 && (v lsr 4) land 1 = 1 then r := i) wire;
+    !r
+  in
+  let ok = ref (first >= 0) in
+  List.iteri
+    (fun k lvl ->
+      let c = first + (40 * k) + 20 in
+      if c >= Array.length wire
+      then ok := false
+      else (
+        let dp = (wire.(c) lsr 4) land 1 and dm = (wire.(c) lsr 5) land 1 in
+        if dp <> lvl || dm <> 1 - lvl then ok := false))
+    levels;
+  let end_ = first + (40 * List.length levels) in
+  for c = end_ + 10 to end_ + 70 do
+    if c < Array.length wire && wire.(c) land 0x30 <> 0 then ok := false
+  done;
+  check (name ^ ": TX wire is the expected NRZI symbols with stuffing, then SE0") !ok
+;;
+
+let usb_cases () =
+  [ "one byte", [ 0xA5 ]
+  ; "ones run (stuffing)", [ 0xFF; 0xFF; 0x3F ]
+  ; "sixteen bytes", List.init 16 (fun i -> (i * 37) land 0xFF)
+  ]
+  @ List.init 4 (fun k ->
+        let st = Random.State.make [| k |] in
+        ( Printf.sprintf "random %d" k
+        , List.init (1 + Random.State.int st 12) (fun _ -> Random.State.int st 256) ))
+;;
+
+let usb_tests () =
+  check
+    "usb reference: CRC-16/USB check value 0xB4C8"
+    (usb_crc16 (List.init 9 (fun i -> Char.code "123456789".[i])) = 0xB4C8);
+  List.iter
+    (fun (name, payload) ->
+      let n = List.length payload in
+      let stuffed = usb_packet_bits ~pid:0xC3 ~payload in
+      let wire, rx = usb_run ~payload ~pid:0xC3 () in
+      usb_check_wire ("usb " ^ name) wire stuffed;
+      match usb_split n rx with
+      | Some (pid, got, crc_w, eop_w) ->
+        check ("usb " ^ name ^ ": PID comes back (DATA0)") (pid = 0xC3);
+        check ("usb " ^ name ^ ": payload comes back exactly") (got = payload);
+        check ("usb " ^ name ^ ": CRC register is the residue 0xB001 (good)") (crc_w = usb_residue);
+        check ("usb " ^ name ^ ": end of packet sees SE0 (pin 24)") (eop_w land (1 lsl 24) <> 0);
+        check ("usb " ^ name ^ ": no ERR (pin 26)") (eop_w land (1 lsl 26) = 0)
+      | None -> check ("usb " ^ name ^ ": the RX words have the packet shape") false)
+    (usb_cases ());
+  (* one corrupted symbol: the first payload symbol (after 16 sync and PID symbols; no stuffing
+     falls in them for DATA0) is inverted on the RX side, so the CRC register must not be the
+     residue *)
+  let payload = [ 0x12; 0x34; 0x56 ] in
+  let flip t0 c = t0 >= 0 && c >= t0 + (40 * 16) && c < t0 + (40 * 17) in
+  let _, rx = usb_run ~flip ~payload ~pid:0xC3 () in
+  match usb_split (List.length payload) rx with
+  | Some (_, _, crc_w, _) -> check "usb corrupted symbol: CRC register is not the residue" (crc_w <> usb_residue)
+  | None -> check "usb corrupted symbol: the RX words have the packet shape" false
+;;
+
 (* --trace NAME: the TX pin transitions of a one-byte frame of NAME ("manch"), one "cycle
    level" line per change, then the RX FIFO words. The committed .trace is checked by dune. *)
 let trace name =
@@ -211,11 +418,28 @@ let trace name =
   Printf.printf "rx %s\n" (String.concat " " (List.map (Printf.sprintf "%08x") rx))
 ;;
 
+(* --trace usb: the bus (D+ and D-) transitions of a one-byte DATA0 packet, then the RX words. *)
+let trace_usb () =
+  let wire, rx = usb_run ~payload:[ 0xA5 ] ~pid:0xC3 () in
+  let prev = ref (-1) in
+  Array.iteri
+    (fun c po ->
+      let v = (po lsr 4) land 3 in
+      if v <> !prev
+      then (
+        Printf.printf "%d dp=%d dm=%d\n" c (v land 1) ((v lsr 1) land 1);
+        prev := v))
+    wire;
+  Printf.printf "rx %s\n" (String.concat " " (List.map (Printf.sprintf "%08x") rx))
+;;
+
 let () =
   match Sys.argv with
+  | [| _; "--trace"; "usb" |] -> trace_usb ()
   | [| _; "--trace"; name |] -> trace name
   | _ ->
     manch_tests ();
+    usb_tests ();
     Printf.printf "lcu programs: %d checks, %d failures\n%!" !nchecks !failures;
     if !failures > 0 then exit 1
 ;;

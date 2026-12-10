@@ -22,7 +22,11 @@
   ../../../programs/lcu_manch_tx/lcu_manch_tx.json
   ../../../programs/lcu_manch_tx/lcu_manch_tx.config.json
   ../../../programs/lcu_manch_rx/lcu_manch_rx.json
-  ../../../programs/lcu_manch_rx/lcu_manch_rx.config.json)
+  ../../../programs/lcu_manch_rx/lcu_manch_rx.config.json
+  ../../../programs/lcu_usb_tx/lcu_usb_tx.json
+  ../../../programs/lcu_usb_tx/lcu_usb_tx.config.json
+  ../../../programs/lcu_usb_rx/lcu_usb_rx.json
+  ../../../programs/lcu_usb_rx/lcu_usb_rx.config.json)
  (action
   (run ./test_lcu_programs.exe)))
 
@@ -46,3 +50,24 @@
   lcu_manch.actual.trace)
  (action
   (diff ../../../programs/lcu_manch_tx/lcu_manch_tx.trace lcu_manch.actual.trace)))
+
+; The USB TX and RX of a one-byte DATA0 packet on the bus, against the committed trace.
+(rule
+ (target lcu_usb.actual.trace)
+ (deps
+  ../../../programs/lcu_usb_tx/lcu_usb_tx.json
+  ../../../programs/lcu_usb_tx/lcu_usb_tx.config.json
+  ../../../programs/lcu_usb_rx/lcu_usb_rx.json
+  ../../../programs/lcu_usb_rx/lcu_usb_rx.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run ./test_lcu_programs.exe --trace usb))))
+
+(rule
+ (alias runtest)
+ (deps
+  ../../../programs/lcu_usb_tx/lcu_usb_tx.trace
+  lcu_usb.actual.trace)
+ (action
+  (diff ../../../programs/lcu_usb_tx/lcu_usb_tx.trace lcu_usb.actual.trace)))

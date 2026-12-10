@@ -13,7 +13,7 @@ import polyglot as pg
 
 PROGRAM = "lcu_manch_rx.json"  # the pgasm JSON that the dune test checks
 
-RX_PIN = 23  # ui_in[7]: the line, wired to the TX pin (14) in the pgsim loopback
+RX_PIN = 20  # ui_in[4]: the line (chip-serve can drive pins 16 to 20); the TX pin 11 in the loopback
 RESIDUE = 0xDEBB20E3  # the CRC-32 residue: the first TX word of this SM (see NOTES.md)
 
 
@@ -33,8 +33,9 @@ def parse_words(words):
 class ManchRx(object):
     """One Manchester RX on SM `sm` (default 1). RX_PIN is the line."""
 
-    def __init__(self, chip, sm=1, path=None):
+    def __init__(self, chip, sm=1, path=None, idle=None):
         self.chip = chip
+        self.idle = idle or (lambda: None)
         self.sm = chip.sm(sm)
         text = open(path or PROGRAM).read()
         self.loaded = chip.load(text, page=1, offset=0)
@@ -47,7 +48,7 @@ class ManchRx(object):
             push_thresh=8,
             autopush=False,
         )
-        chip.lcu_write_regs(sm, self.loaded)
+        chip.lcu_write_regs(sm, self.loaded.program)
         # The residue is the first word the program reads: it seeds the CRC check.
         self.sm.put(RESIDUE)
 
@@ -59,5 +60,9 @@ class ManchRx(object):
 
     def read_frame(self, count):
         """Pop `count` payload words and the status word. Returns (payload, crc_ok)."""
-        words = [self.sm.get() for _ in range(count + 1)]
+        words = []
+        for _ in range(count + 1):
+            while self.sm.rx_fifo() == 0:  # get() does not block
+                self.idle()
+            words.append(self.sm.get())
         return parse_words(words)

@@ -33,8 +33,9 @@ def frame_words(payload):
 class ManchTx(object):
     """One Manchester TX on SM `sm` (default 0). Pin 14 is the line."""
 
-    def __init__(self, chip, sm=0, path=None):
+    def __init__(self, chip, sm=0, path=None, idle=None):
         self.chip = chip
+        self.idle = idle or (lambda: None)  # called while waiting: a PC test runs the chip here
         self.sm = chip.sm(sm)
         text = open(path or PROGRAM).read()
         self.loaded = chip.load(text, page=0, offset=0)
@@ -49,7 +50,7 @@ class ManchTx(object):
             pull_thresh=8,  # the OSR refills at each byte (see the program)
             autopull=False,
         )
-        chip.lcu_write_regs(sm, self.loaded)
+        chip.lcu_write_regs(sm, self.loaded.program)
 
     def start(self):
         self.sm.active(1)
@@ -61,5 +62,5 @@ class ManchTx(object):
         """Push the frame words. The TX FIFO holds 4 words, so this waits for room."""
         for w in frame_words(payload):
             while self.sm.tx_fifo() >= 4:
-                pass
+                self.idle()
             self.sm.put(w)

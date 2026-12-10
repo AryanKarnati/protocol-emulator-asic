@@ -1,0 +1,29 @@
+; lcu_usb_rx: USB low-speed (1.5 Mbit/s) data packet receiver, own program.
+; NOTES.md (in lcu_usb_tx/) has the algorithm, the FIFO formats, the pins and the limits.
+.program lcu_usb_rx
+.lcu rx=nrzi nrzi_ones=0 stuff_n=6 stuff_same=0 se0=1 crc_poly=0x8005 crc_width=16 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=rx rx_pin=4 rx_resync=1 idle_bits=3 clock=60M bitrate=1.5M  ; idle_bits=3: IDLE is not used here, and this clears pgasm's warning
+.wrap_target
+start:
+    pull block                ; the count of bytes after the PID: payload bytes + 2 CRC bytes
+    mov y, osr
+    wait 1 pin 4              ; the first K of the sync: CLR must not come earlier, or the DPLL
+                              ; samples the idle line and shifts the stream by a bit
+    set lcu, 26               ; CLR, STUFF_EN, RX_EN; the CRC is off
+    mov isr, null
+    in lcu, 8                 ; SYNC byte: not pushed
+    mov isr, null
+    in lcu, 8                 ; PID byte
+    push block
+    set lcu, 11               ; CRC_EN on: the payload and the CRC bytes
+loop: jmp y--, body
+    jmp done
+body: mov isr, null
+    in lcu, 8
+    push block
+    jmp loop
+done: mov isr, crc           ; the CRC register: 0xB001 for a good packet
+    push block
+    wait 1 pin 24             ; SE0 starts the end of packet
+    mov isr, pins            ; bit 24 SE0, bit 26 ERR
+    push block
+.wrap

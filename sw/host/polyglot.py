@@ -1606,7 +1606,9 @@ class PioSpiTransport(object):
 class SimTransport(object):
     """Speaks chip.md section 12 to `pgsim chip-serve` (CPython only)."""
 
-    def __init__(self, pgsim="pgsim", num_sms=3, imem_depth=64, sck_half=3, cs_setup=4, cs_gap=4, lcu=False):
+    def __init__(
+        self, pgsim="pgsim", num_sms=3, imem_depth=64, sck_half=3, cs_setup=4, cs_gap=4, lcu=False, loop=False
+    ):
         import subprocess
 
         # The defaults are the shipped chip: 3 SMs and a 64-word IMEM in two pages (HWCFG 0x20400304).
@@ -1619,7 +1621,7 @@ class SimTransport(object):
             str(num_sms),
             "--imem-depth",
             str(imem_depth),
-        ] + (["--lcu"] if lcu else []) + [
+        ] + (["--lcu"] if lcu else []) + (["--loop"] if loop else []) + [
             "--sck-half",
             str(sck_half),
             "--cs-setup",

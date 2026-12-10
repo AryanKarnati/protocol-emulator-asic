@@ -12,7 +12,7 @@
 ; bits [31:24]. The length is taken out of the top byte of ISR with OUT shifting left.
 
 .program lcu_manch_rx
-.lcu rx=manchester manch_inv=0 crc_poly=0x04C11DB7 crc_width=32 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=rx rx_pin=23 idle_bits=1 clock=60M bitrate=1M
+.lcu rx=manchester manch_inv=0 crc_poly=0x04C11DB7 crc_width=32 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=rx rx_pin=20 idle_bits=1 clock=60M bitrate=1M
 
 start:
     set lcu, 24             ; CLR and RX_EN, CRC_EN off: start of a frame
