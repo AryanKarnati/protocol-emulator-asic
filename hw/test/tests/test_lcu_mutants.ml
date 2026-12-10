@@ -1,0 +1,53 @@
+(* Every LCU mutant (Mutant_duts.lcu_names) must be caught by the LCU lockstep: the mutant DUT,
+   built with lcu = true, against the pgsim reference on the same LCU cases. The number of
+   cases needed to catch each mutant is printed, for the mutant table. The budget is
+   MUTANT_BUDGET cases per mutant (default 2000); lcu_stuff_due_half needs about 1400 cases
+   from seed 901, the others are caught within 60. The reference must pass the first cases. *)
+open Polyglot_lockstep
+
+let budget =
+  match Sys.getenv_opt "MUTANT_BUDGET" with
+  | Some s -> int_of_string s
+  | None -> 2000
+;;
+
+let run ~dut_of (case : Case.t) =
+  let num_sms = case.Case.num_sms in
+  let reference =
+    Dut.pgsim ~lcu:true (module Pgsim : Dut.PGSIM) ~name:"pgsim-ref" ~pads_from_pins_in:false
+      ~num_sms
+  in
+  Lockstep.run ~reference ~dut:(dut_of ~num_sms) case
+;;
+
+let pgsim_dut ~num_sms =
+  Dut.pgsim ~lcu:true (module Pgsim : Dut.PGSIM) ~name:"pgsim" ~pads_from_pins_in:true ~num_sms
+;;
+
+let () =
+  for i = 0 to 4 do
+    match run ~dut_of:pgsim_dut (Gen.generate_lcu_one ~seed:900 i) with
+    | Lockstep.Pass _ -> ()
+    | Lockstep.Fail f -> failwith ("reference mismatch on LCU case " ^ string_of_int i ^ "\n" ^ Lockstep.report f)
+  done;
+  List.iter
+    (fun name ->
+      let dut_of ~num_sms =
+        match Polyglot_mutant_duts.Mutant_duts.make ~lcu:true name ~num_sms with
+        | Some d -> d
+        | None -> failwith ("no mutant " ^ name)
+      in
+      let caught_at = ref None in
+      let i = ref 0 in
+      while !caught_at = None && !i < budget do
+        (match run ~dut_of (Gen.generate_lcu_one ~seed:901 !i) with
+         | Lockstep.Fail _ -> caught_at := Some !i
+         | Lockstep.Pass _ -> ());
+        incr i
+      done;
+      match !caught_at with
+      | Some k -> Printf.printf "mutant %-24s caught at LCU case %d\n" name k
+      | None -> failwith ("LCU mutant not caught in " ^ string_of_int budget ^ " cases: " ^ name))
+    Polyglot_mutant_duts.Mutant_duts.lcu_names;
+  print_endline "lcu mutants: all caught"
+;;

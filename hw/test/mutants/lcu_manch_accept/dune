@@ -1,0 +1,12 @@
+(rule
+ (targets pgsim.ml)
+ (deps ../../../../sw/pgsim/pgsim.ml)
+ (action
+  (run %{exe:../tool/mutate.exe} ../../../../sw/pgsim/pgsim.ml pgsim.ml "64 * lc.t_cnt > 3 * per in" "64 * lc.t_cnt > 2 * per in")))
+
+(rule (targets pgsim.mli) (deps ../../../../sw/pgsim/pgsim.mli) (action (copy ../../../../sw/pgsim/pgsim.mli pgsim.mli)))
+
+(library
+ (name pgsim_mut_lcu_manch_accept)
+ (modules pgsim)
+ (libraries polyglot_isa))

@@ -106,8 +106,8 @@ let lcu_word_g =
     [ 0.35, G.map (int_g 1 32) ~f:(fun n -> Isa.encode (Isa.In { delay_side = 0; source = In_lcu; bit_count = n }))
     ; 0.25, G.map (pick [ Isa.Op_none; Op_invert ]) ~f:(fun op ->
         Isa.encode (Isa.Mov { delay_side = 0; dest = Mov_osr; op; source = Ms_crc }))
-    ; 0.15, G.map (int_g 0 31) ~f:(fun imm -> Isa.encode (Isa.Set { delay_side = 0; dest = Set_lcu; data = imm }))
-    ; 0.25, ret (Isa.encode (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 }))
+    ; 0.30, G.map (int_g 0 31) ~f:(fun imm -> Isa.encode (Isa.Set { delay_side = 0; dest = Set_lcu; data = imm }))
+    ; 0.30, ret (Isa.encode (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 }))
     ]
 
 (* One program word. Reserved words are the LCU encodings too, which are only reserved when the
@@ -117,9 +117,9 @@ let prog_word_g ~len ~lcu =
   if lcu
   then
     weighted
-      [ 0.9, G.map (instr_g ~len) ~f:Isa.encode
+      [ 0.6, G.map (instr_g ~len) ~f:Isa.encode
       ; 0.02, pick reserved_words
-      ; 0.08, lcu_word_g
+      ; 0.38, lcu_word_g
       ]
   else
     weighted
@@ -412,7 +412,7 @@ let lcu_frame_events ~pin ~per ~start ~code (idle, segs) : (int * Case.event) li
   List.rev !evs
 ;;
 
-let lcu_stim_g ~num_sms : (int * Case.event) list G.t =
+let lcu_stim_g ~num_sms ~cycles : (int * Case.event) list G.t =
   let ( let* ) x f = bind x f in
   let* pin = int_g 0 7 in
   let* per = G.map (int_g 16 24) ~f:(fun k -> 2 * k) in
@@ -468,7 +468,18 @@ let lcu_stim_g ~num_sms : (int * Case.event) list G.t =
         evs)
       frames
   in
-  ret (setup @ enables @ frame_evs)
+  (* Forced IN PINS, 32, on every cycle of a random window on random SMs: the pins (including the
+     virtual pins 24 to 28 of lcu.md 4.7, e.g. STUFF_DUE) are sampled into ISR, which the lockstep
+     compares every cycle, so a pin that is high for one cycle still reaches the comparison. *)
+  let* wstart = int_g 20 (max 20 (cycles - 1)) in
+  let* wlen = int_g 64 200 in
+  let* samples =
+    G.all
+      (List.init (min wlen (max 0 (cycles - wstart))) (fun k ->
+         let* sm = int_g 0 (num_sms - 1) in
+         ret (wstart + k, Case.Instr_write (sm, Isa.encode (Isa.In { delay_side = 0; source = In_pins; bit_count = 32 })))))
+  in
+  ret (setup @ enables @ frame_evs @ samples)
 ;;
 
 (* ------------------------------------------------------------------------------------ *)
@@ -506,7 +517,7 @@ let case_g_with ~lcu : Case.t G.t =
     bind (int_g 0 2) (fun k -> G.map (G.all (List.init k (fun _ -> episode_g ~len ~cycles))) ~f:List.concat)
   in
   let* events = events_g ~lcu ~len ~cycles in
-  let+ lcu_ev = if lcu then lcu_stim_g ~num_sms else ret [] in
+  let+ lcu_ev = if lcu then lcu_stim_g ~num_sms ~cycles else ret [] in
   let imem = Array.make Case.imem_words 0 in
   List.iteri (fun i w -> imem.(i) <- w) prog;
   List.iteri (fun i w -> imem.(32 + i) <- w) prog1;
