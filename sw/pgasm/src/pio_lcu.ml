@@ -3,11 +3,12 @@
    The register layouts are docs/lcu.md 2 (LCU_CFG, LCU_POLY, LCU_RXCFG) and DESIGN.md 10.1.
    The CRC hardware form of lcu.md 5 is computed here from the catalogue polynomial, width,
    refin/refout and init: a reflected CRC takes the reversed polynomial right-aligned, a
-   normal one takes the polynomial left-aligned. PERIOD is clock / bit rate in 16.4 fixed
-   point, rounded to the nearest 1/16 cycle with ties up.
+   normal one takes it left-aligned. PERIOD is clock / bit rate in 16.4 fixed point, rounded
+   to the nearest 1/16 cycle with ties up.
 
-   The directive's keys are listed in docs/isa.md. Everything the hardware cannot do is an
-   error here, with the key named and the location of the key. *)
+   The keys are documented in docs/isa.md 6. Everything the hardware cannot do is an error
+   here, with the key named and the location of the key. Things that assemble but are almost
+   certainly wrong are warnings (or notes, for IDLE, which cannot be relied on). *)
 
 open Core
 open Pio_lex
@@ -18,7 +19,8 @@ type regs =
   ; rxcfg : int (** LCU_RXCFG: RX_PIN in 4:0, PERIOD in 27:8 *)
   ; period : int (** PERIOD in 16.4, the field value *)
   ; period_rounded : bool (** clock / bit rate is not exactly a multiple of 1/16 cycle *)
-  ; warnings : string list (** things that assemble but are probably wrong *)
+  ; warnings : string list (** assembles, but probably wrong *)
+  ; notes : string list (** receive configurations where a feature cannot be relied on *)
   }
 
 let keys =
@@ -58,22 +60,58 @@ let parse_uint s : int option =
   | _ -> None
 ;;
 
-(* A bit rate or clock: a plain integer, or with a k (x1000) or M (x1000000) suffix. *)
+(* Clock and bit rate. Units of 1e-6 Hz, so that a fraction stays exact:
+   - decimal digits with an optional fraction of 1 to 6 digits ("60", "1.5", "60.000001"),
+     with an optional suffix k (x 1e3) or M (x 1e6): "1500k", "1.5M";
+   - or a 0x hexadecimal integer, without a suffix.
+   Up to 1e9 Hz. Returns None for anything else. docs/isa.md 6 states the same. *)
+let micro_max = 1_000_000_000_000_000 (* 1e9 Hz in micro-Hz *)
+
 let parse_hz s : int option =
-  let n = String.length s in
-  let scale, digits =
-    if n > 1 && Char.equal s.[n - 1] 'k'
-    then 1_000, String.sub s ~pos:0 ~len:(n - 1)
-    else if n > 1 && Char.equal s.[n - 1] 'M'
-    then 1_000_000, String.sub s ~pos:0 ~len:(n - 1)
-    else 1, s
-  in
-  if String.is_empty digits || not (String.for_all digits ~f:Char.is_digit)
-  then None
+  let lw = String.lowercase s in
+  if String.is_prefix lw ~prefix:"0x"
+  then (
+    let d = String.drop_prefix lw 2 in
+    let is_hex c = Char.is_digit c || Char.between c ~low:'a' ~high:'f' in
+    if (not (String.is_empty d)) && String.for_all d ~f:is_hex
+    then (
+      match Int.of_string_opt ("0x" ^ d) with
+      | Some n when n >= 1 && n <= 1_000_000_000 -> Some (n * 1_000_000)
+      | _ -> None)
+    else None)
   else (
-    match Int.of_string_opt digits with
-    | Some v when v <= 1_000_000_000_000 -> Some (v * scale)
-    | _ -> None)
+    let n = String.length s in
+    let mult, body =
+      if n > 1 && Char.equal s.[n - 1] 'k'
+      then 1_000, String.sub s ~pos:0 ~len:(n - 1)
+      else if n > 1 && Char.equal s.[n - 1] 'M'
+      then 1_000_000, String.sub s ~pos:0 ~len:(n - 1)
+      else 1, s
+    in
+    let int_part, frac =
+      match String.lsplit2 body ~on:'.' with
+      | Some (i, f) -> i, Some f
+      | None -> body, None
+    in
+    let digits str = (not (String.is_empty str)) && String.for_all str ~f:Char.is_digit in
+    if not (digits int_part)
+    then None
+    else (
+      let frac_ok =
+        match frac with
+        | None -> true
+        | Some f -> digits f && String.length f <= 6
+      in
+      match Int.of_string_opt int_part with
+      | Some i when frac_ok && i <= 1_000_000_000 ->
+        let frac_u =
+          match frac with
+          | None -> 0
+          | Some f -> Int.of_string (f ^ String.make (6 - String.length f) '0')
+        in
+        let micro = ((i * 1_000_000) + frac_u) * mult in
+        if micro >= 1 && micro <= micro_max then Some micro else None
+      | _ -> None))
 ;;
 
 (* Reverse the low [w] bits of [x]. *)
@@ -106,6 +144,7 @@ let compile (kvs : (loc * string * string) list) : regs =
       err loc (sprintf ".lcu: key '%s' is given twice (first at %s)" key (loc_to_string oloc))
     | None -> Hashtbl.set tbl ~key ~data:(loc, v));
   let find key = Hashtbl.find tbl key in
+  let given key = Option.is_some (find key) in
   let key_error key loc what = err loc (sprintf ".lcu %s: %s" key what) in
   (* A number from lo to hi, or the default when the key is absent. *)
   let num key ~lo ~hi ~default =
@@ -137,9 +176,22 @@ let compile (kvs : (loc * string * string) list) : regs =
   let se0 = bit "se0" in
   let rx_resync = bit "rx_resync" in
   let idle_bits = num "idle_bits" ~lo:0 ~hi:7 ~default:0 in
-  let rx_pin = num "rx_pin" ~lo:0 ~hi:31 ~default:0 in
+  (* RX_PIN 24 to 31 are virtual pins that read 0: the receiver cannot read them (lcu.md 4.6). *)
+  let rx_pin =
+    match find "rx_pin" with
+    | None -> 0
+    | Some (loc, v) ->
+      (match parse_uint v with
+       | Some n when n >= 0 && n <= 23 -> n
+       | Some n when n >= 24 && n <= 31 ->
+         key_error
+           "rx_pin"
+           loc
+           (sprintf "%d is a virtual pin, which reads 0 (docs/lcu.md 4.6), so it cannot be the receive pin" n)
+       | _ -> key_error "rx_pin" loc (sprintf "'%s' must be a number from 0 to 31" v))
+  in
   (* CRC. Any CRC key needs crc_poly and crc_width, so the hardware form is defined. *)
-  let crc_given = List.filter crc_keys ~f:(fun k -> Option.is_some (find k)) in
+  let crc_given = List.filter crc_keys ~f:given in
   let crc_dir, width_field, poly_hw, refin, init_ones =
     match crc_given with
     | [] -> 0, 0, 0, 0, 0
@@ -156,12 +208,7 @@ let compile (kvs : (loc * string * string) list) : regs =
         match parse_uint v with
         | Some p when p lsr w = 0 -> p
         | Some p ->
-          err
-            loc
-            (sprintf
-               ".lcu crc_poly: 0x%X does not fit in crc_width %d bits"
-               p
-               w)
+          err loc (sprintf ".lcu crc_poly: 0x%X does not fit in crc_width %d bits" p w)
         | None -> key_error "crc_poly" loc (sprintf "'%s' is not a number" v)
       in
       let refin = bit "crc_refin" in
@@ -211,7 +258,8 @@ let compile (kvs : (loc * string * string) list) : regs =
       in
       crc_dir, w - 1, poly_hw, refin, init_ones
   in
-  (* Timing. PERIOD = clock / bit rate, in 16.4, rounded to the nearest 1/16 with ties up. *)
+  (* Timing. PERIOD = clock / bit rate, in 16.4, rounded to the nearest 1/16 with ties up.
+     Both are in micro-Hz, which cancels in the ratio. *)
   let hz key =
     match find key with
     | None ->
@@ -220,8 +268,15 @@ let compile (kvs : (loc * string * string) list) : regs =
         (sprintf ".lcu: %s is required, because PERIOD is the bit time in clock cycles" key)
     | Some (loc, v) ->
       (match parse_hz v with
-       | Some n when n > 0 -> n
-       | _ -> key_error key loc (sprintf "'%s' must be a positive number of Hz or bit/s" v))
+       | Some n -> n
+       | None ->
+         key_error
+           key
+           loc
+           (sprintf
+              "'%s' must be a positive number of Hz or bit/s: decimal with an optional \
+               fraction of up to 6 digits and an optional k or M suffix, or 0x hex; at most 1e9"
+              v))
   in
   let clock = hz "clock" in
   let bitrate = hz "bitrate" in
@@ -232,11 +287,11 @@ let compile (kvs : (loc * string * string) list) : regs =
     err
       first_loc
       (sprintf
-         ".lcu: PERIOD is %.4f cycles per bit (clock %d Hz, bitrate %d bit/s), outside \
+         ".lcu: PERIOD is %.4f cycles per bit (clock %g Hz, bitrate %g bit/s), outside \
           2.0 to 65535.9375 (the 16.4 range of LCU_RXCFG)"
          (Float.of_int period /. 16.0)
-         clock
-         bitrate);
+         (Float.of_int clock /. 1e6)
+         (Float.of_int bitrate /. 1e6));
   let cfg =
     tx
     lor (nrzi_ones lsl 2)
@@ -253,28 +308,97 @@ let compile (kvs : (loc * string * string) list) : regs =
     lor (rx_resync lsl 20)
     lor (idle_bits lsl 21)
   in
-  (* IDLE is 16*I >= (IDLE_BITS+1)*2*PERIOD (lcu.md 4.7), so its window is 2*(IDLE_BITS+1)
-     bit times. With stuffing on, a run of STUFF_N equal bits can be that long without an
-     edge, so a window no longer than STUFF_N fires in the middle of a frame (CAN with
-     STUFF_N 5 and IDLE_BITS 1: 5 equal bits and a stuff bit). docs/isa.md 6.3. *)
-  let window = 2 * (idle_bits + 1) in
-  let warnings =
-    if stuff_n > 0 && window <= stuff_n
+  (* Warnings and notes (docs/isa.md 6.3, 6.4). *)
+  let line_name = function
+    | 0 -> "nrz"
+    | 1 -> "nrzi"
+    | _ -> "manchester"
+  in
+  (* IDLE. It asserts after W = 2*(IDLE_BITS+1) DPLL wraps (bit periods) with no edge (lcu.md
+     4.7). The gap is the longest legal run of bit times without an edge in the received
+     line code: None when unbounded. A window that is no longer than the gap plus a margin can
+     assert in the middle of a frame. The margin is 0 with RX_RESYNC (the count is then exact)
+     and 1 without (the phase runs free, so IDLE can come up to one bit early). Only receive
+     configurations are checked. *)
+  let crc_rx =
+    match find "crc_dir" with
+    | Some (_, v) -> String.equal (String.lowercase v) "rx"
+    | None -> false
+  in
+  let receives =
+    given "idle_bits" || given "rx" || given "se0" || given "rx_resync" || crc_rx
+  in
+  let gap =
+    (* Manchester has an edge in every bit, stuffed or not. *)
+    if rx = 2
+    then Some 1
+    else if stuff_n = 0
+    then None
+    else if rx = 1
     then
-      [ sprintf
-          "IDLE_BITS=%d gives an idle window of %d bit times, not longer than STUFF_N=%d, \
-           so IDLE can assert in the middle of a stuffed frame (docs/isa.md 6.3)"
-          idle_bits
-          window
-          stuff_n
+      if stuff_same = 1 || nrzi_ones = 0 then Some (stuff_n + 1) else None
+    else if stuff_same = 1
+    then Some stuff_n
+    else None
+  in
+  let margin = if rx_resync = 1 then 0 else 1 in
+  let window = 2 * (idle_bits + 1) in
+  let idle_warnings, idle_notes =
+    if not receives
+    then [], []
+    else (
+      match gap with
+      | None ->
+        ( []
+        , [ sprintf
+              "IDLE cannot be relied on: rx=%s with stuff_n=%d has no bound on the run \
+               without an edge (docs/isa.md 6.3)"
+              (line_name rx)
+              stuff_n
+          ] )
+      | Some g when window <= g + margin ->
+        ( [ sprintf
+              "IDLE_BITS=%d gives an idle window of %d bit times, not longer than the \
+               longest run without an edge (%d bit times for rx=%s, stuff_n=%d, stuff_same=%d%s) \
+               plus the margin of %d, so IDLE can assert in the middle of a frame (docs/isa.md 6.3)"
+              idle_bits
+              window
+              g
+              (line_name rx)
+              stuff_n
+              stuff_same
+              (if rx = 1 then sprintf ", nrzi_ones=%d" nrzi_ones else "")
+              margin
+          ]
+        , [] )
+      | Some _ -> [], [])
+  in
+  let other_warnings =
+    List.concat
+      [ (if se0 = 1 && rx_pin = 23
+         then
+           [ "rx_pin 23 with se0=1: the SE0 partner is pin 24, a virtual pin that reads 0, \
+              so SE0 never asserts (docs/isa.md 6.4)"
+           ]
+         else [])
+      ; (if given "stuff_same" && stuff_n = 0
+         then [ "stuff_same has no effect when stuff_n is 0" ]
+         else [])
+      ; (if given "nrzi_ones" && tx <> 1 && rx <> 1
+         then [ "nrzi_ones has no effect: neither tx nor rx is nrzi" ]
+         else [])
+      ; (match find "crc_poly" with
+         | Some (_, v) when Option.equal Int.equal (parse_uint v) (Some 0) ->
+           [ "crc_poly 0: the CRC has no feedback taps and is a plain shift register" ]
+         | _ -> [])
       ]
-    else []
   in
   { cfg
   ; poly = poly_hw
   ; rxcfg = rx_pin lor (period lsl 8)
   ; period
   ; period_rounded
-  ; warnings
+  ; warnings = idle_warnings @ other_warnings
+  ; notes = idle_notes
   }
 ;;

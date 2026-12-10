@@ -41,9 +41,11 @@ Two more pieces of the LCU are not syntax, but programs use them:
 
 ## 3. `mov dst, crc`, `mov dst, ~crc`, `mov dst, ::crc`
 
-- **Syntax.** The destination is any MOV destination that pioasm has. The source is `crc`. The
-  operation is `~` (or `!`) for invert, `::` for bit-reverse, or none. This is the same operand
-  order as pioasm's MOV (`mov osr, ~crc`).
+- **Syntax.** The destination is any MOV destination that pioasm 2.3.1 accepts for PIO version 0
+  (`pins`, `x`, `y`, `exec`, `pc`, `isr`, `osr`). `mov pindirs` and `mov rxfifo` are PIO version 1
+  forms, and pgasm rejects them for version 0, as pioasm does. The source is `crc`. The operation
+  is `~` (or `!`) for invert, `::` for bit-reverse, or none. This is the same operand order as
+  pioasm's MOV (`mov osr, ~crc`).
 - **Semantics.** lcu.md §4.2: the source is the CRC register at the start of the cycle.
 - **Text.** The JSON text is `mov    x, ~crc` and so on.
 
@@ -60,16 +62,18 @@ Two more pieces of the LCU are not syntax, but programs use them:
   | `rx` | 3 | RX_EN |
   | `clr` | 4 | CLR (a pulse) |
 
-  The names are case-insensitive. A name may appear once. Names cannot be mixed with numbers
-  in one operand (`crc | 4` is an error), so use `crc | 4` as `set lcu, 5` or as `set lcu,
-  crc | rx`. `tx` and `rx` are also FIFO keywords, and they work as bit names here.
+  The names are case-insensitive, and a name may appear once. Names cannot be mixed with
+  numbers in one operand: `set lcu, crc | 4` is an error. Write `set lcu, 5` for the number, or
+  `set lcu, crc | rx` for the names. `tx` and `rx` are also FIFO keywords, and they work as bit
+  names here.
 - **Semantics.** lcu.md §4.1. Every `set lcu` writes all four enable bits from `imm`[3:0], so a
   bit that is not named becomes 0. `set lcu, clr` therefore turns every enable off, and
   `set lcu, crc | stuff | tx | rx | clr` turns every enable on and clears the LCU state.
-- **CLR** (lcu.md §4.0) resets the RX decoder, the TX line state and the runs, and the staging
-  register and ERR. It does not change the configuration, the enable bits or the CRC except
-  to set the CRC to its initial value. Programs use it at the start of a frame, not in the middle
-  (lcu.md §4.1, notes):
+- **CLR** is the bit 4 of the operand. CLR itself resets the CRC to its initial value, the RX
+  decoder (NRZI level, DPLL phase, runs, Manchester arming), the TX line state and runs, the
+  staging register and ERR (lcu.md §4.0). It does not change the configuration. The enable bits
+  are written by the enclosing `set lcu`, not by CLR (lcu.md §4.1). Programs use CLR at the
+  start of a frame, not in the middle (lcu.md §4.1, notes):
   - To start the CRC after a header, `set lcu, clr` with CRC_EN = 0 at the start of the frame,
     then `set lcu, crc | …` with CRC_EN = 1 and no `clr`. The CRC holds its initial value while
     CRC_EN = 0.
@@ -91,6 +95,10 @@ Two more pieces of the LCU are not syntax, but programs use them:
   - `wrapTarget`, `wrap` and every JMP target stay relative to the first instruction of the
     program, as pioasm writes them. The loader adds the load offset to them (pico-sdk's rule),
     and the hardware reads them within the page. A page changes none of these numbers.
+- **Origin bounds.** With `.page`, `.origin` is an offset within the page, so it must be 0 to 31,
+  and the origin plus the instruction count must be at most 32. Both are checked at assembly
+  time: `.page: .origin N is outside the 32-word page (0 to 31)`, and `.page: a program of N
+  instructions at .origin M runs past the end of its page`.
 - **Errors.** `.page must be 0 or 1, not N`; `.page was already specified at …`;
   `.page must precede any program instructions`; `.page is invalid outside of a program`.
 
@@ -103,8 +111,16 @@ it on a 32-word chip.
 The keys are read left to right, with blanks or commas between them. A comment after `;` or
 `//` is ignored. Several `.lcu` lines in one program accumulate, and a key may appear only once.
 
-Values are decimal, `0x` hexadecimal or `0b` binary, up to 32 bits. A bit rate or a clock may
-also use a `k` (× 1000) or `M` (× 1 000 000) suffix, as in `bitrate=1500k` or `clock=60M`.
+Integer values are decimal, `0x` hexadecimal or `0b` binary, up to 32 bits (`crc_poly`,
+`crc_init` and the small fields). `clock` and `bitrate` take exactly this syntax, and nothing else:
+
+- decimal digits, with an optional fraction of 1 to 6 digits (`60`, `1.5`, `0.000001`);
+- then an optional suffix `k` (× 1 000) or `M` (× 1 000 000), as in `1500k`, `1.5M`, `60M`;
+- or a `0x` hexadecimal integer with no suffix, as in `0x3D0900`.
+
+A leading dot (`.5M`), an exponent (`1e6`), a suffix other than `k` or `M` (`2G`), a fraction of
+more than 6 digits, a value of 0, or a value above 1 000 000 000 Hz (1e9) is an error. The value
+is exact to 1e-6 Hz, so the PERIOD of `clock=1.5M bitrate=1500k` is exact.
 
 | Key | Value | Default | Register field |
 | --- | --- | --- | --- |
@@ -122,7 +138,7 @@ also use a `k` (× 1000) or `M` (× 1 000 000) suffix, as in `bitrate=1500k` or 
 | `crc_refin` | 0 or 1 | 0 | CRC_REFLECT, [18] |
 | `crc_refout` | 0 or 1, equal to `crc_refin` | 0 | (none: the hardware has one reflect bit) |
 | `crc_init` | `0`, `ones`, or the all-ones value of the width | 0 | CRC_INIT_ONES, [19] |
-| `rx_pin` | 0 to 31 | 0 | RX_PIN, `LCU_RXCFG`[4:0] |
+| `rx_pin` | 0 to 23 | 0 | RX_PIN, `LCU_RXCFG`[4:0]. 24 to 31 are virtual pins that read 0, so they are an error (§6.4) |
 | `clock` | Hz, required | (none) | PERIOD, with `bitrate` |
 | `bitrate` | bit/s, required | (none) | PERIOD, with `clock` |
 | `rx_resync` | 0 or 1 | 0 | RX_RESYNC, [20] |
@@ -162,23 +178,46 @@ so the value is in units of 1/16 cycle. A non-exact value gets a warning from th
 The field must lie in `2.0` to `65535.9375` cycles, the raw values 32 to 1048575. Examples at
 60 MHz: USB low speed (1.5 Mbit/s) is 40.0; 10BASE-T (10 Mbit/s) is 6.0.
 
-### 6.3 IDLE_BITS and the window
+### 6.3 IDLE_BITS, the window and the gap
 
-IDLE asserts when `I ≥ (IDLE_BITS + 1) · 2` (lcu.md §4.7), where I counts DPLL wraps, which
-are bit periods, since the last edge (lcu.md §4.6, ruling 13). So the idle window is
-`2 · (IDLE_BITS + 1)` bit times. With RX_RESYNC (§6) every edge restarts the phase, and the count
-is exact in whole bit periods. Without RX_RESYNC the phase runs free, and IDLE can assert up to
-one bit period early. A program that depends on the exact end of a frame sets RX_RESYNC. With stuffing on, a run of `STUFF_N` equal bits can be that long
-with no edge, so a window no longer than `STUFF_N` can assert in the middle of a stuffed frame.
-For CAN (STUFF_N 5) IDLE_BITS 1 gives a 4-bit window, and it fires after five equal bits plus the
-stuff bit. `.lcu` warns about this:
+IDLE asserts after `W = 2 · (IDLE_BITS + 1)` DPLL wraps with no edge (lcu.md §4.6, ruling 13;
+§4.7). A wrap is one bit period, so W is in bit times. Whether IDLE can be trusted depends on
+the longest run the received line code can have without an edge, the gap G in bit times:
 
-```
-warning: program P: IDLE_BITS=1 gives an idle window of 4 bit times, not longer than STUFF_N=5, ...
-```
+| Receive line code (`rx`) | Stuffing | G (bit times) |
+| --- | --- | --- |
+| any | `stuff_n` = 0 | unbounded |
+| `manchester` | any | 1 (a mid-bit edge in every bit) |
+| `nrzi` | `stuff_same` = 1 | N + 1 |
+| `nrzi` | `stuff_same` = 0 and `nrzi_ones` = 0 (USB, HDLC) | N + 1 |
+| `nrzi` | `stuff_same` = 0 and `nrzi_ones` = 1 | unbounded |
+| `nrz` (or 3) | `stuff_same` = 1 (CAN) | N |
+| `nrz` (or 3) | `stuff_same` = 0 | unbounded |
 
-The check is `stuff_n > 0` and `2 · (idle_bits + 1) ≤ stuff_n`. The warning is advisory: the
-program still assembles.
+N is `stuff_n`. The margin M is 0 with `rx_resync` (the count is then exact in whole bit
+periods) and 1 without it (the phase runs free, so IDLE can assert up to one bit period early).
+
+- If G is bounded and `W ≤ G + M`, IDLE can assert in the middle of a frame. `.lcu` warns:
+  `warning: program P: IDLE_BITS=1 gives an idle window of 4 bit times, not longer than the
+  longest run without an edge (5 bit times for rx=nrz, stuff_n=5, stuff_same=1) plus the margin
+  of 1, so IDLE can assert in the middle of a frame (docs/isa.md 6.3)`.
+  For CAN (N = 5, `rx_resync` set) IDLE_BITS 1 warns and IDLE_BITS 2 does not.
+- If G is unbounded, IDLE cannot be used as an end-of-frame signal for that configuration, and
+  `.lcu` prints a note, not a warning: `note: program P: IDLE cannot be relied on: …`.
+- The checks apply only to a receiving configuration: one that gives at least one of
+  `idle_bits`, `rx`, `se0`, `rx_resync`, or `crc_dir = rx`. A TX-only program gets neither the
+  warning nor the note. A Manchester receiver has G = 1 whatever `stuff_n` is.
+
+For USB low speed (`rx=nrzi`, `stuff_n=6`, `nrzi_ones=0`, G = 7) IDLE_BITS 2 warns, IDLE_BITS 3
+is quiet with `rx_resync` and warns without it.
+
+### 6.4 The receive pin and SE0
+
+- `rx_pin` is 0 to 23. Pins 24 to 31 are virtual pins that the receiver reads as 0 (lcu.md
+  §4.6), so `rx_pin` 24 to 31 is an error.
+- `se0=1` watches `rx_pin + 1` as well (lcu.md §4.7, pin 24). With `rx_pin` 23 the partner is
+  the virtual pin 24, which reads 0, so SE0 never asserts. `.lcu` warns for that. Use a real
+  pin pair, such as `rx_pin` 22 with D- on 23.
 
 ## 7. LCU status pins and program notes
 
@@ -250,6 +289,11 @@ Every error names the line and column. The messages are:
   refin must equal refout.
 - `.lcu crc_init: 'V' is neither 0 nor all ones within crc_width W bits`.
 - `.lcu: PERIOD is X cycles per bit (…), outside 2.0 to 65535.9375`.
+- `.lcu rx_pin: 24 is a virtual pin, which reads 0 …`: `rx_pin` 24 to 31.
+- `.lcu clock: 'V' must be a positive number of Hz or bit/s: …`: the syntax of §6 (fraction,
+  suffix, hex, range), which also covers `bitrate`.
+- `.page: .origin N is outside the 32-word page (0 to 31)`;
+  `.page: a program of N instructions at .origin M runs past the end of its page` (§5).
 - `.lcu is invalid outside of a program`; `.page is invalid outside of a program`.
 
 Warnings go to stderr and do not stop the assembly:
@@ -259,10 +303,25 @@ Warnings go to stderr and do not stop the assembly:
 - `warning: program P: PERIOD is not exact in 16.4; rounded …` (§6.2).
 - `warning: program P: .page and .lcu are not written by -o FORMAT (use -o json)`, for the other
   output formats (§9).
+- `warning: program P: stuff_same has no effect when stuff_n is 0`;
+  `… nrzi_ones has no effect: neither tx nor rx is nrzi`; `… crc_poly 0: the CRC has no feedback
+  taps …`; `… rx_pin 23 with se0=1 …` (§6.4).
+- `note: program P: IDLE cannot be relied on: …` (§6.3), a note for an unbounded gap.
 
-The rules of lcu.md §6 are the source of these checks. Nothing here is a hardware limit that
-the assembler does not check: the hardware fields are range-checked by the assembler, and the
-rest of the register values are the hardware's own.
+The rules of lcu.md §6 are the source of these checks. Every `.lcu` field is range-checked, and
+the errors above are the ones the assembler makes. It does not check the following; they are
+the program's to get right:
+
+- `tx_diff` against OUT_COUNT: a program with TX_DIFF set should use OUT_COUNT 2 (lcu.md §4.4).
+  The assembler does not compare them.
+- CRC_EN set in a program with no CRC keys: the CRC then runs with the width-1, POLY-0 values
+  of §6, and the assembler does not say so.
+- Whether a frame's timing fits the bit rate, or whether a protocol's programs decode each
+  other's frames. That is what the tests of block 5 check.
+
+Cheap warnings (stderr, not errors): `stuff_same` with `stuff_n` 0 (no effect); `nrzi_ones`
+when neither `tx` nor `rx` is `nrzi` (no effect); `crc_poly` 0 (the CRC has no taps); `rx_pin`
+23 with `se0` (§6.4); and the IDLE warning and note (§6.3).
 
 ## 11. Not in this syntax
 

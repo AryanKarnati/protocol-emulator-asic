@@ -162,6 +162,15 @@ let () =
   expect_error "page outside a program" ".page 1\n" "invalid outside of a program"
 ;;
 
+(* .page with .origin: the origin is an offset in the page; origin + length must fit in 32 *)
+let () =
+  expect_error ".origin 32 with .page" (prog [ ".page 1"; ".origin 32"; "nop" ]) ".origin 32 is outside the 32-word page";
+  expect_error ".origin 30 with 3 instructions"
+    (prog [ ".page 0"; ".origin 30"; "nop"; "nop"; "nop" ]) "runs past the end of its page";
+  let p = one (prog [ ".page 1"; ".origin 30"; "nop"; "nop" ]) in
+  check "origin 30 with 2 instructions fits" (p.origin = 30 && Option.equal Int.equal p.page (Some 1))
+;;
+
 (* ---------- 4. .lcu: the five rows of docs/lcu.md 5 ---------- *)
 
 type row =
@@ -420,20 +429,106 @@ let () =
   | None -> ()
 ;;
 
-(* IDLE_BITS against STUFF_N: the idle window is 2*(IDLE_BITS+1) bit times. *)
+(* IDLE: window W = 2*(IDLE_BITS+1) bit times against the longest run without an edge
+   (the gap, docs/isa.md 6.3), margin 0 with RX_RESYNC and 1 without. Only receive configs. *)
+let lcu_regs text =
+  match (one (".program t\n.lcu " ^ text ^ "\nnop\n")).lcu with
+  | Some r -> r
+  | None -> failwith "no lcu"
+;;
+
+let warns text = (lcu_regs text).warnings
+let notes text = (lcu_regs text).notes
+let clk = "clock=60M bitrate=1500k"
+
+(* PERIOD raw value of a .lcu, checked as an exact field. *)
+let check_period_raw name text want =
+  let r = lcu_regs text in
+  check (sprintf "%s: PERIOD raw %d, got %d" name want (r.rxcfg lsr 8)) (r.rxcfg lsr 8 = want)
+;;
+
+
 let () =
-  let warns text =
-    match (one (".program t\n.lcu " ^ text ^ "\nnop\n")).lcu with
-    | Some r -> r.warnings
-    | None -> failwith "no lcu"
+  let w name text want =
+    check (sprintf "%s: %d warnings, want %d" name (List.length (warns text)) want)
+      (List.length (warns text) = want)
   in
-  let base = "clock=60M bitrate=1500k" in
-  check "CAN idle_bits=1 with stuff_n=5 warns" (List.length (warns ("stuff_n=5 idle_bits=1 " ^ base)) = 1);
-  check "CAN idle_bits=0 with stuff_n=5 warns" (List.length (warns ("stuff_n=5 idle_bits=0 " ^ base)) = 1);
-  check "CAN idle_bits=2 (window 6) does not warn" (List.is_empty (warns ("stuff_n=5 idle_bits=2 " ^ base)));
-  check "idle_bits=1 without stuffing does not warn" (List.is_empty (warns ("idle_bits=1 " ^ base)));
-  check "USB idle_bits=2 (window 6, stuff_n 6) warns" (List.length (warns ("stuff_n=6 idle_bits=2 " ^ base)) = 1);
-  check "USB idle_bits=3 (window 8) does not warn" (List.is_empty (warns ("stuff_n=6 idle_bits=3 " ^ base)))
+  w "USB N=6 NRZI IDLE_BITS=2 with resync warns" ("rx=nrzi stuff_n=6 idle_bits=2 rx_resync=1 " ^ clk) 1;
+  w "USB N=6 NRZI IDLE_BITS=2 without resync warns" ("rx=nrzi stuff_n=6 idle_bits=2 " ^ clk) 1;
+  w "USB N=6 NRZI IDLE_BITS=3 with resync is quiet" ("rx=nrzi stuff_n=6 idle_bits=3 rx_resync=1 " ^ clk) 0;
+  w "USB N=6 NRZI IDLE_BITS=3 without resync warns" ("rx=nrzi stuff_n=6 idle_bits=3 " ^ clk) 1;
+  w "HDLC N=5 NRZI IDLE_BITS=2 warns" ("rx=nrzi stuff_n=5 idle_bits=2 " ^ clk) 1;
+  w "HDLC N=7 NRZI IDLE_BITS=3 warns" ("rx=nrzi stuff_n=7 idle_bits=3 " ^ clk) 1;
+  w "CAN N=5 NRZ IDLE_BITS=1 warns" ("rx=nrz stuff_n=5 stuff_same=1 idle_bits=1 " ^ clk) 1;
+  w "CAN N=5 NRZ IDLE_BITS=2 with resync is quiet" ("rx=nrz stuff_n=5 stuff_same=1 idle_bits=2 rx_resync=1 " ^ clk) 0;
+  w "Manchester IDLE_BITS=0 without resync warns (window 2 <= gap 1 + 1)" ("rx=manchester idle_bits=0 " ^ clk) 1;
+  w "Manchester IDLE_BITS=0 with resync is quiet (2 > 1)" ("rx=manchester idle_bits=0 rx_resync=1 " ^ clk) 0;
+  w "a TX-only USB program is quiet" ("tx=nrzi stuff_n=6 stuff_same=0 crc_poly=0x8005 crc_width=16 " ^ clk) 0;
+  check "a TX-only USB program has no note either" (List.is_empty (notes ("tx=nrzi stuff_n=6 " ^ clk)));
+  (* unbounded gap: a note, not a warning *)
+  check "USB NRZI with nrzi_ones=1 receiving: note, no warning"
+    (List.is_empty (warns ("rx=nrzi nrzi_ones=1 stuff_n=6 idle_bits=3 " ^ clk))
+     && List.length (notes ("rx=nrzi nrzi_ones=1 stuff_n=6 idle_bits=3 " ^ clk)) = 1);
+  check "receiving with no stuffing: note" (List.length (notes ("idle_bits=1 " ^ clk)) = 1);
+  check "rx_resync given alone makes a receiver" (List.length (notes ("rx_resync=1 " ^ clk)) = 1)
+;;
+
+(* other warnings *)
+let () =
+  let has text sub =
+    List.exists (warns text) ~f:(fun w -> String.is_substring w ~substring:sub)
+  in
+  check "rx_pin 23 with se0=1 warns" (has ("rx_pin=23 se0=1 rx=nrz " ^ clk) "virtual");
+  check "rx_pin 23 without se0 is quiet" (not (has ("rx_pin=23 rx=nrz " ^ clk) "virtual"));
+  check "stuff_same without stuff_n warns" (has ("stuff_same=1 " ^ clk) "stuff_same has no effect");
+  check "nrzi_ones without nrzi warns" (has ("nrzi_ones=1 tx=nrz rx=nrz " ^ clk) "nrzi_ones has no effect");
+  check "nrzi_ones with tx=nrzi is quiet" (not (has ("nrzi_ones=1 tx=nrzi " ^ clk) "nrzi_ones has no effect"));
+  check "crc_poly 0 warns"
+    (has ("crc_poly=0 crc_width=8 crc_init=0 " ^ clk) "crc_poly 0")
+;;
+
+(* rx_pin 24 to 31 are errors; 23 is the last real pin *)
+let () =
+  let e name text sub = expect_error name (prog [ text ]) sub in
+  e "rx_pin 24 is a virtual pin" (".lcu rx_pin=24 " ^ lcu_ok) "is a virtual pin";
+  e "rx_pin 31 is a virtual pin" (".lcu rx_pin=31 " ^ lcu_ok) "is a virtual pin";
+  check "rx_pin 23 accepted" (Option.is_some (one (".program t\n.lcu rx_pin=23 " ^ lcu_ok ^ "\nnop\n")).lcu)
+;;
+
+(* clock and bitrate syntax: decimal with fraction and k/M, hex; 1e-6 Hz exact *)
+let () =
+  check_period_raw "1.5M equals 1500k" "clock=60M bitrate=1.5M" 640;
+  check_period_raw "hex clock 0x3D0900 = 4 MHz" "clock=0x3D0900 bitrate=125k" 512;
+  check_period_raw "bitrate 1.5 bit/s with clock 60 (no suffix)" "clock=60 bitrate=1.5" 640;
+  let e name text = expect_error name (prog [ text ]) "must be a positive number of Hz or bit/s" in
+  e "7 fraction digits" ".lcu clock=1.0000001M bitrate=1500k";
+  e "exponent form" ".lcu clock=1e6 bitrate=1500k";
+  e "leading dot" ".lcu clock=.5M bitrate=1500k";
+  e "hex with a suffix" ".lcu clock=0x10k bitrate=1500k";
+  e "zero" ".lcu clock=0 bitrate=1500k";
+  e "over 1e9 Hz" ".lcu clock=2G bitrate=1500k"
+;;
+
+(* PERIOD boundary: 32 (2.0 cycles) is accepted, 31 is not; 1048575 is accepted, 1048576 not *)
+let () =
+  let e name text = expect_error name (prog [ text ]) "outside 2.0 to 65535.9375" in
+  e "PERIOD 31/16 is rejected" ".lcu clock=31 bitrate=16";
+  check_period_raw "PERIOD 32/16 = 2.0 accepted" "clock=2 bitrate=1" 32;
+  check_period_raw "PERIOD top 1048575 accepted" "clock=1048575 bitrate=16" 1048575;
+  e "PERIOD 1048576/16 is rejected" ".lcu clock=1048576 bitrate=16"
+;;
+
+(* crc_init all-ones is masked to the width (planted-bug check) *)
+let () =
+  let init_bit text = ((lcu_regs text).cfg lsr 19) land 1 in
+  check "width 8 init=0xff is all ones" (init_bit "crc_poly=0x07 crc_width=8 crc_init=0xff clock=60M bitrate=1500k" = 1);
+  check "width 32 init=0xFFFFFFFF is all ones"
+    (init_bit "crc_poly=0x04C11DB7 crc_width=32 crc_init=0xFFFFFFFF clock=60M bitrate=1500k" = 1);
+  check "width 16 init=0xFFFF is all ones" (init_bit "crc_poly=0x8005 crc_width=16 crc_init=0xFFFF clock=60M bitrate=1500k" = 1);
+  check "width 8 init=0 is zeros" (init_bit "crc_poly=0x07 crc_width=8 crc_init=0 clock=60M bitrate=1500k" = 0);
+  expect_error "width 8 init=0x1ff is not all ones"
+    (prog [ ".lcu crc_poly=0x07 crc_width=8 crc_init=0x1ff clock=60M bitrate=1500k" ])
+    "neither 0 nor all ones within crc_width 8 bits"
 ;;
 
 (* ---------- 6. A program with no extensions, and the word of the pioasm corpus ---------- *)

@@ -87,6 +87,7 @@ let () =
       match p.lcu with
       | Some r ->
         List.iter r.warnings ~f:(fun w -> Stdlib.prerr_endline ("warning: program " ^ p.name ^ ": " ^ w));
+        List.iter r.notes ~f:(fun w -> Stdlib.prerr_endline ("note: program " ^ p.name ^ ": " ^ w));
         if r.period_rounded then
         Stdlib.prerr_endline
           ("warning: program " ^ p.name

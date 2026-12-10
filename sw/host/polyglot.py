@@ -625,7 +625,7 @@ class Chip(object):
             raise ChipError("no chip on the bus: HWCFG reads 0x%08x" % raw)
         # LCU (bit 24) and SRAM (bit 25) may be present (block 5 chips); version and FIFO depth must match.
         if hw["version"] not in HWCFG_VERSIONS or hw["fifo_depth"] != FIFO_DEPTH:
-            raise ChipError("unexpected HWCFG 0x%08x (chip.md 8.1: version 1 or 2, FIFO depth 4)" % raw)
+            raise ChipError("unexpected HWCFG 0x%08x (chip.md 8.1: version 1, 2 or 3, FIFO depth 4)" % raw)
         if not (1 <= hw["num_sms"] <= SM_SLOTS) or hw["imem_depth"] not in (32, 64):
             raise ChipError("unexpected HWCFG 0x%08x: %d SMs, IMEM %d" % (raw, hw["num_sms"], hw["imem_depth"]))
         return hw
@@ -969,8 +969,11 @@ class Chip(object):
         return REG_SM + SM_STRIDE * n
 
     def lcu_write_cfg(self, n, value):
-        """LCU_CFG [23:0]. Enable bits and virtual pins are read-only, so a value that sets
-        bits 31:24 is an error. The enable bits are set with lcu_set_enables()."""
+        """LCU_CFG [23:0]. Enable bits [27:24] and virtual pins [31:28] are read-only.
+
+        This raises ValueError for a value with any of bits 31:24 set. The hardware itself
+        masks them and ignores them on a write, so the library is stricter than the chip on
+        purpose: a stray bit is a bug in the caller. Set the enables with lcu_set_enables()."""
         base = self._lcu_base(n)
         if value < 0 or value & ~LCU_CFG_WRITE_MASK:
             raise ValueError("LCU_CFG takes bits 23:0 (27:24 and 31:28 are read-only): 0x%X" % value)
@@ -1022,7 +1025,11 @@ class Chip(object):
             | (LCU_CLR if clr else 0)
         )
         self._reg_force(n, LCU_SET_BASE | value)
-        self._remember(n, ("lcu", value))
+        # Replay keeps only the last set lcu, and without CLR: CLR is a pulse that already
+        # happened, and replaying it would reset the decoder again on every reload.
+        kept = [it for it in self._sm_force.get(n, []) if it[0] != "lcu"]
+        self._sm_force[n] = kept
+        self._remember(n, ("lcu", value & 0x0F))
 
     def lcu_read(self, n):
         """Read the LCU of SM n back: LCU_CFG as [23:0] and its enable bits [27:24] and

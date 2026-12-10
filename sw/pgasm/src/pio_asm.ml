@@ -742,6 +742,20 @@ let compile_prog st (p : prog) : out_prog =
     | Some e -> eval st p e
     | None -> -1
   in
+  (* With .page, the origin is an offset in the 32-word page (docs/isa.md 5). *)
+  (match p.page with
+   | Some (pl, _) when origin >= 0 ->
+     if origin >= 32
+     then err pl (sprintf ".page: .origin %d is outside the 32-word page (0 to 31)" origin);
+     if origin + p.ninst > 32
+     then
+       err
+         pl
+         (sprintf
+            ".page: a program of %d instructions at .origin %d runs past the end of its page"
+            p.ninst
+            origin)
+   | _ -> ());
   let io_out = function
     | None -> None
     | Some io -> Some (io.fcount, io.right, io.autop, io.fthr)

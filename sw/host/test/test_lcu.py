@@ -230,3 +230,40 @@ def test_pgasm_output_carries_the_lcu_values(tmp_path):
     fake, chip = lcu_chip()
     chip.lcu_write_regs(0, prog)
     assert chip.lcu_read(0)["cfg"] == 909505
+
+
+# ---------- boundary checks (checker's review of bb977e3) ----------
+
+FIELDS = ("crc_en", "stuff_en", "txcode_en", "rx_en", "se0", "bitrdy", "err", "idle")
+
+
+@pytest.mark.parametrize("bit", range(24, 32))
+def test_lcu_read_one_hot_bits_24_to_31(bit):
+    fake, chip = lcu_chip()
+    fake.regs[sm_base(1) + 0x1C] = 1 << bit  # what the hardware shows for one flag
+    got = chip.lcu_read(1)
+    want = {name: 0 for name in FIELDS}
+    want[FIELDS[bit - 24]] = 1
+    assert tuple(got[name] for name in FIELDS) == tuple(want[name] for name in FIELDS)
+    assert got["cfg"] == 0  # no configuration bit is set
+    assert got["poly"] == 0 and got["rxcfg"] == 0 and got["crc"] == 0
+
+
+def test_lcu_read_all_flags_at_once():
+    fake, chip = lcu_chip()
+    fake.regs[sm_base(0) + 0x1C] = 0xFF00_0000 | 0x00AB_CDEF
+    got = chip.lcu_read(0)
+    assert all(got[name] == 1 for name in FIELDS)
+    assert got["cfg"] == 0x00AB_CDEF & 0x00FF_FFFF
+
+
+def test_replay_keeps_only_the_last_set_lcu_without_clr():
+    fake, chip = lcu_chip()
+    chip.lcu_set_enables(0, crc=True)  # 0xE061
+    chip.lcu_set_enables(0, rx=True, clr=True)  # 0xE078 on the wire; replayed as rx only
+    fake.reset()
+    fake.regs[0x004] |= 1 << 24
+    before = len(fake.instr)
+    chip.check()
+    replayed = [v for (sm, v) in fake.instr[before:] if sm == 0 and (v & 0xFFE0) == 0xE060]
+    assert replayed == [0xE068]  # one entry: the last set lcu, with CLR (bit 4) dropped
