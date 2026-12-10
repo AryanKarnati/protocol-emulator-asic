@@ -124,6 +124,16 @@ PIO_JOIN_TX = 1
 PIO_JOIN_RX = 2
 
 
+def wait_for(cond, idle, what, polls=20000):
+    """Poll cond() until it is true, calling idle() between polls. Raises ChipError after `polls`
+    polls: a host loop never waits forever (a FIFO that never fills is a bug, not a wait)."""
+    for _ in range(polls):
+        if cond():
+            return
+        idle()
+    raise ChipError("%s: not ready after %d polls" % (what, polls))
+
+
 class ChipError(Exception):
     pass
 
@@ -1244,6 +1254,14 @@ class StateMachine(object):
 
     def tx_fifo(self):
         return self._c.fifo_levels(self.n)[0]
+
+    def txstall(self):
+        """True if this SM has stalled on an empty TX FIFO since the flag was last cleared (FDEBUG
+        TXSTALL, sticky until written 1)."""
+        return bool((self._c._reg_read(REG_FDEBUG) >> (24 + self.n)) & 1)
+
+    def clear_txstall(self):
+        self._c._reg_write(REG_FDEBUG, 1 << (24 + self.n))
 
     def regs(self):
         b = self._base

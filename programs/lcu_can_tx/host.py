@@ -90,6 +90,5 @@ class CanTx(object):
         the bus must be recessive for the RX to sync, which the host's accesses between start and
         the header provide. The TX FIFO holds 4 words, so this waits for room."""
         for w in frame_words(ident, data):
-            while self.sm.tx_fifo() >= 4:
-                self.idle()
+            pg.wait_for(lambda: self.sm.tx_fifo() < 4, self.idle, "CAN TX room")
             self.sm.put(w)

@@ -73,12 +73,20 @@ residue is a host constant, and the program does not read a word from the TX FIF
 
 Throughput and the FIFO: a word is 32 bits, so 1920 cycles of TX time at 60 cycles per bit. The
 frame's first 4 words are preloaded before the TX starts (`send_frame`), and the rest are topped up
-after the start. Each top-up is a `tx_fifo()` check and a `put`; through the chip-serve link a
-register access is about 1200 cycles, so the top-up takes about 2400 cycles per word, which is more
-than the 1920 the TX uses. The host keeps up only for about 4 words more than the preload, so the
-frames in the tests (5 words: header and 4 words) are within it. A longer frame needs a host that
-writes one word per 1920 cycles without the check (about 125 kB/s of payload for the TX). On the
-board, a register write is far cheaper than the link, so the check is affordable there.
+after the start. Each top-up is a `tx_fifo()` check (one register read, about 1200 cycles through
+the chip-serve link) and a `put` (another access). The top-up keeps up with the TX for longer
+frames than the tests use: the frame is sent whole when every top-up is within a measured gap.
+
+Measured (scratch script, a delay added before each put, the 24-byte frame of about 9 words): a gap
+of up to 1650 cycles between the FIFO check and the put sends a good frame; 1700 and 1800 cycles
+fail (the RX read times out, and TXSTALL is not set); 1900 and above set TXSTALL and raise. So a
+host that adds more than about 1650 cycles per word beyond the access it already makes will lose
+the frame. The TX's own word time is 1920 cycles, so this margin is less than one word time. On the
+board a register write is far cheaper than the link, so the margin is larger there (not measured).
+
+The host checks TXSTALL (FDEBUG bit 24 + the SM number) after the top-up. A stall mid-frame sets it
+and `send_frame` raises. A failure that does not set TXSTALL is caught by the RX's timeout (see
+the Tests section). Both checks are needed.
 
 ## Pins
 
@@ -99,8 +107,13 @@ user's choice; these are the pins the program and test use.
   in the pgsim loopback (the words are streamed there); the chip-level test sends 4 bytes, which is
   the longest that the host keeps up with through the link (see Throughput above). Lengths above
   33 are not tested; the host script accepts up to 255.
-- Preamble and SFD: sent as 8 raw bytes; the RX finds the frame by the preamble and SFD and
-  does not search for a frame end. The end is the length byte (the RX counts L bytes).
+- Preamble and SFD: sent as 8 raw bytes. The RX does not hunt the SFD: it skips exactly 8 bytes
+  after its CLR, then reads the length byte and L payload bytes, and does not search for a frame
+  end. The program has 6 instructions of room, which is not enough to compare the bytes with 0xD5,
+  so the SFD is not hunted. Start order requirement: the host must start the RX before the TX
+  starts its preamble, so the RX's 8-byte skip ends on the TX's SFD. A late RX start puts the skip
+  out of step, the length is then wrong, and the host's read raises a ChipError after its polls.
+  The checker measured a hang with a late start of 200 to 1200 cycles; with the timeout it raises.
 - Rate: 1 Mbit/s at 60 MHz only. Other rates need `clock` and `bitrate` in `.lcu` and a
   retest; the RX PERIOD follows the rate.
 - Segment transitions: at the boundaries of the raw, covered and CRC parts the TX adds 1 to 2
@@ -119,9 +132,9 @@ user's choice; these are the pins the program and test use.
 - `dune test` in `programs/lcu_manch_tx` and `programs/lcu_manch_rx`: pgasm JSON matches the
   committed JSON.
 - `sw/host/test/test_lcu_host_programs.py`: one frame through the host scripts on
-  `pgsim chip-serve --lcu --loop`. **Open:** the chip-level frame is marked strict xfail: the RX
-  payload is off by one bit in some bytes, while the pgsim loopback of the same program passes.
-  Not yet isolated.
+  `pgsim chip-serve --lcu --loop` (not xfail: it passes). A slow top-up (2000 cycles per word)
+  raises the TXSTALL error. A read with no frame raises after the poll limit (ChipError). A
+  zero-gap run and the 1650-cycle run pass.
 - `sw/pgsim/test/test_lcu_programs.ml`: loopback of TX and RX, five payloads (1, 4, 16, 33 and 7
   bytes). Each frame: the TX wire bits equal the frame; the RX words give the payload and
   status 1; with one bit inverted, status 0. CRC-32 expected values are zlib's.

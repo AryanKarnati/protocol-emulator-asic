@@ -72,7 +72,6 @@ class ManchRx(object):
         """Pop the frame's words. Returns (payload, crc_ok)."""
         words = []
         for _ in range(rx_word_count(payload_len)):
-            while self.sm.rx_fifo() == 0:  # get() does not block
-                self.idle()
+            pg.wait_for(lambda: self.sm.rx_fifo() > 0, self.idle, "Manchester RX read")
             words.append(self.sm.get())
         return parse_words(words, payload_len)

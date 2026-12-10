@@ -232,3 +232,64 @@ def test_can_rx_parse_reads_the_packed_words():
         bad = list(words)
         bad[q + 1] = 0x1234_0000  # a residue that is not zero
         assert crx.parse_frame(bad, n)[2] is False
+
+
+# ---- bounded host waits and the Manchester TXSTALL check ----
+
+
+def test_wait_for_raises_after_its_polls():
+    polls = []
+    with pytest.raises(pg.ChipError):
+        pg.wait_for(lambda: False, lambda: polls.append(1), "test wait", polls=7)
+    assert len(polls) == 7
+    pg.wait_for(lambda: True, lambda: polls.append(1), "test wait", polls=7)
+    assert len(polls) == 7
+
+
+class _EmptyRxSM(object):
+    def rx_fifo(self):
+        return 0
+
+
+def test_manchester_rx_read_raises_instead_of_hanging():
+    mrx = load_host("lcu_manch_rx")
+    rx = mrx.ManchRx.__new__(mrx.ManchRx)
+    rx.sm = _EmptyRxSM()
+    rx.idle = lambda: None
+    with pytest.raises(pg.ChipError):
+        rx.read_frame(4)
+
+
+def _manch_with_top_up_gap(chip, t, gap, payload):
+    mtx = load_host("lcu_manch_tx")
+    mrx = load_host("lcu_manch_rx")
+    guard = Guard()
+    tx = mtx.ManchTx(chip, sm=0, path=program_json("lcu_manch_tx"), idle=guard)
+    rx = mrx.ManchRx(chip, sm=1, path=program_json("lcu_manch_rx"), idle=guard)
+    orig = tx.sm.put
+
+    def slow_put(w):
+        t.run(gap)  # the host's delay between the FIFO check and the put
+        orig(w)
+
+    tx.sm.put = slow_put
+    rx.start()
+    return tx, rx
+
+
+def test_manchester_slow_top_up_raises_txstall(chip_lcu):
+    chip, t = chip_lcu
+    payload = list(range(24))
+    tx, rx = _manch_with_top_up_gap(chip, t, 2000, payload)
+    with pytest.raises(pg.ChipError, match="TXSTALL"):
+        tx.send_frame(payload)
+
+
+def test_manchester_top_up_within_the_measured_gap_sends_the_frame(chip_lcu):
+    chip, t = chip_lcu
+    payload = list(range(24))
+    tx, rx = _manch_with_top_up_gap(chip, t, 1650, payload)
+    tx.send_frame(payload)
+    got, ok = rx.read_frame(len(payload))
+    assert got == payload
+    assert ok is True

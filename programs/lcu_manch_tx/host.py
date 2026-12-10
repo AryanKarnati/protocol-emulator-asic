@@ -80,8 +80,13 @@ class ManchTx(object):
         words = frame_words(payload)
         for w in words[:4]:
             self.sm.put(w)
+        self.sm.clear_txstall()
         self.start()
         for w in words[4:]:
-            while self.sm.tx_fifo() >= 4:
-                self.idle()
+            pg.wait_for(lambda: self.sm.tx_fifo() < 4, self.idle, "Manchester TX room")
             self.sm.put(w)
+        # The FIFO ran dry before the last word was put if the SM stalled on it: the frame on the
+        # wire is then short or wrong. The stall after the frame's last bit comes later, so this
+        # check sees only a mid-frame underrun.
+        if self.sm.txstall():
+            raise pg.ChipError("Manchester TX: FIFO ran dry mid-frame (TXSTALL); host top-up too slow")

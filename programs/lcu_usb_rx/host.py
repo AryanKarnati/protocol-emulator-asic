@@ -101,7 +101,6 @@ class UsbRx(object):
         """Pop the packet's words (waiting for each). Returns parse_packet's result."""
         words = []
         for _ in range(rx_word_count(payload_len)):
-            while self.sm.rx_fifo() == 0:  # get() does not block
-                self.idle()
+            pg.wait_for(lambda: self.sm.rx_fifo() > 0, self.idle, "USB RX collect")
             words.append(self.sm.get())
         return parse_packet(words, payload_len)
