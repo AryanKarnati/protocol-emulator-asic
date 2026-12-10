@@ -173,8 +173,9 @@ access, which is 1280 cycles of data, so the host reads about a quarter as often
 ## lcu.md points that made these programs awkward
 
 - `crc_poly` is in the normal notation (0x8005 for CRC-16/USB), and pgasm reflects it. The lcu.md
-  table gives the hardware form (0xA001), so a reader who copies the table gets the wrong `.lcu`
-  value. The check value 0xB4C8 is what catches it.
+  table gives the hardware form (0xA001). pgasm also takes that form as `crc_poly_hw`, so the table
+  value can be copied directly (the programs use `crc_poly`). Copying it into `crc_poly` gives the
+  wrong CRC; the check value 0xB4C8 is what catches that.
 - CLR leaves the NRZI level at K and the DPLL free-running. A receiver that CLRs on idle gets
   idle samples and an extra bit. lcu.md §4.1 says "CLR within the first half of the first bit" for
   a start edge, which is correct only if the CLR is after the start edge, not before the idle.
