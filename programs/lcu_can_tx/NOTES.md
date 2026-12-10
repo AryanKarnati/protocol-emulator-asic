@@ -23,11 +23,15 @@ CAN 2.0A, standard identifier, data frame:
   first), then the 15-bit CRC-15/CAN (poly 0x4599, init 0, no reflection, no XOR, MSB first).
 - Bit stuffing after five equal bits, from SOF through the CRC. A stuff bit is the opposite bit,
   and it counts as the first bit of the next run (`stuff_same=1`, STUFF_N 5).
-- After the CRC: the CRC delimiter, the ACK slot (sent recessive; no receiver here), the ACK
-  delimiter and seven EOF bits. Ten recessive bits, not stuffed.
+- After the CRC: the CRC delimiter, the ACK slot, the ACK delimiter, seven EOF bits and three
+  intermission bits (ISO 11898-1). Thirteen recessive bits, not stuffed. The next SOF follows them.
+- ACK (ruled): the RX is listen-only, like a controller's silent mode. It does not drive the ACK
+  slot. The TX sends the ACK slot recessive and does not check it. Consequence: on a real bus,
+  another node must acknowledge the frame, or this transmitter sees an ACK error. The loopback has
+  no other node, so the tests do not see that.
 
-The TX (`lcu_can_tx.pio`, 27 instructions) sends the header-counted bits, then the CRC from the
-LCU register, then the ten tail bits. The tail uses `set pins`, not `out`, so no stuff bit is
+The TX (`lcu_can_tx.pio`, 31 instructions of 32) sends the header-counted bits, then the CRC from
+the LCU register, then the thirteen tail bits. The tail uses `set pins`, not `out`, so no stuff bit is
 inserted into it (only a coded OUT can insert one, and only a coded OUT updates the CRC). The
 RX (`lcu_can_rx.pio`, 16 instructions) waits for the SOF edge, starts the DPLL there (CLR), reads
 the frame bits, and captures the CRC register and the pins right after the last CRC bit, then
@@ -47,7 +51,7 @@ TX (`CanTx` in `host.py`, SM 0, autopull, pull threshold 32):
   that is not there. (A frame of a count that is a multiple of 32 would need one.)
 - Not preloaded. The program pulls the header first, so SOF follows the header's put at once. A
   preloaded frame would start with no idle, and the RX (which syncs on the recessive idle) misses
-  the SOF. The program has no room for an idle preamble (27 instructions, and the C0 block takes 4
+  the SOF. The program has no room for an idle preamble (31 instructions, and the C0 block takes 4
   more), so `send_frame` starts the TX first and puts the header after it: the bus is recessive
   from the start until the header, about 3 host accesses (3600 cycles, 30 bits) in the test. Arm
   the RX before the header, as the test does.
@@ -75,13 +79,17 @@ RX (`CanRx` in `lcu_can_rx/host.py`, SM 1, autopush, threshold 32):
   instead of 23 (20 cycles instead of 24), so it goes out 120 cycles after the last data bit. The
   rest of the CRC bits run in the data loop. The trace has every transition at 30 mod 120, which
   the sigrok decode checks.
-- The tail bits are 120 cycles each, and the delimiter follows the last CRC bit (or the stuff bit
+- Measured (back-to-back test): every transition of a frame is on the 120-cycle grid from its SOF.
+  The recessive tail after the last CRC bit is 13 bits, and the next SOF comes 26 cycles after the
+  13th bit's end (the start path). The intermission is therefore 13 bits or a little more, which
+  the spec needs (at least 3 bits after the EOF). The tail bits are 120 cycles each, and the delimiter follows the last CRC bit (or the stuff bit
   after it) with no stretch.
 
 ## Limits
 
 - 0 to 8 data bytes; identifier 11 bits. Extended frames (IDE 1) are not supported.
-- Only data frames. The ACK slot is sent recessive and not checked; no CRC or form errors are
+- Only data frames. The ACK slot is sent recessive and not checked (the RX does not acknowledge; see
+  Algorithm); no CRC or form errors are
   reported beyond the LCU's ERR (stuffing error or staging overflow).
 - The RX reads the N bits of the header count. It does not read the tail, so it does not see a
   form error in the delimiters or the EOF.

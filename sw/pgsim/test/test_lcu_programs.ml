@@ -552,7 +552,7 @@ let can_stuff bits =
 let can_wire ~ident ~data =
   let pre = can_pre_bits ~ident ~data in
   let crc = crc15 pre in
-  can_stuff (pre @ bits_msb crc 15) @ List.init 10 (fun _ -> 1)
+  can_stuff (pre @ bits_msb crc 15) @ List.init 13 (fun _ -> 1)
 ;;
 
 (* The TX FIFO words: the header (SOF..last data bit, minus 1), then the bits packed LSB first.
@@ -660,7 +660,55 @@ let can_rx_check name rx ~ident ~data =
     check (name ^ ": no ERR") ((arr.(q + 2) lsr 26) land 1 = 0))
 ;;
 
+(* Two frames back to back through one TX. The first frame's transitions are on the 120-cycle grid
+   from its SOF; the recessive tail after its last CRC bit is 13 bits (delimiter, ACK slot, ACK
+   delimiter, EOF, intermission) plus at most 40 cycles before the next SOF; the second frame is
+   on its own grid. Catches a 10-bit tail, 119-cycle tail bits and a wrong CAN TX wrap. *)
+let can_back_to_back () =
+  let f1 = (0x123, [ 0xA5 ]) and f2 = (0x456, [ 0x5A; 0x33 ]) in
+  let n1 = List.length (can_wire ~ident:(fst f1) ~data:(snd f1)) in
+  let n2 = List.length (can_wire ~ident:(fst f2) ~data:(snd f2)) in
+  let p = setup ~tx:"lcu_can_tx" ~rx:"lcu_can_rx" ~stx:0 ~srx:1 in
+  let seen = ref false in
+  let bus po =
+    if (po lsr 11) land 1 = 1
+    then (
+      seen := true;
+      1 lsl 20)
+    else if !seen
+    then 0
+    else 1 lsl 20
+  in
+  let cycles = (120 * (n1 + n2 + 16)) + 2000 in
+  let tx_words = can_tx_words ~ident:(fst f1) ~data:(snd f1) @ can_tx_words ~ident:(fst f2) ~data:(snd f2) in
+  let wire, _ = run_bus p ~stx:0 ~srx:1 ~tx_words ~rx_words:[] ~cycles ~bus () in
+  let bit c = (wire.(c) lsr 11) land 1 in
+  let rec first_from c v = if c >= cycles then -1 else if bit c = v then c else first_from (c + 1) v in
+  let r = first_from 0 1 in
+  let sof1 = if r < 0 then -1 else first_from r 0 in
+  let last_crc = sof1 + (120 * (n1 - 13)) in
+  let sof2 = if sof1 < 0 then -1 else first_from (last_crc + 1) 0 in
+  let on_grid from upto =
+    let ok = ref true in
+    for c = from + 1 to upto - 1 do
+      if bit c <> bit (c - 1) && (c - from) mod 120 <> 0 then ok := false
+    done;
+    !ok
+  in
+  check "can back to back: the SOF is found" (sof1 >= 0 && sof2 >= 0);
+  if sof1 >= 0 && sof2 >= 0
+  then (
+    check "can back to back: first frame on the 120-cycle grid from its SOF" (on_grid sof1 last_crc);
+    let tail = sof2 - last_crc in
+    check
+      (Printf.sprintf "can back to back: tail is 13 bits, then SOF (gap %d cycles, want 1560..1600)" tail)
+      (tail >= 13 * 120 && tail <= (13 * 120) + 40);
+    check "can back to back: the tail is recessive" (List.for_all (fun c -> bit c = 1) (List.init (sof2 - last_crc) (fun i -> last_crc + i)));
+    check "can back to back: second frame on its grid" (on_grid sof2 (sof2 + (120 * (n2 - 13)))))
+;;
+
 let can_tests () =
+  can_back_to_back ();
   let cases =
     [ "id 0x123 one byte", 0x123, [ 0xA5 ]
     ; "id 0 no data", 0x000, []

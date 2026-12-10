@@ -16,7 +16,8 @@ A:  jmp pin, S [23]           ; STUFF_DUE (pin 28): a stuff bit goes out instead
     mov y, y [31]
     jmp x--, A [31]           ; x counts the bits after the first
     jmp y--, P2               ; first pass done: go on to the CRC (y = 0 after the CRC)
-    set x, 9 [11]             ; the tail: CRC delimiter, ACK slot, ACK delimiter, EOF (ten bits)
+    set x, 12 [11]           ; the tail, thirteen bits: CRC delimiter, ACK slot, ACK delimiter, EOF
+                              ; (7) and intermission (3), ISO 11898-1; the next SOF follows
     jmp pin, S2 [10]          ; a stuff bit due after the last CRC bit
 T:  set pins, 1 [31]          ; recessive bits with set, not OUT, so the LCU does not stuff them
     mov y, y [31]
