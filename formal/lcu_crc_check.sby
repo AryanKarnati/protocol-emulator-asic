@@ -1,0 +1,26 @@
+[tasks]
+crc5
+crc16
+crc32
+crc15
+crc7
+
+[options]
+depth 80
+mode bmc
+
+[engines]
+smtbmc boolector
+
+[script]
+crc5: read_verilog -formal -DCHK_CRC5 lcu_crc_check.v
+crc16: read_verilog -formal -DCHK_CRC16 lcu_crc_check.v
+crc32: read_verilog -formal -DCHK_CRC32 lcu_crc_check.v
+crc15: read_verilog -formal -DCHK_CRC15 lcu_crc_check.v
+crc7: read_verilog -formal -DCHK_CRC7 lcu_crc_check.v
+read_verilog -formal lcu.v
+prep -top lcu_crc_check
+
+[files]
+build/lcu.v
+lcu_crc_check.v

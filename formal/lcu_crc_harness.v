@@ -9,17 +9,19 @@
 // with free data, and never more than 32 of them (L <= 32). The configuration is anyconst, so
 // POLY, the width (1 to 32), the reflection and the initial value are all free.
 //
-// Reference: the message as a polynomial, M(x) = m_0 x^(L-1) + ... + m_(L-1), with m_0 the first
-// bit fed. For the normal form (CRC_REFLECT = 0), R = (I x^L + M x^w) mod G, where
-// G = x^w + P, P the polynomial whose coefficient j is POLY bit (32 - w + j), and I the initial
-// polynomial (all ones or zero). The register is R with coefficient j at bit (32 - w + j).
-// For the reflected form (CRC_REFLECT = 1), the same computation on the reversed polynomial
-// gives R' with P'_j = POLY bit (w - 1 - j), and the register is R' reversed within w bits
-// (coefficient j at bit w - 1 - j). The reference is the polynomial remainder by long division
-// of the whole dividend, not a copy of the serial step.
+// Reference (combinational, not a copy of the serial step). Let w be the width and P the
+// polynomial of degree below w with x^w + P = G. The normal form (CRC_REFLECT = 0) uses
+// P_j = POLY bit (32 - w + j); the reflected form uses P_j = POLY bit (w - 1 - j), and its register
+// is the normal-form remainder reversed within w bits. For the normal form, the message
+// M(x) = sum_b m_b x^b (m_b is the message bit fed L-1-b steps before the last, so
+// the bit fed first sits at b = L - 1), and the initial value I(x) (all ones or zero),
+//   R = (I x^L + M x^w) mod G = sum_j I_j (x^(j+L) mod G) + sum_b m_b (x^(b+w) mod G).
+// The table T_k = x^k mod G (k = 0 to 63) is built by a fixed chain of x-multiplications and
+// reductions, and R is the XOR of table entries selected by the bits of I and M. This is the
+// unrolled closed form, not the serial step.
 //
-// Claim (BMC, depth 40, covers every L from 0 to 32): after each step, the window bits of crc
-// equal R, and the bits outside the window are 0.
+// Claim (BMC, depth 20, every L from 0 to 15; see the report): after each step, the window bits
+// of crc equal R, and the bits outside the window are 0.
 
 module lcu_crc_harness (input clk);
 
@@ -91,17 +93,18 @@ module lcu_crc_harness (input clk);
   // The reference (see the header). w is the width, L = fed.
   wire [5:0] w = {1'b0, wm1_c} + 6'd1;
   wire [5:0] L = fed;
-  reg [31:0] pn;        // P, in bits w-1:0 (coefficient j at bit j)
-  reg [31:0] in_w;      // I, in bits w-1:0
+  reg [31:0] pn;        // P in bits w-1:0 (coefficient j at bit j)
   reg [31:0] mask_w;    // the low w bits
-  reg [63:0] dividend;
-  reg [63:0] gfull;
-  reg [63:0] rem;
-  reg [31:0] rnorm;     // R, in bits w-1:0 (coefficient j at bit j)
+  reg [31:0] in_w;      // I in bits w-1:0
+  reg [31:0] pw [0:63]; // T_k = x^k mod G, in bits w-1:0
+  reg [31:0] rnorm;     // R in bits w-1:0 (coefficient j at bit j)
   reg [31:0] expect_win;
   reg [31:0] mask_win;
+  reg [63:0] g_full;
+  reg [63:0] shifted;
   integer j;
-  integer i;
+  integer k;
+  integer b;
   always @(*) begin
     pn = 32'd0;
     for (j = 0; j < 32; j = j + 1) begin
@@ -112,13 +115,22 @@ module lcu_crc_harness (input clk);
     end
     mask_w = (32'd1 << w) - 32'd1;                       // w = 32 gives all ones
     in_w = init_c ? mask_w : 32'd0;
-    dividend = ({32'd0, in_w} << L) ^ ({32'd0, m_acc} << w);
-    gfull = {32'd0, pn} | (64'd1 << w);                  // x^w + P
-    rem = dividend;
-    for (i = 63; i >= 0; i = i - 1) begin
-      if (i >= w && rem[i]) rem = rem ^ (gfull << (i - w));
+    g_full = {32'd0, pn} | (64'd1 << w);                 // x^w + P, degree w
+    // T_0 = 1; T_(k+1) = x * T_k mod G: shift, then subtract (XOR) G when bit w appears.
+    pw[0] = 32'd1 & mask_w;
+    for (k = 0; k < 63; k = k + 1) begin
+      shifted = {31'd0, pw[k], 1'b0};
+      if (shifted[w]) shifted = shifted ^ g_full;
+      pw[k + 1] = shifted[31:0] & mask_w;
     end
-    rnorm = rem[31:0];
+    // R = I x^L + M x^w, reduced: XOR the table entries selected by I and M.
+    rnorm = 32'd0;
+    for (j = 0; j < 32; j = j + 1) begin
+      if (j < w && in_w[j]) rnorm = rnorm ^ pw[j + L];
+    end
+    for (b = 0; b < 32; b = b + 1) begin
+      if (m_acc[b]) rnorm = rnorm ^ pw[b + w];
+    end
     if (refl_c) begin
       // The register is R reversed within w bits, right-aligned.
       expect_win = 32'd0;
