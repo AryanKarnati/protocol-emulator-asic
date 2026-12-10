@@ -422,7 +422,7 @@ let test_regs () =
   level rg "fstat" (fstat_rx 0);
   (* R1: reset values (chip.md 8.1). *)
   expect_int "R1 ID" (rd rg 0x000) 0x504C4754;
-  expect_int "R1 HWCFG (4 SMs, IMEM 64, version 2)" (rd rg 0x004) 0x20400404;
+  expect_int "R1 HWCFG (4 SMs, IMEM 64, version 2)" (rd rg 0x004) 0x30400404;
   expect_int "R1 CTRL" (rd rg 0x008) 0;
   expect_int "R1 FSTAT is the pio level" (rd rg 0x00C) (fstat_rx 0);
   expect_int "R1 IRQ" (rd rg 0x018) 0;
@@ -595,7 +595,7 @@ let test_regs () =
   (* R8: absent SMs, with 2 SMs. *)
   let rg2 = regs_make ~num_sms:2 ~imem_depth:64 in
   level rg2 "fstat" (fstat_rx 0);
-  expect_int "R8 HWCFG has 2 SMs" (rd rg2 0x004) 0x20400204;
+  expect_int "R8 HWCFG has 2 SMs" (rd rg2 0x004) 0x30400204;
   let o = wr rg2 0x008 0xFFF in
   expect_int "R8 CTRL keeps 2 enable bits" (rd rg2 0x008) 0x3;
   expect_int "R8 CTRL restart pulses only for SMs 0 and 1" (out_of o "sm_restart") 0x3;
@@ -628,7 +628,7 @@ let test_regs () =
   expect_int "R9 IMEM[40] gives no write with depth 32" (out_of o "imem_write") 0;
   let o = wr rg3 0x150 0x1 in
   expect_int "R9 IMEM[20] writes with depth 32" (out_of o "imem_write") 1;
-  expect_int "R9 HWCFG IMEM depth 32" (rd rg3 0x004) 0x20200404;
+  expect_int "R9 HWCFG IMEM depth 32" (rd rg3 0x004) 0x30200404;
   ignore (wr rg3 0x218 0x1);
   expect_int "R9 EXT mask is 0 with depth 32" (rd rg3 0x218) 0;
   expect_int "R9 ext0 stays 0" (out_of (rcycle rg3 ()) "ext0") 0
@@ -836,7 +836,7 @@ let test_chip () =
   (* C6: a chip with 1 SM and a 32-word IMEM. The host sees 1 SM and 32 words in HWCFG,
      the absent SMs read 0, and the SM that exists runs its program. *)
   let c = chip_make ~num_sms:1 ~imem_depth:32 () in
-  expect_int "C6 HWCFG with 1 SM and IMEM 32" (List.hd (chip_read c ~addr:0x004 1)) 0x20200104;
+  expect_int "C6 HWCFG with 1 SM and IMEM 32" (List.hd (chip_read c ~addr:0x004 1)) 0x30200104;
   expect_int "C6 absent SM1 CLKDIV reads 0" (List.hd (chip_read c ~addr:0x240 1)) 0;
   chip_write c ~addr:0x100 [ 0xE09F; 0xE015; 0x0002 ];
   chip_write c ~addr:0x008 [ 0x1 ];

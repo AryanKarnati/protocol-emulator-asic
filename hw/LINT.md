@@ -88,3 +88,34 @@ Area (`flow/estimate.sh`, slow corner, pre-layout, synthesis only), block 3 to b
 
 The flop increases are the new registers: `PAD_INV` (23 bits, since bit 15 is not stored),
 `DBG_CTRL` HALT (one per present SM), and one step flop per SM.
+
+# Verilator lint, block 5 (LCU)
+
+Verilator 5.055, `-Wall`, the same flags as above. Counts are the warning totals verilator
+prints. "Exiting due to N warning(s)" is the summary line, not an error.
+
+| Target (from gen_verilog) | Total | COMBDLY | DECLFILENAME | UNUSEDSIGNAL |
+| --- | --- | --- | --- | --- |
+| `chip`, lcu = false | 56 | 32 | 1 | 23 |
+| `chip`, `--lcu` | 57 | 34 | 1 | 22 |
+| `polyglot` (src/polyglot.v, lcu = false) | 55 | 29 | 1 | 25 |
+| `polyglot`, `--lcu top --num-sms 3 --imem-depth 64` | 57 | 31 | 1 | 25 |
+
+Block 4 gave 45 for `polyglot` and 45 for `chip`-class builds with the same flags. The new
+warnings are these, and none is a logic fault.
+
+- **Unused LCU write port at lcu = false** (3, one per SM module, `sm`): `lcu_wr`, `lcu_wdata`
+  and `lcu_reg`. The SM takes them for `lcu = true`, and with `lcu = false` the module ignores
+  them. The ports stay so that one SM module serves both builds. A Verilator
+  `lint_off UNUSEDSIGNAL` cannot be placed in the generated file, so this is waived here.
+- **Unused `dbg_lcu_*` outputs** (the `_NNN[...]` bit groups in `pio_block` and `chip`): the
+  20 debug outputs of engine.md section 3 are not connected by the chip or the top, so their
+  bits show as unused. They are zero with `lcu = false`.
+- **`wmask` (`lcu` module, `--lcu` only, 1 warning)**: a named wire assigned from `crc_step`
+  that no expression reads. The logic uses the nets directly, so there is no effect. Removing
+  the `-- "wmask"` name in `lcu.ml` would clear it, and it is left for the review of be48468.
+- **`vdd` and `DECLFILENAME`**: unchanged from block 4 (see the sections above).
+- **COMBDLY**: the Hardcaml backend's `<=` in `always @(*)` blocks, as above.
+
+The chip's virtual-pin bits 24 to 31 are zero with `lcu = false` (lcu.md section 1), checked by
+block5_smoke (test P1).

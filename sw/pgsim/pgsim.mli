@@ -170,10 +170,14 @@ type t =
     (** true: [ext] is the pad value the engines see, with no override by the pin's own output
         (chip.md 9.1). false: the block 2 pad rule. *)
   ; hist : int array
+  ; virtual_pins : bool
+    (** true (the chip, the default): pins 24 to 31 are the LCU's virtual pins, or 0 with lcu
+        false. false (an RP2040 or RP2350 PIO block, for the host co-simulation): pins 24 to 31
+        are real GPIOs and pass through. *)
   }
 
 (** A fresh block: reset state, empty IMEM, all SMs disabled. *)
-val create : ?lcu:bool -> unit -> t
+val create : ?lcu:bool -> ?virtual_pins:bool -> unit -> t
 
 (** The LCU registers of SM [i] as a bus read gives them (lcu.md 2): reg 0 LCU_CFG (with the
     enables and virtual pins 24 to 27), 1 LCU_POLY, 2 LCU_RXCFG, 3 LCU_CRC. 0 with lcu false. *)
@@ -181,6 +185,12 @@ val lcu_reg : t -> int -> int -> int
 
 (** dbg_word of SM [i] for dbg_sel 7 to 10 (engine.md 3): the LCU register words. *)
 val lcu_dbg_word : t -> int -> int -> int
+
+(** Coverage counters of the model (block 5 lockstep): [cov.(i)] counts the events named by
+    [cov_names.(i)]. TX and RX codes count coded OUTs and RX-enabled cycles. Process-wide. *)
+val cov_names : string array
+
+val cov : int array
 
 (** dbg_lcu_flags, dbg_lcu_stage, dbg_lcu_p, dbg_lcu_t and dbg_lcu_i of SM [i] (lcu.md 3). *)
 val lcu_dbg : t -> int -> int * int * int * int * int

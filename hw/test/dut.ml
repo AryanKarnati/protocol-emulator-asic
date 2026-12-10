@@ -31,13 +31,13 @@ module type PGSIM = module type of Pgsim
 (* [pads_from_pins_in]: drive pgsim's pad level from the [pins_in] port (what an RTL
    testbench does), instead of the external stimulus. The two agree when the testbench
    computes pins_in as engine.md R1 says, which the lockstep checks cycle by cycle. *)
-let pgsim (module P : PGSIM) ~name ~pads_from_pins_in ~num_sms : port_dut =
-  let t_ref = ref (P.create ()) in
+let pgsim ?(lcu = false) (module P : PGSIM) ~name ~pads_from_pins_in ~num_sms : port_dut =
+  let t_ref = ref (P.create ~lcu ()) in
   let applied : P.Config.t option array = Array.make 4 None in
   (* rst_n low resets the model to R0 (engine.md R0). IMEM is not reset, so it is kept. *)
   let reset () =
     let imem = Array.copy !t_ref.P.imem in
-    t_ref := P.create ();
+    t_ref := P.create ~lcu ();
     Array.blit imem 0 !t_ref.P.imem 0 (Array.length imem);
     Array.fill applied 0 4 None
   in
@@ -92,6 +92,12 @@ let pgsim (module P : PGSIM) ~name ~pads_from_pins_in ~num_sms : port_dut =
     ; phase = per (fun i -> (dbg i).P.acc)
     ; instr = per (fun i -> (dbg i).P.instr)
     ; rxf_data = (if i.rxf_sm < num_sms then P.rx_head t i.rxf_sm else 0)
+    ; dbg_word = per (fun n -> P.lcu_dbg_word t n i.dbg_sel)
+    ; lcu_flags = per (fun n -> let f, _, _, _, _ = P.lcu_dbg t n in f)
+    ; lcu_stage = per (fun n -> let _, s, _, _, _ = P.lcu_dbg t n in s)
+    ; lcu_p = per (fun n -> let _, _, p, _, _ = P.lcu_dbg t n in p)
+    ; lcu_t = per (fun n -> let _, _, _, tc, _ = P.lcu_dbg t n in tc)
+    ; lcu_i = per (fun n -> let _, _, _, _, ii = P.lcu_dbg t n in ii)
     }
   in
   let host_ops (i : Ports.inputs) =
@@ -124,6 +130,8 @@ let pgsim (module P : PGSIM) ~name ~pads_from_pins_in ~num_sms : port_dut =
     if fs <> 0 then add (P.Host_op.Fdebug_set fs);
     let st = i.step land smask in
     if st <> 0 then add (P.Host_op.Step st);
+    let lw = i.lcu_write land smask in
+    if lw <> 0 then add (P.Host_op.Lcu_write { mask = lw; reg = i.lcu_reg; data = i.lcu_wdata });
     List.rev !ops
   in
   let cycle (i : Ports.inputs) : int =

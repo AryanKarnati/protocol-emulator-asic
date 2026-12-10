@@ -87,6 +87,9 @@ module O = struct
     ; halt : 'a [@bits 4]
     ; step : 'a [@bits 4]
     ; pad_inv : 'a [@bits 24]
+    ; lcu_write : 'a [@bits 4]
+    ; lcu_reg : 'a [@bits 2]
+    ; lcu_wdata : 'a [@bits 32]
     }
   [@@deriving hardcaml]
 end
@@ -104,10 +107,15 @@ let pinctrl_reset = 0x14000000
 (* PAD_INV write mask (chip.md 8.1): OUT_INV [14:0] and OE_INV [23:16]. Bit 15 is 0. *)
 let pad_inv_mask = 0xFF7FFF
 
-(* HWCFG: [5:0] FIFO depth 4, [11:8] SMs, [22:16] IMEM depth, [24] LCU (0),
-   [25] SRAM (0), [31:28] version 2 (block 4: DBG_CTRL and PAD_INV). *)
-let hwcfg_value ~num_sms ~imem_depth ~sram =
-  4 lor (num_sms lsl 8) lor (imem_depth lsl 16) lor (if sram then 1 lsl 25 else 0) lor (2 lsl 28)
+(* HWCFG: [5:0] FIFO depth 4, [11:8] SMs, [22:16] IMEM depth, [24] LCU (the lcu
+   parameter), [25] SRAM (0), [31:28] version 3 (block 5: the LCU, lcu.md 1). *)
+let hwcfg_value ~num_sms ~imem_depth ~sram ~lcu =
+  4
+  lor (num_sms lsl 8)
+  lor (imem_depth lsl 16)
+  lor (if sram then 1 lsl 25 else 0)
+  lor (if lcu then 1 lsl 24 else 0)
+  lor (3 lsl 28)
 ;;
 
 let bitof x k = select x k k
@@ -116,7 +124,7 @@ let is v s = s ==: of_int ~width:(width s) v
 (* A bit vector from a list of 1-bit signals, least significant first. *)
 let vec_lsb bits = concat_msb (List.rev bits)
 
-let create ~num_sms ~imem_depth ~sram (i : _ I.t) =
+let create ?(lcu = false) ~num_sms ~imem_depth ~sram (i : _ I.t) =
   if num_sms < 1 || num_sms > 4
   then invalid_arg (Printf.sprintf "regs: num_sms must be 1 to 4, got %d" num_sms);
   if imem_depth <> 32 && imem_depth <> 64
@@ -268,7 +276,7 @@ let create ~num_sms ~imem_depth ~sram (i : _ I.t) =
   let low_entries = Array.make 64 zero32 in
   let set idx v = low_entries.(idx) <- v in
   set 0 (of_int ~width:32 id_value);
-  set 1 (of_int ~width:32 (hwcfg_value ~num_sms ~imem_depth ~sram));
+  set 1 (of_int ~width:32 (hwcfg_value ~num_sms ~imem_depth ~sram ~lcu));
   set 2 (uresize en_q 32);
   set 3 i.fstat;
   set 4 i.fdebug;
@@ -299,6 +307,15 @@ let create ~num_sms ~imem_depth ~sram (i : _ I.t) =
     e.(5) <- uresize (pinctrl_q k) 32;
     e.(6) <- uresize (ext_q k) 32;
     mux off (Array.to_list e)
+  in
+  (* The LCU write port (lcu.md 3): offsets +0x1C to +0x28 of SM n are LCU_CFG, LCU_POLY,
+     LCU_RXCFG and LCU_CRC. The register index is off - 7. *)
+  let lcu_wr_sel = sm_r &: (off >=: of_int ~width:4 7) &: (off <=: of_int ~width:4 10) in
+  let lcu_write =
+    if lcu
+    then
+      vec_lsb (List.init 4 (fun k -> if k >= n then gnd else wr &: lcu_wr_sel &: (smn ==:. k)))
+    else zero 4
   in
   let sm_val =
     mux smn (List.init 4 (fun k -> if k >= n then zero32 else sm_cfg k |: dbg_word.(k)))
@@ -353,12 +370,17 @@ let create ~num_sms ~imem_depth ~sram (i : _ I.t) =
   ; halt = halt_q
   ; step = step_pulse
   ; pad_inv = pad_inv_q
+  ; lcu_write
+  ; lcu_reg = select (off +:one 4) 1 0
+  ; lcu_wdata = wd
   }
 ;;
 
 module Circuit_io = Circuit.With_interface (I) (O)
 
 (* The register block alone, flat, for the tests. *)
-let circuit ~num_sms ~imem_depth ~sram =
-  Circuit_io.create_exn ~name:"regs" (create ~num_sms ~imem_depth ~sram)
+let circuit_lcu ~lcu ~num_sms ~imem_depth ~sram =
+  Circuit_io.create_exn ~name:"regs" (create ~lcu ~num_sms ~imem_depth ~sram)
+
+let circuit ~num_sms ~imem_depth ~sram = circuit_lcu ~lcu:false ~num_sms ~imem_depth ~sram
 ;;

@@ -22,6 +22,7 @@ let restart_clears_latch_irq () : Case.t =
     ; imem
     ; initial = Array.make 4 Case.default_cfg
     ; initial_sync = 0
+    ; lcu = false
     ; cycles = 20
     ; events =
         [ 0, Case.Sm_enable 1
@@ -53,6 +54,7 @@ let halt_steps () : Case.t =
     ; imem
     ; initial = Array.make 4 Case.default_cfg
     ; initial_sync = 0
+    ; lcu = false
     ; cycles = 60
     ; events =
         [ 0, Case.Sm_enable 3
@@ -90,6 +92,7 @@ let halt_rise_k1 () : Case.t =
     ; imem
     ; initial = Array.make 4 Case.default_cfg
     ; initial_sync = 0
+    ; lcu = false
     ; cycles = 30
     ; events =
         [ 0, Case.Sm_enable 1
