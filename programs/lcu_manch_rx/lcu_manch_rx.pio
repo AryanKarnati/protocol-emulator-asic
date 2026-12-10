@@ -3,26 +3,34 @@
 ;
 ; The LCU decodes the line (Manchester, IEEE 802.3 polarity, 1 Mbit/s at 60 MHz, PERIOD 960)
 ; and feeds the CRC-32 of the frame body (length byte and payload, then the CRC bytes). This
-; program skips the 8 bytes of preamble and SFD, reads the length L and the L payload bytes into
-; the RX FIFO, reads and discards the 4 CRC bytes, and then compares the CRC register with the
-; residue R that the host pushed first. The frame ends with a code violation, which the LCU
-; reports as IDLE; the program does not need it.
+; program skips the 8 bytes of preamble and SFD, reads the length L, packs the L payload bytes
+; into the RX FIFO 4 to a word, reads and discards the 4 CRC bytes, and pushes the CRC register.
+; The host compares the register with the residue (0xDEBB20E3). The frame ends with a code
+; violation, which the LCU reports as IDLE; the program does not need it.
 ;
-; Bytes: with IN shifting right, `in lcu, 8` leaves a byte, LSB first as it arrived, in ISR
-; bits [31:24]. The length is taken out of the top byte of ISR with OUT shifting left.
+; Bytes: with IN shifting right, `in lcu, 8` puts each byte in the top of ISR, and after four
+; bytes the first is in bits [7:0]. The payload bytes are packed 4 per FIFO word by the autopush
+; (32 bits). The bytes that are not payload (the preamble, the length, the CRC) are read after
+; `mov isr, null`, so the count never reaches 32 and nothing is pushed for them. The length is
+; taken out of the top byte of ISR with OUT shifting left.
 
 .program lcu_manch_rx
 .lcu rx=manchester manch_inv=0 crc_poly=0x04C11DB7 crc_width=32 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=rx rx_pin=20 idle_bits=1 clock=60M bitrate=1M
 
+; Bytes: with IN shifting right, `in lcu, 8` puts each byte in the top of ISR, and after four
+; bytes the first is in bits [7:0]. The payload bytes are packed 4 per FIFO word by the autopush
+; (32 bits). The bytes that are not payload (the preamble, the length, the CRC) are read after
+; `mov isr, null`, so the count never reaches 32 and nothing is pushed for them. The length is
+; taken out of the top byte of ISR with OUT shifting left.
+
 start:
     set lcu, 24             ; CLR and RX_EN, CRC_EN off: start of a frame
-    pull block              ; the residue R
-    mov y, osr              ; Y = R, kept for the check
     set x, 8                ; the loop body runs once per non-zero X: 8 bytes
 skip:
     jmp x-- skip_byte       ; 8 bytes: 7 preamble (0x55) and the SFD (0xD5)
     jmp header
 skip_byte:
+    mov isr, null           ; discarded: the count stays below 32, so no autopush
     in lcu, 8
     jmp skip
 header:
@@ -31,13 +39,13 @@ header:
     in lcu, 8
     mov osr, isr
     out x, 8                ; X = L, the payload length
+    mov isr, null           ; the payload starts a word: autopush every 4 bytes
 payload:
     jmp x-- payload_byte
+    push block              ; flush the L mod 4 partial bytes (the top bits; stale if 0)
     jmp crc_bytes
 payload_byte:
-    mov isr, null
     in lcu, 8
-    push block              ; the byte, in RX FIFO bits [31:24]
     jmp payload
 crc_bytes:
     set x, 4                ; 4 bytes
@@ -45,15 +53,10 @@ crc_loop:
     jmp x-- crc_one
     jmp check
 crc_one:
-    in lcu, 8               ; the 4 CRC bytes are read and discarded
+    mov isr, null           ; the 4 CRC bytes are read and discarded (no autopush)
+    in lcu, 8
     jmp crc_loop
 check:
-    mov x, crc              ; the CRC after the whole frame: R when it is good
-    jmp x!=y, bad
-    set x, 1
-    jmp report
-bad:
-    set x, 0
-report:
-    mov isr, x              ; the status word: 1 good, 0 bad
+    mov isr, crc            ; the CRC register after the frame: the residue when it is good
     push block
+.wrap

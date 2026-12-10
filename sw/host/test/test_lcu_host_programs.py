@@ -69,11 +69,6 @@ def chip_lcu():
         t.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="chip-level RX bits are off by one at the end of each byte (the pgsim loopback of the same "
-    "program passes); not yet isolated, see lcu_manch_tx/NOTES.md",
-)
 def test_manchester_frame_through_the_host_scripts(chip_lcu):
     chip, t = chip_lcu
     guard = Guard()
@@ -83,8 +78,7 @@ def test_manchester_frame_through_the_host_scripts(chip_lcu):
     tx = mtx.ManchTx(chip, sm=0, path=program_json("lcu_manch_tx"), idle=guard)
     rx = mrx.ManchRx(chip, sm=1, path=program_json("lcu_manch_rx"), idle=guard)
     rx.start()
-    tx.start()
-    tx.send_frame(payload)
+    tx.send_frame(payload)  # preloads 4 words, starts the TX, tops up the rest
     got, crc_ok = rx.read_frame(len(payload))
     assert got == payload
     assert crc_ok is True
@@ -120,16 +114,19 @@ def test_manchester_frame_words_match_the_format():
     mtx = load_host("lcu_manch_tx")
     words = mtx.frame_words([0x01])
     assert words[0] == (8 * 8 - 1) | ((8 * 2 - 1) << 16)
-    assert words[1:9] == [0x55] * 7 + [0xD5]
-    assert words[9:] == [1, 0x01]
+    # the 8 raw bytes (7 x 0x55, 0xD5), then the length 1 and the payload 0x01, packed 4 per word
+    assert words[1:] == [0x55555555, 0xD5555555, 0x0101]
+    assert len(mtx.frame_words([0x01] * 4)) == 5  # header + 13 bytes in 4 words: 4 preloaded, 1 topped up
 
 
 def test_manchester_parse_words():
     mrx = load_host("lcu_manch_rx")
-    assert mrx.parse_words([0x12000000, 0x34000000, 1]) == ([0x12, 0x34], True)
-    assert mrx.parse_words([0x12000000, 0]) == ([0x12], False)
+    # n = 2: one flush word with the 2 partial bytes at the top ([23:16] and [31:24]), then the CRC
+    assert mrx.parse_words([0x34120000, mrx.RESIDUE], 2) == ([0x12, 0x34], True)
+    # n = 4: one full word (4 bytes, first in [7:0]), a stale flush word, then a bad CRC register
+    assert mrx.parse_words([0x78563412, 0, 0x12345678], 4) == ([0x12, 0x34, 0x56, 0x78], False)
     with pytest.raises(ValueError):
-        mrx.parse_words([])
+        mrx.parse_words([], 2)
 
 
 def test_usb_frame_words_and_pid_check():

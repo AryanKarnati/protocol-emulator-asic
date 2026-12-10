@@ -5,8 +5,9 @@ pure Python and is the RX FIFO format of NOTES.md (in lcu_manch_tx/); the pgsim 
 in sw/pgsim/test checks it against the frames the TX program sends.
 
 Interface (NOTES.md has the formats and limits):
-  RX word: the payload byte in bits 31:24, one word per byte, then one status word
-  (1 = CRC-32 good, 0 = CRC bad). A frame is read as its payload and its status.
+  RX words: the payload bytes packed 4 per word (the autopush, first byte in [7:0]), one flush
+  word with the n mod 4 partial bytes at the top (stale if that is 0), then the CRC register.
+  rx_word_count(n) = n // 4 + 2 words. crc_ok is the register equal to RESIDUE.
 """
 
 import polyglot as pg
@@ -14,20 +15,31 @@ import polyglot as pg
 PROGRAM = "lcu_manch_rx.json"  # the pgasm JSON that the dune test checks
 
 RX_PIN = 20  # ui_in[4]: the line (chip-serve can drive pins 16 to 20); the TX pin 11 in the loopback
-RESIDUE = 0xDEBB20E3  # the CRC-32 residue: the first TX word of this SM (see NOTES.md)
+RESIDUE = 0xDEBB20E3  # the CRC-32 residue of a good frame (the host compares the register)
 
 
-def parse_words(words):
+def rx_word_count(payload_len):
+    """The RX words of an n-byte payload: the packed bytes in full words, the flush word, and the
+    CRC register."""
+    return payload_len // 4 + 2
+
+
+def parse_words(words, payload_len):
     """Split the RX FIFO words of one frame into (payload bytes, crc_ok).
 
-    The last word is the status; the words before it are payload bytes in bits 31:24."""
-    if not words:
-        raise ValueError("no words: a frame always ends with a status word")
-    status = words[-1]
-    if status not in (0, 1):
-        raise ValueError("status word must be 0 or 1, got 0x%08x" % status)
-    payload = [(w >> 24) & 0xFF for w in words[:-1]]
-    return payload, status == 1
+    The autopushed words hold 4 payload bytes each (first in [7:0]); the flush word holds the
+    k = n mod 4 partial bytes at the top ([31:32-8k]; stale if k is 0); the last word is the CRC
+    register."""
+    n = payload_len
+    if len(words) != rx_word_count(n):
+        raise ValueError("expected %d words, got %d" % (rx_word_count(n), len(words)))
+    stream = []
+    for w in words[:-2]:
+        stream += [(w >> (8 * j)) & 0xFF for j in range(4)]
+    k = n % 4
+    flush = words[-2]
+    stream += [(flush >> (32 - 8 * k + 8 * j)) & 0xFF for j in range(k)]
+    return stream[:n], (words[-1] & 0xFFFFFFFF) == RESIDUE
 
 
 class ManchRx(object):
@@ -45,12 +57,10 @@ class ManchRx(object):
             in_base=RX_PIN,
             in_shiftdir=1,  # right: the bits come in LSB first (see NOTES.md)
             out_shiftdir=0,  # left: the length byte comes out MSB first
-            push_thresh=8,
-            autopush=False,
+            push_thresh=32,  # autopush: a word every 4 payload bytes
+            autopush=True,
         )
         chip.lcu_write_regs(sm, self.loaded.program)
-        # The residue is the first word the program reads: it seeds the CRC check.
-        self.sm.put(RESIDUE)
 
     def start(self):
         self.sm.active(1)
@@ -58,11 +68,11 @@ class ManchRx(object):
     def stop(self):
         self.sm.active(0)
 
-    def read_frame(self, count):
-        """Pop `count` payload words and the status word. Returns (payload, crc_ok)."""
+    def read_frame(self, payload_len):
+        """Pop the frame's words. Returns (payload, crc_ok)."""
         words = []
-        for _ in range(count + 1):
+        for _ in range(rx_word_count(payload_len)):
             while self.sm.rx_fifo() == 0:  # get() does not block
                 self.idle()
             words.append(self.sm.get())
-        return parse_words(words)
+        return parse_words(words, payload_len)

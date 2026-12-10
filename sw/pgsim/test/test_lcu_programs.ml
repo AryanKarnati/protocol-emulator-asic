@@ -77,10 +77,9 @@ let rxempty p sm = (Pgsim.fstat p lsr (8 + sm)) land 1 = 1
    at cycle [c], where [t0] is the frame start: the first high of a Manchester frame is at
    t0 + 30, so t0 = -1 until the wire has gone high. Returns the TX wire levels per cycle and
    the RX FIFO words. *)
-let run_frame p ~stx ~srx ~tx_words ~residue ~cycles ~inv =
+let run_frame p ~stx ~srx ~tx_words ~cycles ~inv =
   Pgsim.set_enabled p stx true;
   Pgsim.set_enabled p srx true;
-  Pgsim.write_tx p srx residue;
   let pend = ref tx_words in
   let wire = Array.make cycles 0 in
   let rx_out = ref [] in
@@ -110,6 +109,19 @@ let run_frame p ~stx ~srx ~tx_words ~residue ~cycles ~inv =
 (* Bits of bytes, LSB first in each byte. *)
 let lsb_bits bytes = List.concat_map (fun b -> List.init 8 (fun i -> (b lsr i) land 1)) bytes
 
+(* Bytes packed 4 per word, the first in [7:0] (the host's pack_bytes). *)
+let pack_bytes bytes =
+  let rec go = function
+    | [] -> []
+    | l ->
+      let w = ref 0 in
+      List.iteri (fun j b -> if j < 4 then w := !w lor (b lsl (8 * j))) l;
+      let rest = List.filteri (fun j _ -> j >= 4) l in
+      !w :: go rest
+  in
+  go bytes
+;;
+
 (* ---- Manchester (lcu_manch_tx, lcu_manch_rx) ----
 
    IEEE 802.3 polarity, 1 Mbit/s: a bit is 60 cycles, two halves of 30. A 1 is low then high,
@@ -130,6 +142,28 @@ let decode_manchester wire ~nbits =
 
 let preamble = List.init 7 (fun _ -> 0x55) @ [ 0xD5 ]
 
+(* The RX words of an l-byte payload (the host's parse_words): the autopushed words (4 bytes
+   each), the flush word with the l mod 4 partial bytes at the top ([31:32-8k]), then the CRC
+   register. Returns (payload bytes, CRC register). *)
+let manch_split l rx =
+  let arr = Array.of_list rx in
+  let nw = (l / 4) + 2 in
+  if Array.length arr <> nw
+  then [], -1
+  else (
+    let stream = Array.make l 0 in
+    for i = 0 to (l / 4) - 1 do
+      for j = 0 to 3 do
+        stream.((4 * i) + j) <- (arr.(i) lsr (8 * j)) land 0xFF
+      done
+    done;
+    let k = l mod 4 in
+    for j = 0 to k - 1 do
+      stream.((4 * (l / 4)) + j) <- (arr.(nw - 2) lsr (32 - (8 * k) + (8 * j))) land 0xFF
+    done;
+    Array.to_list stream, arr.(nw - 1))
+;;
+
 (* One frame: payload [pl] with the zlib FCS [fcs] (LSB first, as sent). [flip] is the frame
    bit index to invert on the RX side, or None. *)
 let manch_frame ~name ~pl ~fcs ~flip =
@@ -138,7 +172,7 @@ let manch_frame ~name ~pl ~fcs ~flip =
   let n_crc = 1 + l in
   (* header: the raw bit count - 1 in [15:0], the CRC-covered bit count - 1 in [31:16] *)
   let header = ((8 * n_raw) - 1) lor (((8 * n_crc) - 1) lsl 16) in
-  let tx_words = (header :: preamble) @ [ l ] @ pl in
+  let tx_words = header :: pack_bytes (preamble @ [ l ] @ pl) in
   let p = setup ~tx:"lcu_manch_tx" ~rx:"lcu_manch_rx" ~stx:0 ~srx:1 in
   let cycles = (60 * 8 * (n_raw + n_crc + 4)) + 4000 in
   (* bit k of the frame is inverted on the RX side for its 60 cycles *)
@@ -147,19 +181,19 @@ let manch_frame ~name ~pl ~fcs ~flip =
     | None -> false
     | Some k -> t0 >= 0 && c >= t0 + (60 * k) && c < t0 + (60 * k) + 60
   in
-  let wire, rx = run_frame p ~stx:0 ~srx:1 ~tx_words ~residue:0xDEBB20E3 ~cycles ~inv in
+  let wire, rx = run_frame p ~stx:0 ~srx:1 ~tx_words ~cycles ~inv in
   let expect_bits = lsb_bits (preamble @ [ l ] @ pl @ fcs) in
   let got = decode_manchester wire ~nbits:(List.length expect_bits) in
   check (name ^ ": TX wire bits equal the frame (sync, length, payload, CRC-32)") (got = expect_bits);
-  (* RX FIFO: the payload bytes in bits [31:24], then the status word (1 good, 0 bad) *)
-  let payload_back = List.map (fun w -> (w lsr 24) land 0xFF) (List.filteri (fun i _ -> i < l) rx) in
-  let status = List.nth_opt rx l in
+  (* RX FIFO: the payload packed 4 per word, a flush word, then the CRC register (the residue
+     when good) *)
+  let payload_back, crc_reg = manch_split l rx in
   match flip with
   | None ->
-    check (name ^ ": payload comes back exactly") (payload_back = pl && List.length rx = l + 1);
-    check (name ^ ": CRC-32 good (status 1)") (status = Some 1)
+    check (name ^ ": payload comes back exactly") (payload_back = pl && List.length rx = (l / 4) + 2);
+    check (name ^ ": CRC-32 register is the residue (good)") (crc_reg = 0xDEBB20E3)
   | Some _ ->
-    check (name ^ ": one inverted bit gives CRC bad (status 0)") (status = Some 0);
+    check (name ^ ": one inverted bit gives CRC bad (register not the residue)") (crc_reg <> 0xDEBB20E3);
     check (name ^ ": the payload has the inverted bit") (payload_back <> pl)
 ;;
 
@@ -282,19 +316,6 @@ let usb_levels bits =
 let usb_packet_bits ~pid ~payload =
   let crc = usb_crc16 payload in
   usb_stuff (lsb_bits ([ 0x80; pid ] @ payload @ [ crc land 0xFF; crc lsr 8 ]))
-;;
-
-(* Bytes packed 4 per word, the first in [7:0] (the host's pack_bytes). *)
-let pack_bytes bytes =
-  let rec go = function
-    | [] -> []
-    | l ->
-      let w = ref 0 in
-      List.iteri (fun j b -> if j < 4 then w := !w lor (b lsl (8 * j))) l;
-      let rest = List.filteri (fun j _ -> j >= 4) l in
-      !w :: go rest
-  in
-  go bytes
 ;;
 
 (* The TX FIFO words: the header (payload bits - 1, shifted left: bit 0 is the idle 0), then the
@@ -432,10 +453,10 @@ let trace name =
   let fcs = [ 0x28; 0x13; 0xC5; 0x2F ] in
   let l = List.length pl in
   let header = (8 * 8 - 1) lor (((8 * (1 + l)) - 1) lsl 16) in
-  let tx_words = (header :: preamble) @ [ l ] @ pl in
+  let tx_words = header :: pack_bytes (preamble @ [ l ] @ pl) in
   let p = setup ~tx:"lcu_manch_tx" ~rx:"lcu_manch_rx" ~stx:0 ~srx:1 in
   let cycles = (60 * 8 * (8 + 1 + l + 4)) + 4000 in
-  let wire, rx = run_frame p ~stx:0 ~srx:1 ~tx_words ~residue:0xDEBB20E3 ~cycles ~inv:(fun ~t0:_ _ -> false) in
+  let wire, rx = run_frame p ~stx:0 ~srx:1 ~tx_words ~cycles ~inv:(fun ~t0:_ _ -> false) in
   ignore fcs;
   let prev = ref (-1) in
   Array.iteri

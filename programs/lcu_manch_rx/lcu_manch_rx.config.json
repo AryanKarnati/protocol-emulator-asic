@@ -1,8 +1,8 @@
 {
  "clkdiv": "0x00010000",
  "pinctrl": "0x00000000",
- "shiftctrl": "0x00040000",
- "execctrl": "0x0001E000",
+ "shiftctrl": "0x00050000",
+ "execctrl": "0x00019000",
  "page": 1,
  "entry": 0
 }

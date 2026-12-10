@@ -2,7 +2,7 @@
 ; Own program. See NOTES.md for the FIFO format, the pin and the limits.
 ;
 ; Line: Manchester, IEEE 802.3 polarity (MANCH_INV 0: a 1 is low then high), 1 Mbit/s at a
-; 60 MHz clock, so 60 cycles per bit. Pin 14 (uo_out[6]) is the line.
+; 60 MHz clock, so 60 cycles per bit. Pin 11 (uo_out[3]) is the line.
 ; CRC: CRC-32/ISO-HDLC, reflected, init ones, final XOR by ~crc (zlib.crc32 compatible).
 ;
 ; A bit is 60 cycles: pull ifempty (1), the first half OUT with delay 29 (30 cycles), the
@@ -11,14 +11,15 @@
 ; boundary in the bit's own slot, so bytes add no cycles. Segment changes (preamble to the
 ; covered bytes, and to the CRC) cost 1 or 2 cycles each, once per frame.
 ;
-; The OSR refills at 8 bits (PULL_THRESH 8, see config.json), so each FIFO word is one byte in
-; bits [7:0].
+; The OSR refills at 32 bits (PULL_THRESH 32, see config.json): four bytes per FIFO word, the
+; first in bits [7:0]. The header is the first word, so the first `pull ifempty` of the body
+; finds 32 bits used and takes the next word.
 
 .program lcu_manch_tx
 .lcu tx=manchester manch_inv=0 crc_poly=0x04C11DB7 crc_width=32 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=tx clock=60M bitrate=1M
 
 start:
-    set pindirs, 1          ; pin 14 is an output (SET base 14, count 1)
+    set pindirs, 1          ; pin 11 is an output (SET base 11, count 1)
     pull block              ; header: [15:0] raw bits - 1, [31:16] CRC-covered bits - 1
     out x, 16               ; X = raw bits - 1
     out y, 16               ; Y = covered bits - 1
