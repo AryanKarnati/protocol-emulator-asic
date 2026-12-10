@@ -325,15 +325,22 @@ let usb_tx_words ~pid ~payload =
   header :: pack_bytes ([ 0x80; pid ] @ payload)
 ;;
 
-(* The bus for the USB pair: D+ and D- as the TX drives them, read back by the RX. *)
-let usb_bus po = ((po lsr 4) land 3) lsl 4
+(* The bus for the USB pair: D+ and D- as the TX drives them, read back by the RX. A pin the TX
+   does not drive (its output enable is 0) is held by the pull-up on D-: D+ reads 0 and D- reads
+   1, so a released bus is J. *)
+let usb_bus po oe =
+  let dp = if oe land 0x10 <> 0 then (po lsr 4) land 1 else 0 in
+  let dm = if oe land 0x20 <> 0 then (po lsr 5) land 1 else 1 in
+  (dp lsl 4) lor (dm lsl 5)
+;;
 
 (* One DATA packet through the loopback. Returns the wire and the RX words. *)
 let usb_run ?(flip = fun _ _ -> false) ~payload ~pid () =
   let p = setup ~tx:"lcu_usb_tx" ~rx:"lcu_usb_rx" ~stx:0 ~srx:1 in
   let nsym = List.length (usb_packet_bits ~pid ~payload) in
-  (* the TX holds idle J for about 16k cycles before the sync (the RX arms in that window) *)
-  let cycles = (40 * (nsym + 12)) + 600 + 17000 in
+  let cycles = (40 * (nsym + 12)) + 600 in
+  let bus_log = Array.make cycles 0 in
+  let bus_k = ref 0 in
   let wire, rx =
     run_bus
       p
@@ -342,10 +349,18 @@ let usb_run ?(flip = fun _ _ -> false) ~payload ~pid () =
       ~tx_words:(usb_tx_words ~pid ~payload)
       ~rx_words:[ List.length payload + 2 ]
       ~cycles
-      ~bus:usb_bus
+      ~bus:(fun po ->
+        let v = usb_bus po (Pgsim.pins_oe p) in
+        bus_log.(!bus_k) <- v;
+        incr bus_k;
+        v)
       ~flip
       ()
   in
+  (* after the EOP the TX releases D+ and D-: no output enable, and the bus the RX sees is J *)
+  check ("usb " ^ "released after the EOP: TX drives neither line (uio_oe[5:4] = 00)") (Pgsim.pins_oe p land 0x30 = 0);
+  let tail = Array.sub bus_log (cycles - 200) 200 in
+  check "usb: after the release the RX sees J (D+ 0, D- 1), not SE0" (Array.for_all (fun v -> v = 0x20) tail);
   wire, rx
 ;;
 

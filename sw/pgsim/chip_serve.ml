@@ -35,13 +35,16 @@ let create ?(lcu = false) ?(loop = false) ~num_sms ~imem_depth ~sck_half ~cs_set
 let drive s ~sck ~mosi ~csn =
   (* With --loop the pads read the chip's own outputs of the previous cycle: a driven pin reads
      its output, as a wire to itself would. Pin 20 (ui_in[4]) reads pin 11 (uo_out[3]); pins 4
-     and 5 (uio_in[4:5]) read their uio_out where uio_oe is set, else the external level. *)
+     and 5 (uio_in[4:5]) read their uio_out where uio_oe is set. A pin nobody drives reads the
+     pull-up of a low-speed USB bus: D+ (pin 4) low, D- (pin 5) high, so a released bus is J.
+     The external level is not used for those pins in loop mode. *)
   let ui_ext, uio_ext =
     match s.last with
     | Some o when s.loop ->
       let ui = (s.ext_ui land 0x0F) lor (((o.Chip.uo_out lsr 3) land 1) lsl 4) in
       let driven = o.Chip.uio_oe land 0x30 in
-      let uio = (s.ext_uio land lnot 0x30) lor (o.Chip.uio_out land driven) lor (s.ext_uio land 0x30 land lnot driven) in
+      let pullup = 0x20 in (* D- high, D+ low *)
+      let uio = (s.ext_uio land lnot 0x30) lor (o.Chip.uio_out land driven) lor (pullup land 0x30 land lnot driven) in
       ui, uio
     | _ -> s.ext_ui land 0x1F, s.ext_uio
   in

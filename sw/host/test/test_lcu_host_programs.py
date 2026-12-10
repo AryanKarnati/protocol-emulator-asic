@@ -92,19 +92,23 @@ def test_usb_packet_through_the_host_scripts(chip_lcu):
     payload = [0xA5, 0x5A]
     tx = utx.UsbTx(chip, sm=0, path=program_json("lcu_usb_tx"), idle=guard)
     rx = urx.UsbRx(chip, sm=1, path=program_json("lcu_usb_rx"), idle=guard)
-    # Preload, then start: the packet's words fit the TX FIFO, so the TX never waits for the host.
-    # The TX starts before the RX: its program drives the idle J on D+ and D- at its start, and
-    # until then the pins read the reset state (a K), which would release the RX's wait at once.
+    # The RX is armed first: the TX's bus is released (the pull-up holds J) until the first packet
+    # bit, so the RX's wait for the first K is not released early. Then the packet is preloaded,
+    # then the TX starts.
+    rx.start()
     rx.expect(len(payload))  # the RX waits for the count before the packet
     tx.send_packet(payload)
     tx.start()
-    rx.start()
-    pid, got, crc_ok, se0, err = rx.collect(len(payload))  # collect returns parse_packet's result
+    pid, got, crc_ok, se0, err = rx.collect(len(payload))
     assert pid == utx.DATA0
     assert got == payload
     assert crc_ok is True
     assert se0 is True
     assert err is False
+    # after the EOP the TX releases the bus: no output enables on D+ and D- (USB 2.0 7.1.7)
+    t.run(2000)
+    _, _, oe = t.pads()
+    assert oe & 0x30 == 0
 
 
 # ---- the pure FIFO helpers (no chip) ----

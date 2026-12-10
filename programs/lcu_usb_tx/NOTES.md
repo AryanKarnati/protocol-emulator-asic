@@ -50,8 +50,28 @@ one symbol of 40 cycles. The data bits from the sync through the CRC are coded b
 - The RX runs the CRC over the payload and the two CRC bytes. A good packet leaves the register at
   the residue 0xB001.
 
-The TX starts from idle J: CLR sets the NRZI level to K, so the first coded bit is a 0 that takes
-the line to J. The sync then starts from J. The RX CLRs only after `wait 1 pin 4` (the first K),
+Bus. After each EOP the TX drives J for one bit (40 cycles), then releases D+ and D- (`set pindirs,
+0`): the pull-up on D- holds the bus at J, as USB 2.0 7.1.7 needs for a low-speed device. The TX
+then waits at its header `pull` with the bus released. The header's first bit is a coded 0 after
+CLR, which takes the line to J, and the sync starts from J (the TX drives the lines again from
+`set pindirs, 3`). The loopback and the chip-serve `--loop` model the pull-up: an undriven D+ reads
+0 and an undriven D- reads 1. Without it a released bus would read as SE0. The tests check that
+after the EOP the TX's uio_oe[5:4] is 00 and that the bus the RX sees is J.
+
+Start latency (measured): the first K comes 45 cycles after the TX is enabled with the header in
+the FIFO (the loopback trace, sync bit 0 at cycle 45). A header that arrives later gives its first K
+about 45 cycles after the put. So a packet starts about 1 bit time after its header is in the FIFO,
+and the bus is released for as long as the host takes to send the next packet's header.
+
+Packet types (the program's budget is 31 of 32 instructions, so the set below is the whole list):
+- DATA0 and DATA1 with 1 to 8 payload bytes: supported, and tested at chip level.
+- Zero-length DATA (the control status stage): NOT supported. The payload loop runs once for a
+  zero count, so a zero-length packet would send a stray bit. The host refuses it (`frame_words`
+  raises). Supporting it needs two more instructions than the program has; see lcu_usb_tx/host.py.
+- Handshakes (ACK, NAK, STALL: PID only, no CRC): NOT supported, for the same budget reason.
+- Tokens (CRC-5): not supported (one CRC configuration per pair).
+- The host refuses every other header, so the program never hangs on a header the host can send.
+ The RX CLRs only after `wait 1 pin 4` (the first K),
 because the DPLL samples the idle line between a CLR and the first K and would shift the stream
 by one bit. The first sync bit is then decoded as 1, which is discarded with the sync byte.
 
@@ -126,13 +146,11 @@ access, which is 1280 cycles of data, so the host reads about a quarter as often
 - The TX's `set lcu` for the CRC (after the sync and PID) and the `mov osr, ~crc` add 1 to 2 cycles
   at each boundary, once per packet. Those symbols are 42 cycles long. The RX resyncs on each
   edge (`rx_resync`), so this does not accumulate.
-- The EOP's SE0 is 80 cycles, then the wrap to `start` drives J.
-- The idle preamble: `start` drives J for about 16k cycles (`set x, 15` loop of 32 cycles per
-  iteration) before the header. The host starts the RX inside that window, because the RX must not
-  start on the reset level (a K) and the sync begins at once otherwise. The host's register
-  accesses are about 1200 cycles each, so the RX must start within about 12 accesses of the TX.
-  The OCaml loopback runs the RX and TX together, so it covers the window too.
-- The config's execctrl wrap field must match the assembled program (wrap 31 for the TX, 18 for the
+- The EOP's SE0 is 80 cycles, then J for 40 cycles, then the release. No preamble: the
+  packet's start is set by the header (see Bus above).
+- Host order: the RX is armed first (`start`, then `expect`), then the packet is preloaded, then the
+  TX starts. The RX waits for the first K, which the released bus does not give early.
+- The config's execctrl wrap field must match the assembled program (wrap 30 for the TX, 18 for the
   RX): the OCaml harness loads the config's execctrl, not the JSON's wrap.
 
 ## Tests

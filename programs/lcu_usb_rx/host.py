@@ -86,8 +86,8 @@ class UsbRx(object):
         chip.lcu_write_regs(sm, self.loaded.program)
 
     def start(self):
-        """Start the RX after the TX has started and driven J (the TX's program sets the idle):
-        until then D+ reads the reset level, which releases the RX's wait on the first K."""
+        """Start the RX before the TX. The TX releases the bus after each packet, so the RX's wait for
+        the first K sees the pull-up's J until the packet's sync."""
         self.sm.active(1)
 
     def stop(self):
