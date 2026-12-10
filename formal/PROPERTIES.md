@@ -237,14 +237,24 @@ mutants. The proofs run on the generated netlist from `gen_verilog lcu`.
 | L4 cover | Each trigger is reached: ERR, staging count 32, STUFF_DUE, IDLE, SE0, CLR with ERR set, and an enable write. | Cover, reached | `lcu_inv.sby cover` (boolector, depth 40) | n/a |
 | S1 | For any TX code, STUFF_N from 1 to 7 and STUFF_SAME, with STUFF_EN set and the config held since the last CLR, a stuff bit is sent exactly when the run is at least N, the stuffed bit is 0 (STUFF_SAME 0) or NOT the run value (STUFF_SAME 1), and the run never exceeds N, so the TX stream never holds more than N consecutive counted bits (1s for STUFF_SAME 0, equal bits for 1). | Proven, unbounded, k-induction, k = 2 | Ghost run from the emitted stream (`lcu_stuff_harness.v`, `lcu_stuff.sby prove`). Invariants: the ghost run equals dbg tx_run; the stored Manchester stuff flag equals the due flag and the stored bit is the stuffed value; the second-half level is the stored bit XOR MANCH_INV. Cover: stuff bit emitted, and the run reaches N (`cover`). | `stuff_due_inverted`, `stuff_threshold_plus1` |
 | S1-RX | For NRZ receive with STUFF_N and STUFF_SAME, ERR is set exactly when a bit at a due stuff position is not the expected stuff bit (0, or NOT the run value), and ERR stays as the ghost says. | Bounded, depth 48 (BMC) | Ghost unstuff from the free line bits (`lcu_rxerr_harness.v`, `lcu_rxerr.sby bmc`). Cover: ERR reached, a due sample, and a wrong stuff bit (`cover`). | `rx_stuff_error_never` |
-| S2 | For USB-style NRZI with stuffing at 6, NRZ with STUFF_SAME at 5, and Manchester without stuffing, the data bits that the receiver stages, in order, are the data bits the transmitter shifted out, with every stuff bit removed, and ERR is never set. | Bounded, depth 96 (BMC) per code, 16 data bits reached | Two LCUs, the transmitter's coded line registered into the receiver's RX pin, free data bits; a ghost queue of sent data bits (`lcu_loop_harness.v`, `lcu_loop.sby nrzi, nrz5, man`). Covers: 16 bits delivered per code (`cover_*`). The check also asserts at most 3 bits in flight (a latency bound used to rule out loss). | `nrzi_polarity` (NRZI), `manch_accept_never_timed` (Manchester) |
+| S2 | For USB-style NRZI with stuffing at 6, NRZ with STUFF_SAME at 5, and Manchester without stuffing, the data bits that the receiver stages, in order, are the data bits the transmitter shifted out, with every stuff bit removed, and ERR is never set. | Bounded, depth 96 (BMC) per code in CI, 16 data bits reached. NRZI also at depth 160 as a manual run (`make loop_slow`): PASS in 38 s | Two LCUs, the transmitter's coded line registered into the receiver's RX pin, free data bits; a ghost queue of sent data bits (`lcu_loop_harness.v`, `lcu_loop.sby nrzi, nrz5, man`). Covers: 16 bits delivered per code (`cover_*`). The check also asserts at most 3 bits in flight (a latency bound used to rule out loss). | `nrzi_polarity` (NRZI), `manch_accept_never_timed` (Manchester) |
+| S3a | For any POLY, width 1 to 32, reflection and initial value, one serial CRC step updates the register exactly as the polynomial step of lcu.md section 5 (TX, CRC_DIR 0: unbounded; RX, CRC_DIR 1: bounded). | Proven, unbounded, k-induction, k = 1 (TX). RX bounded, depth 40 | `lcu_crcstep_harness.v`, `lcu_crcstep.sby prove` (TX) and `rx` (RX). Covers: `cover_tx` and `cover_rx` (three triggers each). | none targeted |
+| S3b | For each of the five catalogue configurations (fixed POLY, width, reflection, initial value), for any message of L <= 32 symbolic bits, the serial CRC after L bits equals the combinational GF(2) remainder reference. | Bounded, depth 40 (every L from 0 to 32 covered). CRC-5 61 s, CRC-7 12 s, CRC-15 558 s, CRC-16 505 s. CRC-32 did not finish: stopped at step 30 after 8.7 hours | `lcu_crc_fixed.v`, `lcu_crc_fixed.sby bmc`, run by `make crc_slow` (manual or nightly, not in CI). | none |
 | S3c | Feeding "123456789" through the TX CRC gives the catalogue check values: CRC-5/USB 0x19, CRC-16/USB 0xB4C8, CRC-32 0xCBF43926, CRC-15/CAN 0x059E, CRC-7/MMC 0x75 (after the final XOR where the catalogue has one). | Proven, concrete, depth 80 each (BMC) | `lcu_crc_check.v`, `lcu_crc_check.sby` (five tasks). A wrong check value (0x18 for CRC-5) fails, so the passes are not vacuous. | `crc_form_select`, `crc_bit0_cleared` |
-| S3 | For any POLY, width 1 to 32, reflection and initial value, and any message of L <= 32 bits, the serial CRC equals the combinational reference (GF(2) remainder of the message polynomial). | **Not proven.** The BMC (`lcu_crc.sby`, closed-form reference) stalls. The first reference (long division of the dividend) was killed at step 9 after 6 minutes at depth 20. The closed-form table version was killed at step 8 after 6 minutes at depth 20, and at depth 10 after about 4 minutes. The check is kept in the repo but not run in CI. | `lcu_crc_harness.v`, `lcu_crc.sby bmc` | none |
 
-**Runtimes** (WSL, one sby at a time under a 1.5 GB cap): L4 prove 1 s, L4 cover 9 s; S1 prove 1 s,
-cover 2 s; S2 nrzi, nrz5, man BMC 10, 13, 11 s; S2 covers 24, 16, 20 s; S3c five tasks 4 to 5 s
-each; S1-RX BMC 3 s, cover 4 s. Total for the LCU tasks in `make prove`: about 2 min 15 s. The
-mutant run (`run_lcu_mutants.sh`, baseline and 14 mutants) takes 84 s.
+**General CRC claim.** S3a gives the serial step for all configurations, unbounded. The textbook fact that a bit-serial LFSR computes the polynomial remainder of the message links it to the combinational reference, so S3a plus the remainder reference give the general claim. The remainder check in S3b is bounded (L <= 32 at depth 40, per catalogue configuration), so the general claim is established by an unbounded step proof and a bounded remainder check, not by one unbounded proof.
+
+**Tried, did not close (general harness, `lcu_crc.sby`).** A single BMC with a symbolic POLY, width, reflection and initial value (`lcu_crc_harness.v`) was not closed. The long-division reference was killed at step 9 after about 6 minutes at depth 20 (boolector, 425 MB). The closed-form table reference (x^k mod G) was killed at step 8 after about 6 minutes at depth 20 and at depth 10 after about 4 minutes. The nonlinear POLY terms make the solver stall. The file stays in the repo at depth 10 and is not in CI or `make crc_slow`.
+
+**Runtimes** (WSL, one sby at a time under a 1.5 GB cap): L4 prove 2 s, L4 cover 9 s; S1 prove 1 s,
+cover 1 s; S2 nrzi, nrz5, man BMC 10, 10, 7 s; S2 covers 15, 19, 19 s; S3a prove 1 s, rx 4 s,
+covers 1 and 3 s; S3c five tasks 3 s each; S1-RX BMC 3 s, cover 3 s. The LCU tasks are about
+2 min of the total. Whole `make prove` in one capped run: 4 min 2 s wall (243 s), with the
+earlier block 1 to 3 proofs; its peak RSS was about 196 MB. Manual: `make crc_slow` (S3b, CRC-5 61 s,
+CRC-7 12 s, CRC-15 558 s, CRC-16 505 s, CRC-32 stopped at step 30 after 8.7 hours) and
+`make loop_slow` (S2 NRZI depth 160, 38 s). The mutant run (`run_lcu_mutants.sh`, baseline and 14
+mutants) takes 84 s. Whole `make mutants` in one capped run: 103 s, exit 0 (selftest, the existing
+families in `run_mutants.sh`, which now skip `lcu__*` mutants, then the 14 LCU mutants, 14 killed).
 
 **Mutant kill table.** `formal/run_lcu_mutants.sh` applies each `formal/mutants/lcu__*.sed` to
 `build/lcu.v` (one line changed, checked), runs the listed tasks, and reports KILLED when an assertion
@@ -267,7 +277,11 @@ fails. The unmutated netlist passes every task first. Result: 14 of 14 killed.
 | stuff_pin_first_half | STUFF_DUE without the first-half term | lcu_inv prove |
 | rx_stuff_error_never | RX stuffing error never raised | lcu_rxerr bmc |
 
-**Open items.** S3 (general serial-vs-combinational CRC) is not proven. Options for the owner:
-a fixed width per run, a smaller reference (for example, a table of CRC bytes), or a different
-solver. Until then only the catalogue values (S3c) are checked. The RX side of S2 is a loopback
+**Open items.** The general serial-vs-combinational CRC (S3) is not proven as one unbounded
+claim: S3a (unbounded step) plus the bounded remainder check S3b (L <= 32 at depth 40 for the
+four catalogue configurations that finish) and S3c (catalogue values) stand in for it. CRC-32 at
+depth 40 did not finish (stopped at step 30 after 8.7 hours), so S3b's CRC-32 result is missing. The
+general single-BMC approach (`lcu_crc.sby`) did not close, see above. S3b is not in CI; it runs
+under `make crc_slow` (about 19 minutes of solver time for the four configurations). S2 is proven at
+depth 96 in CI and at depth 160 only for NRZI (manual); NRZ5 and Manchester were not run at 160. The RX side of S2 is a loopback
 check, so the RX unstuff path is covered by S1-RX (bounded) and by S2.
