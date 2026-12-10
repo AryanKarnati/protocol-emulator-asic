@@ -77,10 +77,9 @@ let rxempty p sm = (Pgsim.fstat p lsr (8 + sm)) land 1 = 1
    at cycle [c], where [t0] is the frame start: the first high of a Manchester frame is at
    t0 + 30, so t0 = -1 until the wire has gone high. Returns the TX wire levels per cycle and
    the RX FIFO words. *)
-let run_frame p ~stx ~srx ~tx_words ~residue ~cycles ~inv =
+let run_frame p ~stx ~srx ~tx_words ~cycles ~inv =
   Pgsim.set_enabled p stx true;
   Pgsim.set_enabled p srx true;
-  Pgsim.write_tx p srx residue;
   let pend = ref tx_words in
   let wire = Array.make cycles 0 in
   let rx_out = ref [] in
@@ -110,6 +109,19 @@ let run_frame p ~stx ~srx ~tx_words ~residue ~cycles ~inv =
 (* Bits of bytes, LSB first in each byte. *)
 let lsb_bits bytes = List.concat_map (fun b -> List.init 8 (fun i -> (b lsr i) land 1)) bytes
 
+(* Bytes packed 4 per word, the first in [7:0] (the host's pack_bytes). *)
+let pack_bytes bytes =
+  let rec go = function
+    | [] -> []
+    | l ->
+      let w = ref 0 in
+      List.iteri (fun j b -> if j < 4 then w := !w lor (b lsl (8 * j))) l;
+      let rest = List.filteri (fun j _ -> j >= 4) l in
+      !w :: go rest
+  in
+  go bytes
+;;
+
 (* ---- Manchester (lcu_manch_tx, lcu_manch_rx) ----
 
    IEEE 802.3 polarity, 1 Mbit/s: a bit is 60 cycles, two halves of 30. A 1 is low then high,
@@ -130,6 +142,28 @@ let decode_manchester wire ~nbits =
 
 let preamble = List.init 7 (fun _ -> 0x55) @ [ 0xD5 ]
 
+(* The RX words of an l-byte payload (the host's parse_words): the autopushed words (4 bytes
+   each), the flush word with the l mod 4 partial bytes at the top ([31:32-8k]), then the CRC
+   register. Returns (payload bytes, CRC register). *)
+let manch_split l rx =
+  let arr = Array.of_list rx in
+  let nw = (l / 4) + 2 in
+  if Array.length arr <> nw
+  then [], -1
+  else (
+    let stream = Array.make l 0 in
+    for i = 0 to (l / 4) - 1 do
+      for j = 0 to 3 do
+        stream.((4 * i) + j) <- (arr.(i) lsr (8 * j)) land 0xFF
+      done
+    done;
+    let k = l mod 4 in
+    for j = 0 to k - 1 do
+      stream.((4 * (l / 4)) + j) <- (arr.(nw - 2) lsr (32 - (8 * k) + (8 * j))) land 0xFF
+    done;
+    Array.to_list stream, arr.(nw - 1))
+;;
+
 (* One frame: payload [pl] with the zlib FCS [fcs] (LSB first, as sent). [flip] is the frame
    bit index to invert on the RX side, or None. *)
 let manch_frame ~name ~pl ~fcs ~flip =
@@ -138,7 +172,7 @@ let manch_frame ~name ~pl ~fcs ~flip =
   let n_crc = 1 + l in
   (* header: the raw bit count - 1 in [15:0], the CRC-covered bit count - 1 in [31:16] *)
   let header = ((8 * n_raw) - 1) lor (((8 * n_crc) - 1) lsl 16) in
-  let tx_words = (header :: preamble) @ [ l ] @ pl in
+  let tx_words = header :: pack_bytes (preamble @ [ l ] @ pl) in
   let p = setup ~tx:"lcu_manch_tx" ~rx:"lcu_manch_rx" ~stx:0 ~srx:1 in
   let cycles = (60 * 8 * (n_raw + n_crc + 4)) + 4000 in
   (* bit k of the frame is inverted on the RX side for its 60 cycles *)
@@ -147,19 +181,19 @@ let manch_frame ~name ~pl ~fcs ~flip =
     | None -> false
     | Some k -> t0 >= 0 && c >= t0 + (60 * k) && c < t0 + (60 * k) + 60
   in
-  let wire, rx = run_frame p ~stx:0 ~srx:1 ~tx_words ~residue:0xDEBB20E3 ~cycles ~inv in
+  let wire, rx = run_frame p ~stx:0 ~srx:1 ~tx_words ~cycles ~inv in
   let expect_bits = lsb_bits (preamble @ [ l ] @ pl @ fcs) in
   let got = decode_manchester wire ~nbits:(List.length expect_bits) in
   check (name ^ ": TX wire bits equal the frame (sync, length, payload, CRC-32)") (got = expect_bits);
-  (* RX FIFO: the payload bytes in bits [31:24], then the status word (1 good, 0 bad) *)
-  let payload_back = List.map (fun w -> (w lsr 24) land 0xFF) (List.filteri (fun i _ -> i < l) rx) in
-  let status = List.nth_opt rx l in
+  (* RX FIFO: the payload packed 4 per word, a flush word, then the CRC register (the residue
+     when good) *)
+  let payload_back, crc_reg = manch_split l rx in
   match flip with
   | None ->
-    check (name ^ ": payload comes back exactly") (payload_back = pl && List.length rx = l + 1);
-    check (name ^ ": CRC-32 good (status 1)") (status = Some 1)
+    check (name ^ ": payload comes back exactly") (payload_back = pl && List.length rx = (l / 4) + 2);
+    check (name ^ ": CRC-32 register is the residue (good)") (crc_reg = 0xDEBB20E3)
   | Some _ ->
-    check (name ^ ": one inverted bit gives CRC bad (status 0)") (status = Some 0);
+    check (name ^ ": one inverted bit gives CRC bad (register not the residue)") (crc_reg <> 0xDEBB20E3);
     check (name ^ ": the payload has the inverted bit") (payload_back <> pl)
 ;;
 
@@ -187,7 +221,7 @@ let manch_tests () =
     manch_vectors
 ;;
 
-(* ---- Bus harness (USB and CAN): the TX drives the bus pins, the RX reads them ----
+(* ---- Loopback harness (USB and CAN): the TX drives the pads, the RX reads them ----
 
    [bus po] gives the external pad vector for the RX from the TX output [po] (pins_out). With
    [flip t0 c] the RX sees the bus inverted in cycle [c], where [t0] is the cycle where the wire
@@ -284,11 +318,11 @@ let usb_packet_bits ~pid ~payload =
   usb_stuff (lsb_bits ([ 0x80; pid ] @ payload @ [ crc land 0xFF; crc lsr 8 ]))
 ;;
 
-(* The TX FIFO words: the header (payload bits - 1, shifted left: bit 0 is the idle 0), the
-   sync byte, the PID, then the payload bytes. *)
+(* The TX FIFO words: the header (payload bits - 1, shifted left: bit 0 is the idle 0), then the
+   sync byte, the PID and the payload, packed 4 per word. *)
 let usb_tx_words ~pid ~payload =
   let header = (8 * List.length payload - 1) lsl 1 in
-  (header :: [ 0x80; pid ]) @ payload
+  header :: pack_bytes ([ 0x80; pid ] @ payload)
 ;;
 
 (* The bus for the USB pair: D+ and D- as the TX drives them, read back by the RX. *)
@@ -298,7 +332,8 @@ let usb_bus po = ((po lsr 4) land 3) lsl 4
 let usb_run ?(flip = fun _ _ -> false) ~payload ~pid () =
   let p = setup ~tx:"lcu_usb_tx" ~rx:"lcu_usb_rx" ~stx:0 ~srx:1 in
   let nsym = List.length (usb_packet_bits ~pid ~payload) in
-  let cycles = (40 * (nsym + 12)) + 600 in
+  (* the TX holds idle J for about 16k cycles before the sync (the RX arms in that window) *)
+  let cycles = (40 * (nsym + 12)) + 600 + 17000 in
   let wire, rx =
     run_bus
       p
@@ -314,16 +349,32 @@ let usb_run ?(flip = fun _ _ -> false) ~payload ~pid () =
   wire, rx
 ;;
 
-(* The RX words of a packet: the PID, the payload and 2 CRC bytes, the CRC register, and the
-   end-of-packet pins. *)
+(* The RX words of a packet: the packed bytes (PID, payload, 2 CRC bytes) as full words from the
+   autopush, then one flush word whose k = (n + 3) mod 4 partial bytes sit at the top ([31:32-8k],
+   stale when k = 0), then the CRC register and the end-of-packet pins. Returns (pid, payload, CRC
+   register, EOP word) or None if the count is wrong. *)
 let usb_split n rx =
-  match rx with
-  | pid_w :: rest when List.length rest = n + 4 ->
-    let bytes = List.filteri (fun i _ -> i < n) rest in
-    let crc_w = List.nth rest (n + 2) in
-    let eop_w = List.nth rest (n + 3) in
-    Some ((pid_w lsr 24) land 0xFF, List.map (fun w -> (w lsr 24) land 0xFF) bytes, crc_w land 0xFFFF, eop_w)
-  | _ -> None
+  let nw = ((n + 3) / 4) + 3 in
+  if List.length rx <> nw
+  then None
+  else (
+    let arr = Array.of_list rx in
+    let stream = Array.make (n + 3) 0 in
+    let full = (n + 3) / 4 in
+    for i = 0 to full - 1 do
+      for j = 0 to 3 do
+        stream.((4 * i) + j) <- (arr.(i) lsr (8 * j)) land 0xFF
+      done
+    done;
+    let k = (n + 3) mod 4 in
+    for j = 0 to k - 1 do
+      stream.((4 * full) + j) <- (arr.(nw - 3) lsr (32 - (8 * k) + (8 * j))) land 0xFF
+    done;
+    Some
+      ( stream.(0)
+      , List.init n (fun i -> stream.(i + 1))
+      , arr.(nw - 2) land 0xFFFF
+      , arr.(nw - 1) ))
 ;;
 
 (* The TX wire against the expected symbols. The first high of D+ is the first K (sync bit 0 is
@@ -402,10 +453,10 @@ let trace name =
   let fcs = [ 0x28; 0x13; 0xC5; 0x2F ] in
   let l = List.length pl in
   let header = (8 * 8 - 1) lor (((8 * (1 + l)) - 1) lsl 16) in
-  let tx_words = (header :: preamble) @ [ l ] @ pl in
+  let tx_words = header :: pack_bytes (preamble @ [ l ] @ pl) in
   let p = setup ~tx:"lcu_manch_tx" ~rx:"lcu_manch_rx" ~stx:0 ~srx:1 in
   let cycles = (60 * 8 * (8 + 1 + l + 4)) + 4000 in
-  let wire, rx = run_frame p ~stx:0 ~srx:1 ~tx_words ~residue:0xDEBB20E3 ~cycles ~inv:(fun ~t0:_ _ -> false) in
+  let wire, rx = run_frame p ~stx:0 ~srx:1 ~tx_words ~cycles ~inv:(fun ~t0:_ _ -> false) in
   ignore fcs;
   let prev = ref (-1) in
   Array.iteri
@@ -433,13 +484,208 @@ let trace_usb () =
   Printf.printf "rx %s\n" (String.concat " " (List.map (Printf.sprintf "%08x") rx))
 ;;
 
+(* ---- CAN 2.0A data frames (lcu_can_tx, lcu_can_rx) ----
+
+   500 kbit/s at 60 MHz: one bit is 120 cycles. The TX drives pin 11 and the RX reads pin 20, so
+   the wire is pin 11 looped to pin 20 (recessive 1 when the TX is not started). NRZ, stuffing
+   after five equal bits (STUFF_SAME), CRC-15/CAN over SOF to the last data bit. The reference
+   below is bit-serial and independent of the LCU. *)
+
+let bits_msb v k = List.init k (fun i -> (v lsr (k - 1 - i)) land 1)
+
+(* SOF, the 11-bit identifier, RTR, IDE, r0 (0), the DLC, then the data bytes, MSB first. *)
+let can_pre_bits ~ident ~data =
+  [ 0 ] @ bits_msb ident 11 @ [ 0; 0; 0 ] @ bits_msb (List.length data) 4
+  @ List.concat_map (fun b -> bits_msb b 8) data
+;;
+
+(* CRC-15/CAN, MSB first, init 0, no reflection, no final XOR (CAN 2.0 section 3.2.8). *)
+let crc15 bits =
+  let crc = ref 0 in
+  List.iter
+    (fun b ->
+      let fb = ((!crc lsr 14) land 1) lxor b in
+      crc := (!crc lsl 1) land 0x7FFF;
+      if fb = 1 then crc := !crc lxor 0x4599)
+    bits;
+  !crc
+;;
+
+(* Stuffing: after five equal bits an opposite bit goes in, and the stuff bit starts the next
+   run (CAN counts it). A run of five at the end is stuffed too. *)
+let can_stuff bits =
+  let out = ref [] and last = ref (-1) and run = ref 0 in
+  let emit b =
+    out := b :: !out;
+    if b = !last
+    then incr run
+    else (
+      last := b;
+      run := 1)
+  in
+  List.iter
+    (fun b ->
+      if !run = 5 then emit (1 - !last);
+      emit b)
+    bits;
+  if !run = 5 then emit (1 - !last);
+  List.rev !out
+;;
+
+(* The wire of a frame: the stuffed SOF..CRC, then the CRC delimiter, the ACK slot, the ACK
+   delimiter and the seven EOF bits, all recessive. *)
+let can_wire ~ident ~data =
+  let pre = can_pre_bits ~ident ~data in
+  let crc = crc15 pre in
+  can_stuff (pre @ bits_msb crc 15) @ List.init 10 (fun _ -> 1)
+;;
+
+(* The TX FIFO words: the header (SOF..last data bit, minus 1), then the bits packed LSB first.
+   The count is 19 + 8n, which is odd, so the last word is never full and no filler is needed. *)
+let can_tx_words ~ident ~data =
+  let pre = can_pre_bits ~ident ~data in
+  let n = List.length pre in
+  let arr = Array.of_list pre in
+  let nw = (n + 31) / 32 in
+  let words =
+    List.init nw (fun k ->
+      let w = ref 0 in
+      for j = 0 to 31 do
+        let i = (32 * k) + j in
+        if i < n then w := !w lor (arr.(i) lsl j)
+      done;
+      !w)
+  in
+  (n - 1) :: words
+;;
+
+(* One frame through the loopback: the TX on SM 0, the RX on SM 1 with the count of the frame's
+   bits (19 + 8n + 15). The pin 11 level goes to pin 20 once the TX has driven it. *)
+let can_run ~ident ~data =
+  let p = setup ~tx:"lcu_can_tx" ~rx:"lcu_can_rx" ~stx:0 ~srx:1 in
+  let n = List.length data in
+  let nsym = List.length (can_wire ~ident ~data) in
+  let cycles = (120 * (nsym + 16)) + 2000 in
+  let seen = ref false in
+  let bus po =
+    if (po lsr 11) land 1 = 1
+    then (
+      seen := true;
+      1 lsl 20)
+    else if !seen
+    then 0
+    else 1 lsl 20
+  in
+  let wire, rx =
+    run_bus
+      p
+      ~stx:0
+      ~srx:1
+      ~tx_words:(can_tx_words ~ident ~data)
+      ~rx_words:[ 19 + (8 * n) + 15 ]
+      ~cycles
+      ~bus
+      ()
+  in
+  wire, rx
+;;
+
+(* The pin 11 wire, sampled at the middle of each nominal bit from the SOF edge, must be the
+   reference wire. The TX's boundaries add a few cycles, far less than the half bit. *)
+let can_check_wire name wire ~ident ~data =
+  (* The SOF is the first falling edge after the line has gone recessive (before the TX starts,
+     pin 11 reads 0). *)
+  let high = ref (-1) and c0 = ref (-1) in
+  Array.iteri
+    (fun c po ->
+      let v = (po lsr 11) land 1 in
+      if !c0 < 0
+      then
+        if !high < 0
+        then (if v = 1 then high := c)
+        else if v = 0
+        then c0 := c)
+    wire;
+  let expect = can_wire ~ident ~data in
+  let got =
+    List.mapi (fun k _ -> (wire.(!c0 + 60 + (120 * k)) lsr 11) land 1) expect
+  in
+  let ok = !c0 >= 0 && got = expect in
+  check name ok;
+  if not ok
+  then (
+    Printf.printf "  expected %s\n  got      %s\n" (String.concat "" (List.map string_of_int expect))
+      (String.concat "" (List.map string_of_int got)))
+;;
+
+(* The RX words: the N bits (19 + 8n + 15) packed LSB first into N / 32 full words, then the
+   last N mod 32 bits right-aligned in one word, then the CRC register (0 for a good frame), then
+   the pins (ERR is bit 26). Checks the bits against the reference and the residue and ERR. *)
+let can_rx_check name rx ~ident ~data =
+  let n = List.length data in
+  let nb = 19 + (8 * n) + 15 in
+  let q = nb / 32 and k = nb mod 32 in
+  check (name ^ ": word count") (List.length rx = q + 3);
+  if List.length rx = q + 3
+  then (
+    let arr = Array.of_list rx in
+    let bits = ref [] in
+    for j = 0 to q - 1 do
+      for i = 0 to 31 do
+        bits := ((arr.(j) lsr i) land 1) :: !bits
+      done
+    done;
+    for i = 0 to k - 1 do
+      bits := ((arr.(q) lsr (32 - k + i)) land 1) :: !bits
+    done;
+    let bits = List.rev !bits in
+    let want = can_pre_bits ~ident ~data @ bits_msb (crc15 (can_pre_bits ~ident ~data)) 15 in
+    check (name ^ ": bits") (bits = want);
+    check (name ^ ": CRC residue 0") (arr.(q + 1) = 0);
+    check (name ^ ": no ERR") ((arr.(q + 2) lsr 26) land 1 = 0))
+;;
+
+let can_tests () =
+  let cases =
+    [ "id 0x123 one byte", 0x123, [ 0xA5 ]
+    ; "id 0 no data", 0x000, []
+    ; "id 0x7FF eight bytes (stuffing)", 0x7FF, [ 0xFF; 0x00; 0xFF; 0x00; 0xFF; 0x00; 0xFF; 0x00 ]
+    ; "id 0x555 two bytes", 0x555, [ 0x55; 0xAA ]
+    ; "id 0x2AB three bytes", 0x2AB, [ 0x12; 0x34; 0x56 ]
+    ]
+  in
+  List.iter
+    (fun (name, ident, data) ->
+      let wire, rx = can_run ~ident ~data in
+      can_check_wire (name ^ ": TX wire") wire ~ident ~data;
+      can_rx_check (name ^ ": RX") rx ~ident ~data)
+    cases
+;;
+
+(* --trace can: the pin 11 transitions of the one-byte frame, then the RX words. *)
+let trace_can () =
+  let wire, rx = can_run ~ident:0x123 ~data:[ 0xA5 ] in
+  let prev = ref (-1) in
+  Array.iteri
+    (fun c po ->
+      let v = (po lsr 11) land 1 in
+      if v <> !prev
+      then (
+        Printf.printf "%d %d\n" c v;
+        prev := v))
+    wire;
+  Printf.printf "rx %s\n" (String.concat " " (List.map (Printf.sprintf "%08x") rx))
+;;
+
 let () =
   match Sys.argv with
   | [| _; "--trace"; "usb" |] -> trace_usb ()
+  | [| _; "--trace"; "can" |] -> trace_can ()
   | [| _; "--trace"; name |] -> trace name
   | _ ->
     manch_tests ();
     usb_tests ();
+    can_tests ();
     Printf.printf "lcu programs: %d checks, %d failures\n%!" !nchecks !failures;
     if !failures > 0 then exit 1
 ;;

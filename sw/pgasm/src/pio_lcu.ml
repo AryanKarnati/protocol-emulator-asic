@@ -25,12 +25,14 @@ type regs =
 
 let keys =
   [ "tx"; "rx"; "nrzi_ones"; "manch_inv"; "tx_diff"; "stuff_n"; "stuff_same"; "se0"
-  ; "crc_dir"; "crc_poly"; "crc_width"; "crc_refin"; "crc_refout"; "crc_init"; "rx_pin"
+  ; "crc_dir"; "crc_poly"; "crc_poly_hw"; "crc_width"; "crc_refin"; "crc_refout"; "crc_init"; "rx_pin"
   ; "clock"; "bitrate"; "rx_resync"; "idle_bits"
   ]
 ;;
 
-let crc_keys = [ "crc_poly"; "crc_width"; "crc_refin"; "crc_refout"; "crc_init"; "crc_dir" ]
+let crc_keys =
+  [ "crc_poly"; "crc_poly_hw"; "crc_width"; "crc_refin"; "crc_refout"; "crc_init"; "crc_dir" ]
+
 let err loc msg = raise (Error (loc, msg))
 let mask w = (1 lsl w) - 1
 let u32_max = 0xFFFF_FFFF
@@ -197,13 +199,29 @@ let compile (kvs : (loc * string * string) list) : regs =
     | [] -> 0, 0, 0, 0, 0
     | k0 :: _ ->
       let loc0 = fst (Option.value_exn (find k0)) in
-      if Option.is_none (find "crc_poly") || Option.is_none (find "crc_width")
+      if given "crc_poly" && given "crc_poly_hw"
+      then
+        err
+          (fst (Option.value_exn (find "crc_poly_hw")))
+          (sprintf ".lcu: give crc_poly or crc_poly_hw, not both");
+      if (not (given "crc_poly")) && (not (given "crc_poly_hw")) || Option.is_none (find "crc_width")
       then
         err
           loc0
-          (sprintf ".lcu %s: the CRC keys need both crc_poly and crc_width" k0);
+          (sprintf ".lcu %s: the CRC keys need crc_poly (or crc_poly_hw) and crc_width" k0);
       let w = num "crc_width" ~lo:1 ~hi:32 ~default:0 in
-      let poly =
+      (* crc_poly is the normal polynomial; crc_poly_hw is the exact LCU_POLY field value
+         (lcu.md 5), which the caller has already reflected or aligned. *)
+      let poly_hw_given =
+        match find "crc_poly_hw" with
+        | None -> None
+        | Some (loc, v) ->
+          (match parse_uint v with
+           | Some p when p lsr 32 = 0 -> Some (loc, p)
+           | Some _ -> err loc (sprintf ".lcu crc_poly_hw: '%s' does not fit in 32 bits" v)
+           | None -> key_error "crc_poly_hw" loc (sprintf "'%s' is not a number" v))
+      in
+      let poly () =
         let loc, v = Option.value_exn (find "crc_poly") in
         match parse_uint v with
         | Some p when p lsr w = 0 -> p
@@ -254,7 +272,28 @@ let compile (kvs : (loc * string * string) list) : regs =
       (* The reflected form takes the reversed polynomial right-aligned, and the normal
          form takes it left-aligned (lcu.md 5). *)
       let poly_hw =
-        if refin = 1 then reverse_bits poly w else (poly lsl (32 - w)) land u32_max
+        match poly_hw_given with
+        | Some (loc, p) ->
+          (* Given as the register value: it must sit where the reflect bit puts it. *)
+          let fits =
+            if refin = 1 then p lsr w = 0 else p land ((1 lsl (32 - w)) - 1) = 0
+          in
+          if fits
+          then p
+          else
+            err
+              loc
+              (sprintf
+                 ".lcu crc_poly_hw: 0x%X does not fit crc_width %d with crc_refin=%d (%s)"
+                 p
+                 w
+                 refin
+                 (if refin = 1
+                  then "reflected: right-aligned in the low crc_width bits"
+                  else "normal: left-aligned in the top crc_width bits"))
+        | None ->
+          let poly = poly () in
+          if refin = 1 then reverse_bits poly w else (poly lsl (32 - w)) land u32_max
       in
       crc_dir, w - 1, poly_hw, refin, init_ones
   in
@@ -390,6 +429,10 @@ let compile (kvs : (loc * string * string) list) : regs =
       ; (match find "crc_poly" with
          | Some (_, v) when Option.equal Int.equal (parse_uint v) (Some 0) ->
            [ "crc_poly 0: the CRC has no feedback taps and is a plain shift register" ]
+         | _ -> [])
+      ; (match find "crc_poly_hw" with
+         | Some (_, v) when Option.equal Int.equal (parse_uint v) (Some 0) ->
+           [ "crc_poly_hw 0: the CRC has no feedback taps and is a plain shift register" ]
          | _ -> [])
       ]
   in

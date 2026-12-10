@@ -7,7 +7,12 @@ sw/pgsim/test checks the frames the program puts on the wire.
 Interface (NOTES.md has the formats and limits):
   send_frame(payload): the frame body is the length byte and the payload (1 to 255 bytes),
   the preamble and SFD are the 8 raw bytes. The program adds the CRC-32.
-  TX word: one byte in bits 7:0. The header word is described in frame_words().
+  TX words: the header, then the bytes packed 4 per word, first byte in bits 7:0 (frame_words).
+  send_frame preloads the first 4 words, starts the TX, and tops up the rest. A word takes 1920
+  cycles of TX time (32 bits at 60 cycles), and a host access through the chip-serve link is
+  about 1200 cycles; the top-up is one check and one put per word (about 2400 cycles), so the host
+  keeps up only while the frame is at most about 4 words plus a few more (the test frames are 5
+  words). A longer frame needs a host that writes a word per 1920 cycles without the check.
 """
 
 import polyglot as pg
@@ -19,19 +24,31 @@ SET_PINDIRS_1 = 0xE081  # set pindirs, 1 (SET base 14, count 1): not used, the p
 PREAMBLE = [0x55] * 7 + [0xD5]  # seven 0x55 bytes and the SFD, sent raw (not CRC-covered)
 
 
+def pack_bytes(stream):
+    """Pack bytes 4 per 32-bit word, the first in [7:0]; a partial last word is zero-padded."""
+    words = []
+    for i in range(0, len(stream), 4):
+        w = 0
+        for j, b in enumerate(stream[i : i + 4]):
+            w |= b << (8 * j)
+        words.append(w)
+    return words
+
+
 def frame_words(payload):
-    """The TX FIFO words for one frame: the header, the 8 raw bytes, then the length byte and
-    the payload. Header: [15:0] = raw bits - 1 (64 - 1), [31:16] = CRC-covered bits - 1."""
+    """The TX FIFO words for one frame: the header, then the packed bytes: the 8 raw preamble
+    bytes, the length byte and the payload. Header: [15:0] = raw bits - 1 (64 - 1), [31:16] =
+    CRC-covered bits - 1."""
     n = len(payload)
     if n < 1 or n > 255:
         raise ValueError("payload is 1 to 255 bytes (the length byte is 8 bits)")
     covered = 1 + n  # the length byte and the payload are covered by the CRC-32
     header = (8 * len(PREAMBLE) - 1) | ((8 * covered - 1) << 16)
-    return [header] + PREAMBLE + [n] + list(payload)
+    return [header] + pack_bytes(PREAMBLE + [n] + list(payload))
 
 
 class ManchTx(object):
-    """One Manchester TX on SM `sm` (default 0). Pin 14 is the line."""
+    """One Manchester TX on SM `sm` (default 0). Pin 11 is the line."""
 
     def __init__(self, chip, sm=0, path=None, idle=None):
         self.chip = chip
@@ -47,7 +64,7 @@ class ManchTx(object):
             set_base=LINE,
             set_count=1,
             out_shiftdir=1,  # right: the bits go out LSB first
-            pull_thresh=8,  # the OSR refills at each byte (see the program)
+            pull_thresh=32,  # the OSR refills at each 4 bytes (see the program)
             autopull=False,
         )
         chip.lcu_write_regs(sm, self.loaded.program)
@@ -59,8 +76,12 @@ class ManchTx(object):
         self.sm.active(0)
 
     def send_frame(self, payload):
-        """Push the frame words. The TX FIFO holds 4 words, so this waits for room."""
-        for w in frame_words(payload):
+        """Preload the first 4 words, start the TX, then top up the rest of the frame."""
+        words = frame_words(payload)
+        for w in words[:4]:
+            self.sm.put(w)
+        self.start()
+        for w in words[4:]:
             while self.sm.tx_fifo() >= 4:
                 self.idle()
             self.sm.put(w)

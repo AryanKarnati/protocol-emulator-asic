@@ -2,13 +2,15 @@
 
 Each pair (programs/lcu_manch_*, programs/lcu_usb_*) is run as the board would run it: the host
 script loads the program, configures the SM and the LCU registers, pushes the FIFO words and
-pops the results. The chip advances while the host waits for FIFO room or for a word: the
-`idle` hook of each host class does one bus cycle (read the TX pads, drive the RX pads, run one
-cycle), so the TX output reaches the RX input cycle by cycle.
+pops the results. chip-serve runs with `--loop`: the pads that the chip drives are fed back to
+its own inputs inside the chip, so the TX output reaches the RX input without the host stepping
+the bus. The host's `idle` hook only counts polls (Guard), so a wait that never ends fails
+instead of hanging.
 
-The bus for each pair:
-  Manchester: TX pin 11 (uo_out[3]) to RX pin 20 (ui_in[4]); chip-serve drives ui_in[4:0].
+The loopback for each pair:
+  Manchester: TX pin 11 (uo_out[3]) to RX pin 20 (ui_in[4]).
   USB LS: D+ pin 4 and D- pin 5 (uio[4], uio[5]), both driven by the TX; the RX reads pin 4.
+  CAN 2.0A: TX pin 11 to RX pin 20, the same pads as the Manchester pair.
 
 The pure FIFO helpers (frame_words, parse_words, count_word, parse_packet) are checked too.
 """
@@ -67,11 +69,6 @@ def chip_lcu():
         t.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="chip-level RX bits are off by one at the end of each byte (the pgsim loopback of the same "
-    "program passes); not yet isolated, see lcu_manch_tx/NOTES.md",
-)
 def test_manchester_frame_through_the_host_scripts(chip_lcu):
     chip, t = chip_lcu
     guard = Guard()
@@ -81,18 +78,12 @@ def test_manchester_frame_through_the_host_scripts(chip_lcu):
     tx = mtx.ManchTx(chip, sm=0, path=program_json("lcu_manch_tx"), idle=guard)
     rx = mrx.ManchRx(chip, sm=1, path=program_json("lcu_manch_rx"), idle=guard)
     rx.start()
-    tx.start()
-    tx.send_frame(payload)
+    tx.send_frame(payload)  # preloads 4 words, starts the TX, tops up the rest
     got, crc_ok = rx.read_frame(len(payload))
     assert got == payload
     assert crc_ok is True
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="chip-level RX reads a constant line through the uio pads (the pgsim loopback of the same "
-    "program passes); not yet isolated, see lcu_usb_tx/NOTES.md",
-)
 def test_usb_packet_through_the_host_scripts(chip_lcu):
     chip, t = chip_lcu
     guard = Guard()
@@ -101,14 +92,14 @@ def test_usb_packet_through_the_host_scripts(chip_lcu):
     payload = [0xA5, 0x5A]
     tx = utx.UsbTx(chip, sm=0, path=program_json("lcu_usb_tx"), idle=guard)
     rx = urx.UsbRx(chip, sm=1, path=program_json("lcu_usb_rx"), idle=guard)
-    # The TX first: its program drives the idle J on D+ and D- at its start. Until then the pins
-    # read the reset state (a K), which would release the RX's wait on the first K at once.
-    tx.start()
-    rx.start()
+    # Preload, then start: the packet's words fit the TX FIFO, so the TX never waits for the host.
+    # The TX starts before the RX: its program drives the idle J on D+ and D- at its start, and
+    # until then the pins read the reset state (a K), which would release the RX's wait at once.
     rx.expect(len(payload))  # the RX waits for the count before the packet
     tx.send_packet(payload)
-    words = rx.collect(len(payload))
-    pid, got, crc_ok, se0, err = urx.parse_packet(words, len(payload))
+    tx.start()
+    rx.start()
+    pid, got, crc_ok, se0, err = rx.collect(len(payload))  # collect returns parse_packet's result
     assert pid == utx.DATA0
     assert got == payload
     assert crc_ok is True
@@ -123,31 +114,117 @@ def test_manchester_frame_words_match_the_format():
     mtx = load_host("lcu_manch_tx")
     words = mtx.frame_words([0x01])
     assert words[0] == (8 * 8 - 1) | ((8 * 2 - 1) << 16)
-    assert words[1:9] == [0x55] * 7 + [0xD5]
-    assert words[9:] == [1, 0x01]
+    # the 8 raw bytes (7 x 0x55, 0xD5), then the length 1 and the payload 0x01, packed 4 per word
+    assert words[1:] == [0x55555555, 0xD5555555, 0x0101]
+    assert len(mtx.frame_words([0x01] * 4)) == 5  # header + 13 bytes in 4 words: 4 preloaded, 1 topped up
 
 
 def test_manchester_parse_words():
     mrx = load_host("lcu_manch_rx")
-    assert mrx.parse_words([0x12000000, 0x34000000, 1]) == ([0x12, 0x34], True)
-    assert mrx.parse_words([0x12000000, 0]) == ([0x12], False)
+    # n = 2: one flush word with the 2 partial bytes at the top ([23:16] and [31:24]), then the CRC
+    assert mrx.parse_words([0x34120000, mrx.RESIDUE], 2) == ([0x12, 0x34], True)
+    # n = 4: one full word (4 bytes, first in [7:0]), a stale flush word, then a bad CRC register
+    assert mrx.parse_words([0x78563412, 0, 0x12345678], 4) == ([0x12, 0x34, 0x56, 0x78], False)
     with pytest.raises(ValueError):
-        mrx.parse_words([])
+        mrx.parse_words([], 2)
 
 
 def test_usb_frame_words_and_pid_check():
     utx = load_host("lcu_usb_tx")
-    assert utx.frame_words([0xA5]) == [(8 * 1 - 1) << 1, 0x80, 0xC3, 0xA5]
-    assert utx.frame_words([0x00], pid=utx.DATA1) == [(8 * 1 - 1) << 1, 0x80, 0x4B, 0x00]
+    # header (8n - 1) << 1, then the packed bytes: sync 0x80, PID, payload (LSB first)
+    assert utx.frame_words([0xA5]) == [14, 0x00A5C380]
+    assert utx.frame_words([0x00], pid=utx.DATA1) == [14, 0x00004B80]
+    assert utx.frame_words(list(range(8)))[1] == 0x80 | 0xC3 << 8 | 0 << 16 | 1 << 24
+    assert len(utx.frame_words(list(range(8)))) == 4  # header + 10 bytes in 3 words: fits the FIFO
+    with pytest.raises(ValueError):
+        utx.frame_words(list(range(9)))  # more than the 8-byte low-speed limit
     with pytest.raises(ValueError):
         utx.check_pid(0xFF)  # a run of eight 1s with the sync: not supported
 
 
 def test_usb_parse_packet_flags():
     urx = load_host("lcu_usb_rx")
-    words = [0xC3000000, 0xA5000000, 0x80000000, 0xC4000000, 0x0000B001, 0x01000000]
+    # n = 1: the stream PID, A5, CRC lo, CRC hi is 4 bytes = one full word, then the flush (stale)
+    words = [0x34 << 16 | 0xA5 << 8 | 0xC3, 0, 0x0000B001, 0x01000000]
     assert urx.parse_packet(words, 1) == (0xC3, [0xA5], True, True, False)
-    bad = [0xC3000000, 0xA5000000, 0x80000000, 0xC4000000, 0x0000B000, 0x05000000]
+    bad = [0x34 << 16 | 0xA5 << 8 | 0xC3, 0, 0x0000B000, 0x05000000]
     assert urx.parse_packet(bad, 1) == (0xC3, [0xA5], False, True, True)
+    # n = 2: 5 bytes (C3 56 34 12 1F): one full word, then the flush word with the last byte at
+    # the top ([31:24], one partial byte)
+    part = [0x123456C3, 0x1F000000, 0x0000B001, 0x01000000]
+    assert urx.parse_packet(part, 2) == (0xC3, [0x56, 0x34], True, True, False)
     with pytest.raises(ValueError):
         urx.parse_packet(words[:3], 1)
+
+
+# ---- CAN 2.0A (lcu_can_tx, lcu_can_rx) ----
+
+
+@pytest.mark.parametrize(
+    "ident, data",
+    [(0x123, [0xA5]), (0x7FF, [0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00]), (0x000, [])],
+)
+def test_can_frame_through_the_host_scripts(chip_lcu, ident, data):
+    chip, t = chip_lcu
+    guard = Guard()
+    ctx = load_host("lcu_can_tx")
+    crx = load_host("lcu_can_rx")
+    tx = ctx.CanTx(chip, sm=0, path=program_json("lcu_can_tx"), idle=guard)
+    rx = crx.CanRx(chip, sm=1, path=program_json("lcu_can_rx"), idle=guard)
+    rx.start()
+    tx.start()
+    rx.expect(len(data))  # the RX takes the bit count before the frame
+    tx.send_frame(ident, data)
+    words = rx.collect(len(data))
+    got_id, got, crc_ok, err = crx.parse_frame(words, len(data))
+    assert got_id == ident
+    assert got == data
+    assert crc_ok is True
+    assert err == 0
+
+
+# ---- the CAN FIFO helpers (no chip) ----
+
+
+def _can_bits(ident, data):
+    """The reference bits of a frame, SOF to the CRC, unstuffed: the CRC-15 of the frame bits."""
+    bits = [0] + [(ident >> i) & 1 for i in range(10, -1, -1)] + [0, 0, 0]
+    bits += [(len(data) >> i) & 1 for i in range(3, -1, -1)]
+    for b in data:
+        bits += [(b >> i) & 1 for i in range(7, -1, -1)]
+    crc = 0
+    for b in bits:
+        fb = ((crc >> 14) & 1) ^ b
+        crc = (crc << 1) & 0x7FFF
+        if fb:
+            crc ^= 0x4599
+    return bits + [(crc >> i) & 1 for i in range(14, -1, -1)]
+
+
+def test_can_tx_words_are_the_header_and_the_packed_bits():
+    ctx = load_host("lcu_can_tx")
+    words = ctx.frame_words(0x123, [0xA5])
+    assert words[0] == 27 - 1  # SOF to the last data bit: 19 + 8 bits, minus 1
+    bits = _can_bits(0x123, [0xA5])[:27]
+    for i, b in enumerate(bits):
+        assert (words[1 + i // 32] >> (i % 32)) & 1 == b
+
+
+def test_can_rx_parse_reads_the_packed_words():
+    crx = load_host("lcu_can_rx")
+    for ident, data in [(0x123, [0xA5]), (0x2AB, [0x12, 0x34, 0x56]), (0x000, [])]:
+        n = len(data)
+        bits = _can_bits(ident, data)
+        nb = len(bits)
+        q, k = divmod(nb, 32)
+        words = []
+        for j in range(q):
+            words.append(sum(bits[32 * j + i] << i for i in range(32)))
+        part = sum(bits[32 * q + i] << i for i in range(k))
+        words.append(part << (32 - k))  # the partial word: right-aligned at the top
+        words.append(0)  # the CRC register after the last bit: 0 for a good frame
+        words.append(0)  # the pins: no ERR
+        assert crx.parse_frame(words, n) == (ident, data, True, 0)
+        bad = list(words)
+        bad[q + 1] = 0x1234_0000  # a residue that is not zero
+        assert crx.parse_frame(bad, n)[2] is False

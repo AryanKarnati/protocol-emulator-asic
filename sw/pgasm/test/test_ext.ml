@@ -402,10 +402,19 @@ let () =
     "neither 0 nor all ones";
   e "crc key without crc_width"
     (".lcu crc_poly=0x8005 crc_init=0 " ^ lcu_ok)
-    "need both crc_poly and crc_width";
+    "need crc_poly (or crc_poly_hw) and crc_width";
   e "crc_refin alone"
     (".lcu crc_refin=1 " ^ lcu_ok)
-    "need both crc_poly and crc_width";
+    "need crc_poly (or crc_poly_hw) and crc_width";
+  e "crc_poly and crc_poly_hw"
+    (".lcu crc_poly=0x8005 crc_poly_hw=0xA001 crc_width=16 " ^ lcu_ok)
+    "give crc_poly or crc_poly_hw, not both";
+  e "crc_poly_hw not left-aligned for normal form"
+    (".lcu crc_poly_hw=0x8005 crc_width=16 crc_refin=0 crc_refout=0 crc_init=ones " ^ lcu_ok)
+    "does not fit crc_width 16 with crc_refin=0";
+  e "crc_poly_hw too wide for reflected form"
+    (".lcu crc_poly_hw=0x18005 crc_width=16 crc_refin=1 crc_refout=1 crc_init=ones " ^ lcu_ok)
+    "does not fit crc_width 16 with crc_refin=1";
   e "crc_dir bad"
     (".lcu crc_dir=both crc_poly=1 crc_width=1 " ^ lcu_ok)
     "must be tx or rx";

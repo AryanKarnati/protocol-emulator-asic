@@ -7,17 +7,19 @@ start:
     set pins, 2               ; idle J: D+ low, D- high
     set pindirs, 3            ; D+ and D- drive
     set lcu, 22               ; CLR, STUFF_EN, TXCODE_EN; the CRC is off
+    set x, 15                 ; idle J preamble, about 16k cycles (about 400 bit times): the host
+pre: set y, 31                 ; starts the RX inside it (a register access is about 1200 cycles)
+pd:  jmp y--, pd [31]
+    jmp x--, pre
     pull block                ; header: bit 0 = 0, bits 31:1 = payload bits - 1
     out pins, 1 [31]          ; a coded 0: NRZI takes the line from K (after CLR) to J, the idle
-    out x, 31                 ; x = payload bits - 1; the OSR count is 32, so the next pull refills
+    out x, 31                 ; x = payload bits - 1; the OSR count is 32, so the next OUT autopulls
     set y, 15 [6]             ; the two slots above are 40 cycles
-sp: pull ifempty block        ; sync (0x80) and PID: 16 bits, CRC off, no stuffing (see NOTES)
-    out pins, 1 [30]
-    jmp y-- sp [7]
+sp: out pins, 1 [31]          ; sync (0x80) and PID: 16 bits, CRC off, no stuffing (see NOTES).
+    jmp y-- sp [7]            ; Autopull refills the OSR every 32 bits: 4 bytes per FIFO word.
     set lcu, 7                ; CRC_EN on: the payload follows
-pl: jmp pin, pls              ; STUFF_DUE: a stuff bit goes out first
-    pull ifempty block
-    out pins, 1 [29]
+pl: jmp pin, pls              ; STUFF_DUE: a stuff bit goes out first (no OSR shift, see lcu.md)
+    out pins, 1 [30]
     jmp x-- pl [7]
     mov osr, ~crc             ; the complemented CRC, LSB first
     set y, 15

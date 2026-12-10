@@ -44,25 +44,41 @@ Clock and bit timing: 60 MHz, clkdiv 1.0, one bit = 60 cycles (1 Mbit/s). The RX
 
 ## FIFO word formats
 
+Bytes are packed 4 to a 32-bit word, the first byte in `[7:0]`. The TX and RX use the OSR and ISR
+at 32 bits (autopull and autopush), so a word is 4 bytes. The TX refills with `pull ifempty` at each
+bit, which takes a word only when 32 bits are used, so the bit timing is the same as one byte per
+word.
+
 TX FIFO (pushed by the host, in order):
 
 1. Header: `[15:0]` = number of raw bits − 1 (the preamble and SFD: 64 bits, so 63);
    `[31:16]` = number of CRC-covered bits − 1 (the length byte plus payload: `8 × (1 + L) − 1`).
-2. The 8 raw bytes (preamble and SFD), one per word, byte in `[7:0]`.
-3. The length byte L, one word, `[7:0]`.
-4. The L payload bytes, one word each, byte in `[7:0]`.
+2. The packed bytes: the 8 raw bytes (preamble and SFD: 0x55 × 7, 0xD5), then the length byte L,
+   then the L payload bytes, 4 per word, the first in `[7:0]`. The last word is zero-padded.
 
 The FCS is added by the program; the host does not push it.
 
 RX FIFO (read by the host, in order):
 
-1. One word per payload byte, the byte in `[31:24]`, with bits in the right order (`in lcu, 8`
-   with IN right: the byte arrives LSB first and is placed in `[31:24]`).
-2. One status word: `1` = CRC-32 good, `0` = CRC bad. The status is always the last word of a
-   frame.
+1. The L payload bytes, packed 4 per word (the autopush), the first in `[7:0]`. The preamble, the
+   length and the CRC bytes are not pushed (the program clears the ISR before reading them).
+2. One flush word with the `L mod 4` partial bytes at the top, at bits `[31:32−8k]` (the ISR shifts
+   right, so after k bytes the first is at bit 32 − 8k). It is stale when `L mod 4` is 0, and the
+   host skips it.
+3. The CRC register after the frame, one word. The residue `0xDEBB20E3` is a good frame.
 
-The RX is primed with the residue as its first TX word, which is part of the RX SM's setup
-(`host.py` does this). The host must not push other words to the RX SM's TX FIFO.
+So an L-byte payload gives `L // 4 + 2` RX words (`rx_word_count`). The host compares the register
+with the residue (`parse_words` returns `crc_ok`). The RX is not primed with anything: the
+residue is a host constant, and the program does not read a word from the TX FIFO.
+
+Throughput and the FIFO: a word is 32 bits, so 1920 cycles of TX time at 60 cycles per bit. The
+frame's first 4 words are preloaded before the TX starts (`send_frame`), and the rest are topped up
+after the start. Each top-up is a `tx_fifo()` check and a `put`; through the chip-serve link a
+register access is about 1200 cycles, so the top-up takes about 2400 cycles per word, which is more
+than the 1920 the TX uses. The host keeps up only for about 4 words more than the preload, so the
+frames in the tests (5 words: header and 4 words) are within it. A longer frame needs a host that
+writes one word per 1920 cycles without the check (about 125 kB/s of payload for the TX). On the
+board, a register write is far cheaper than the link, so the check is affordable there.
 
 ## Pins
 
@@ -79,8 +95,10 @@ user's choice; these are the pins the program and test use.
 
 ## Limits
 
-- Payload length: 1 to 255 bytes (the length byte is 8 bits). Tested: 1, 4, 7, 16 and 33 bytes.
-  Lengths above 33 are not tested; the host script accepts up to 255.
+- Payload length: 1 to 255 bytes (the length byte is 8 bits). Tested: 1, 4, 7, 16 and 33 bytes
+  in the pgsim loopback (the words are streamed there); the chip-level test sends 4 bytes, which is
+  the longest that the host keeps up with through the link (see Throughput above). Lengths above
+  33 are not tested; the host script accepts up to 255.
 - Preamble and SFD: sent as 8 raw bytes; the RX finds the frame by the preamble and SFD and
   does not search for a frame end. The end is the length byte (the RX counts L bytes).
 - Rate: 1 Mbit/s at 60 MHz only. Other rates need `clock` and `bitrate` in `.lcu` and a
@@ -100,6 +118,10 @@ user's choice; these are the pins the program and test use.
 
 - `dune test` in `programs/lcu_manch_tx` and `programs/lcu_manch_rx`: pgasm JSON matches the
   committed JSON.
+- `sw/host/test/test_lcu_host_programs.py`: one frame through the host scripts on
+  `pgsim chip-serve --lcu --loop`. **Open:** the chip-level frame is marked strict xfail: the RX
+  payload is off by one bit in some bytes, while the pgsim loopback of the same program passes.
+  Not yet isolated.
 - `sw/pgsim/test/test_lcu_programs.ml`: loopback of TX and RX, five payloads (1, 4, 16, 33 and 7
   bytes). Each frame: the TX wire bits equal the frame; the RX words give the payload and
   status 1; with one bit inverted, status 0. CRC-32 expected values are zlib's.
