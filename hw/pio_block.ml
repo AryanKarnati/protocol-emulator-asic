@@ -114,6 +114,26 @@ module O = struct
     ; dbg_word1 : 'a [@bits 32]
     ; dbg_word2 : 'a [@bits 32]
     ; dbg_word3 : 'a [@bits 32]
+    ; dbg_lcu_flags0 : 'a [@bits 32]
+    ; dbg_lcu_flags1 : 'a [@bits 32]
+    ; dbg_lcu_flags2 : 'a [@bits 32]
+    ; dbg_lcu_flags3 : 'a [@bits 32]
+    ; dbg_lcu_stage0 : 'a [@bits 32]
+    ; dbg_lcu_stage1 : 'a [@bits 32]
+    ; dbg_lcu_stage2 : 'a [@bits 32]
+    ; dbg_lcu_stage3 : 'a [@bits 32]
+    ; dbg_lcu_p0 : 'a [@bits 21]
+    ; dbg_lcu_p1 : 'a [@bits 21]
+    ; dbg_lcu_p2 : 'a [@bits 21]
+    ; dbg_lcu_p3 : 'a [@bits 21]
+    ; dbg_lcu_t0 : 'a [@bits 17]
+    ; dbg_lcu_t1 : 'a [@bits 17]
+    ; dbg_lcu_t2 : 'a [@bits 17]
+    ; dbg_lcu_t3 : 'a [@bits 17]
+    ; dbg_lcu_i0 : 'a [@bits 5]
+    ; dbg_lcu_i1 : 'a [@bits 5]
+    ; dbg_lcu_i2 : 'a [@bits 5]
+    ; dbg_lcu_i3 : 'a [@bits 5]
     }
   [@@deriving hardcaml]
 end
@@ -424,6 +444,26 @@ let create ?(lcu = false) ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
   ; dbg_word1 = sm_word 1
   ; dbg_word2 = sm_word 2
   ; dbg_word3 = sm_word 3
+  ; dbg_lcu_flags0 = pick 0 32 (fun s -> s.Sm.O.lcu_flags)
+  ; dbg_lcu_flags1 = pick 1 32 (fun s -> s.Sm.O.lcu_flags)
+  ; dbg_lcu_flags2 = pick 2 32 (fun s -> s.Sm.O.lcu_flags)
+  ; dbg_lcu_flags3 = pick 3 32 (fun s -> s.Sm.O.lcu_flags)
+  ; dbg_lcu_stage0 = pick 0 32 (fun s -> s.Sm.O.lcu_stage)
+  ; dbg_lcu_stage1 = pick 1 32 (fun s -> s.Sm.O.lcu_stage)
+  ; dbg_lcu_stage2 = pick 2 32 (fun s -> s.Sm.O.lcu_stage)
+  ; dbg_lcu_stage3 = pick 3 32 (fun s -> s.Sm.O.lcu_stage)
+  ; dbg_lcu_p0 = pick 0 21 (fun s -> s.Sm.O.lcu_p)
+  ; dbg_lcu_p1 = pick 1 21 (fun s -> s.Sm.O.lcu_p)
+  ; dbg_lcu_p2 = pick 2 21 (fun s -> s.Sm.O.lcu_p)
+  ; dbg_lcu_p3 = pick 3 21 (fun s -> s.Sm.O.lcu_p)
+  ; dbg_lcu_t0 = pick 0 17 (fun s -> s.Sm.O.lcu_t)
+  ; dbg_lcu_t1 = pick 1 17 (fun s -> s.Sm.O.lcu_t)
+  ; dbg_lcu_t2 = pick 2 17 (fun s -> s.Sm.O.lcu_t)
+  ; dbg_lcu_t3 = pick 3 17 (fun s -> s.Sm.O.lcu_t)
+  ; dbg_lcu_i0 = pick 0 5 (fun s -> s.Sm.O.lcu_i)
+  ; dbg_lcu_i1 = pick 1 5 (fun s -> s.Sm.O.lcu_i)
+  ; dbg_lcu_i2 = pick 2 5 (fun s -> s.Sm.O.lcu_i)
+  ; dbg_lcu_i3 = pick 3 5 (fun s -> s.Sm.O.lcu_i)
   }
 ;;
 
@@ -438,6 +478,9 @@ let hierarchical ?(lcu = false) ~num_sms ~imem_depth scope i =
 
 (* The block, and the database of its submodules (sm, decode, fifo_join, clkdiv_dbg).
    The database is what the Verilog printer needs to emit the whole hierarchy. *)
+(* [lcu] (default false) builds the LCU in each SM (block 5). The attribute: the optional
+   argument is followed only by labelled ones, so it cannot be erased in the definition, but
+   a call that passes ~num_sms erases it as usual. *)
 let circuit_with_database_lcu ~lcu ~num_sms ~imem_depth =
   let scope = Scope.create () in
   let circuit =

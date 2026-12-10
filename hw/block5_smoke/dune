@@ -1,0 +1,8 @@
+; Cyclesim checks for the block 4 RTL (docs/engine.md section 10, docs/chip.md sections 8.1
+; and 9.2, docs/protocols.md section 2). Expected values are worked out by hand from the
+; contracts in block5_smoke.ml.
+
+(test
+ (name block5_smoke)
+ (modules block5_smoke)
+ (libraries polyglot_hw hardcaml))

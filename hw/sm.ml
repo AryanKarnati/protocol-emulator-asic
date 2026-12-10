@@ -78,6 +78,11 @@ module O = struct
     ; lcu_poly_rd : 'a [@bits 32]
     ; lcu_rxcfg_rd : 'a [@bits 32]
     ; lcu_crc_rd : 'a [@bits 32]
+    ; lcu_flags : 'a [@bits 32]
+    ; lcu_stage : 'a [@bits 32]
+    ; lcu_p : 'a [@bits 21]
+    ; lcu_t : 'a [@bits 17]
+    ; lcu_i : 'a [@bits 5]
     }
   [@@deriving hardcaml]
 end
@@ -501,6 +506,11 @@ let create_with ~lcu (scope : Scope.t) (i : _ I.t) =
       ; cfg_rd = zero 32
       ; poly_rd = zero 32
       ; rxcfg_rd = zero 32
+      ; dbg_flags = zero 32
+      ; dbg_stage = zero 32
+      ; dbg_p = zero 21
+      ; dbg_t = zero 17
+      ; dbg_i = zero 5
       }
   in
   lcu_vpins <== lcu_o.vpins;
@@ -893,6 +903,11 @@ let create_with ~lcu (scope : Scope.t) (i : _ I.t) =
   ; lcu_poly_rd = lcu_o.poly_rd
   ; lcu_rxcfg_rd = lcu_o.rxcfg_rd
   ; lcu_crc_rd = lcu_crc
+  ; lcu_flags = lcu_o.dbg_flags
+  ; lcu_stage = lcu_o.dbg_stage
+  ; lcu_p = lcu_o.dbg_p
+  ; lcu_t = lcu_o.dbg_t
+  ; lcu_i = lcu_o.dbg_i
   }
 ;;
 

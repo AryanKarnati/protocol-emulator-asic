@@ -82,7 +82,10 @@ val create
   -> Signal.t I.t
   -> Signal.t O.t
 
-(** The chip for the Verilog printer, with pio_block as a module of its own. *)
+(** The chip for the Verilog printer, with pio_block as a module of its own. The [_lcu]
+    variant takes [~lcu:true] to build the LCU of block 5 in every SM. *)
+val circuit_with_database : num_sms:int -> imem_depth:int -> sram:bool -> Circuit.t * Circuit_database.t
+
 val circuit_with_database_lcu
   :  lcu:bool
   -> num_sms:int
@@ -90,14 +93,7 @@ val circuit_with_database_lcu
   -> sram:bool
   -> Circuit.t * Circuit_database.t
 
-val circuit_with_database
-  :  num_sms:int
-  -> imem_depth:int
-  -> sram:bool
-  -> Circuit.t * Circuit_database.t
-
 (** The chip for Cyclesim, with every submodule inlined (section 3). *)
 val circuit : num_sms:int -> imem_depth:int -> sram:bool -> Circuit.t
 
-(** The chip with or without the LCU. *)
 val circuit_lcu : lcu:bool -> num_sms:int -> imem_depth:int -> sram:bool -> Circuit.t

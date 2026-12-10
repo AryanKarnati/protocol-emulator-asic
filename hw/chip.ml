@@ -305,14 +305,16 @@ let circuit_with_database_lcu ~lcu ~num_sms ~imem_depth ~sram =
   circuit, Scope.circuit_database scope
 ;;
 
-let circuit_with_database ~num_sms ~imem_depth ~sram =
-  circuit_with_database_lcu ~lcu:false ~num_sms ~imem_depth ~sram
-;;
 
 (* The chip for Cyclesim: every submodule is inlined. *)
 let circuit_lcu ~lcu ~num_sms ~imem_depth ~sram =
   let scope = Scope.create ~flatten_design:true () in
   Circuit_io.create_exn ~name:"chip" (create ~lcu ~num_sms ~imem_depth ~sram scope)
 
+let circuit_with_database ~num_sms ~imem_depth ~sram =
+  circuit_with_database_lcu ~lcu:false ~num_sms ~imem_depth ~sram
+
 let circuit ~num_sms ~imem_depth ~sram = circuit_lcu ~lcu:false ~num_sms ~imem_depth ~sram
+
+
 ;;

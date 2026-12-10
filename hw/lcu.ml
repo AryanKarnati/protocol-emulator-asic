@@ -2,16 +2,13 @@
    [lcu] parameter is set. Block 5.
 
    The LCU holds its configuration (LCU_CFG, LCU_POLY, LCU_RXCFG and the four enable bits),
-   the CRC register, the TX coder state (the line level, the stuffing run, the Manchester
-   half), the RX chain (the DPLL or the Manchester decoder, the NRZI level, the RX stuffing
-   run, the idle count), the staging register and the sticky ERR flag.
+   the CRC register, the TX coder state, the RX chain (the DPLL, the NRZI level, the
+   Manchester decoder, the RX stuffing run, the idle count), the staging register and the
+   sticky ERR flag. The SM does the instruction side: whether a coded OUT proceeds or
+   stalls, the OSR, the IN source. This module does the rest, as lcu.md section 4 says.
 
-   The SM does the instruction side: it decides whether a coded OUT proceeds or stalls, and
-   it reads the staging register and the CRC through the outputs below. This module does
-   the rest, cycle by cycle as lcu.md section 4 says. Stuffing runs are (length, value)
-   pairs; the length is 3 bits, as N is.
-
-   Phase 1 (synthesisable, not yet checked against the contract cycle by cycle). *)
+   Stuffing runs are (value, 3-bit length saturating at 7). The DPLL runs in every RX mode
+   (lcu.md 4.6); Manchester uses its wraps only for the idle count. *)
 
 open Hardcaml
 open Signal
@@ -20,14 +17,14 @@ module I = struct
   type 'a t =
     { clk : 'a
     ; rst_n : 'a
-    ; wr : 'a (* host write to this SM's LCU register (lcu_write bit n) *)
+    ; wr : 'a (* host write to this LCU register (lcu_write bit n) *)
     ; wr_reg : 'a [@bits 2]
     ; wdata : 'a [@bits 32]
     ; pins : 'a [@bits 32] (* the physical pin vector of the engine (engine.md R1) *)
     ; set_fire : 'a (* set lcu completes in this cycle *)
     ; set_imm : 'a [@bits 5]
     ; out_pins1 : 'a (* an OUT PINS, 1 is attempted in this cycle *)
-    ; out_proc : 'a (* the OUT completes (does not stall), a stuff OUT included *)
+    ; out_proc : 'a (* the OUT completes, a stuff OUT included *)
     ; out_base : 'a [@bits 5]
     ; out_data0 : 'a (* the bit a raw out pins, 1 would shift out (peeked if no shift) *)
     ; in_fire : 'a (* in lcu completes: the n oldest staged bits leave *)
@@ -51,11 +48,15 @@ module O = struct
     ; cfg_rd : 'a [@bits 32] (* LCU_CFG as read (lcu.md 2) *)
     ; poly_rd : 'a [@bits 32]
     ; rxcfg_rd : 'a [@bits 32]
+    ; dbg_flags : 'a [@bits 32] (* lcu.md 3 *)
+    ; dbg_stage : 'a [@bits 32]
+    ; dbg_p : 'a [@bits 21]
+    ; dbg_t : 'a [@bits 17]
+    ; dbg_i : 'a [@bits 5]
     }
   [@@deriving hardcaml]
 end
 
-let c3 k = of_int ~width:3 k
 let c6 k = of_int ~width:6 k
 let bitof x n = select x n n
 let zero32 = zero 32
@@ -66,24 +67,24 @@ let thermo32 n6 = concat_msb (List.rev (List.init 32 (fun j -> c6 j <: n6)))
 (* One-hot of a 5-bit index. *)
 let onehot32 idx5 = concat_msb (List.rev (List.init 32 (fun j -> idx5 ==: of_int ~width:5 j)))
 
-(* Shifts by a 6-bit amount in 0 to 32. A shift by 32 gives 0. *)
+(* Logical right shift by a 6-bit amount in 0 to 32 (a shift by 32 gives 0). *)
 let srl_var x n6 = mux2 (n6 ==: c6 32) zero32 (log_shift srl x (select n6 4 0))
 
 let sat_inc x = mux2 (x ==: ones (width x)) x (x +:one (width x))
 
-(* A data bit on a stuffing run (engine.md 4.5). [same] = STUFF_SAME. Returns the new
-   (length, value). *)
+(* A data bit on a stuffing run (lcu.md 4.5). The new value is always d. The length: for
+   STUFF_SAME 0 it counts 1s (a 0 empties it); for STUFF_SAME 1 it counts equal bits. *)
 let run_data ~same len v d =
-  let l0 = mux2 d (len +:one 3) (zero 3) in
+  let sat = mux2 (len ==: of_int ~width:3 7) len (len +:one 3) in
   let cont = (len <>: zero 3) &: (d ==: v) in
-  let l1 = mux2 cont (len +:one 3) (one 3) in
-  let v1 = mux2 cont v d in
-  mux2 same l1 l0, mux2 same v1 v
+  (* STUFF_SAME 0: a 1 extends the run and a 0 empties it. STUFF_SAME 1: equal bits extend. *)
+  let len0 = mux2 d sat (zero 3) in
+  let len1 = mux2 cont sat (one 3) in
+  mux2 same len1 len0, d
 ;;
 
-(* A stuff bit s on a stuffing run: USB-style (count of 1s) empties it, CAN-style starts a
-   run (s, 1). *)
-let run_stuff ~same v s = mux2 same (one 3) (zero 3), mux2 same s v
+(* A stuff bit on a run: empty for STUFF_SAME 0, (s, 1) for STUFF_SAME 1. *)
+let run_stuff ~same s = mux2 same (one 3) (zero 3), mux2 same s gnd
 
 let create (i : _ I.t) =
   let mkr ~reset_to =
@@ -136,11 +137,11 @@ let create (i : _ I.t) =
   let t = wire 17 in
   let armed = wire 1 in
   let viol = wire 1 in
-  let idle = wire 20 in
+  let idle = wire 5 in
   let stg = wire 32 in
   let cnt = wire 6 in
   let err = wire 1 in
-  (* RX chain input (lcu.md 4.6): pins RX_PIN and RX_PIN+1, and 0 for pins 24 to 31. *)
+  (* RX input (lcu.md 4.6): pins RX_PIN and RX_PIN+1; 0 for pins 24 to 31. *)
   let rx_pin = select rxcfg_q 4 0 in
   let period = select rxcfg_q 27 8 in
   let pin_at idx = mux idx (List.init 32 (fun j -> if j < 24 then bitof i.pins j else gnd)) in
@@ -149,22 +150,22 @@ let create (i : _ I.t) =
   let edge = (s ^: rx_prev) -- "edge" in
   let rx_man = rxc ==: of_int ~width:2 2 in
   let rx_nrzi = rxc ==: of_int ~width:2 1 in
-  let dpll_on = (rx_en &: ~:rx_man) -- "dpll_on" in
   let man_on = (rx_en &: rx_man) -- "man_on" in
-  (* DPLL (lcu.md 4.6, NRZ and NRZI). *)
+  (* DPLL (lcu.md 4.6). Runs whenever RX_EN is set, in every RX mode. *)
   let per21 = uresize period 21 in
   let h21 = uresize (select period 19 1) 21 in
   let resync_edge = rx_resync &: edge in
   let pe = mux2 resync_edge (zero 21) p in
   let se_in = mux2 resync_edge gnd sampled in
   let ge_h = pe >=: h21 in
-  let sample = (~:se_in &: ge_h) -- "sample" in
+  let sample = (rx_en &: ~:se_in &: ge_h) -- "sample" in
   let se1 = se_in |: ge_h in
   let pn = pe +: of_int ~width:21 16 in
-  let wrap = pn >=: per21 in
-  let pn2 = mux2 wrap (pn -: per21) pn in
-  let se2 = mux2 wrap gnd se1 in
-  let sample_g = (dpll_on &: sample) -- "sample_g" in
+  let wrap = (rx_en &: (pn >=: per21)) -- "wrap" in
+  let pn2 = mux2 (pn >=: per21) (pn -: per21) pn in
+  let se2 = mux2 (pn >=: per21) gnd se1 in
+  let p_run = pn2 in
+  let sample_nrzi = (sample &: ~:rx_man) -- "sample_nrzi" in
   (* Manchester decoder (lcu.md 4.6). *)
   let per23 = uresize period 23 in
   let p3 = per23 +: sll per23 1 in
@@ -173,52 +174,51 @@ let create (i : _ I.t) =
   let acc = (edge &: (armed |: (t64 >: p3))) -- "acc" in
   let vio_c = (~:acc &: ~:armed &: (t64 >=: p5)) -- "vio_c" in
   let acc_g = (man_on &: acc) -- "acc_g" in
-  let vio_g = (man_on &: vio_c) -- "vio_g" in
-  let t_inc = sat_inc t in
-  let t_man = mux2 acc (one 17) (mux2 vio_c t t_inc) in
+  let t_man = mux2 acc (one 17) (mux2 vio_c t (sat_inc t)) in
   let armed_man = mux2 acc gnd (mux2 vio_c vdd armed) in
   let viol_man = mux2 acc gnd (mux2 vio_c vdd viol) in
-  (* Delivered bit (lcu.md 4.6). NRZI: 1 for no transition when NRZI_ONES is 0. *)
+  (* Delivered bit. NRZI: d = 1 for no transition when NRZI_ONES is 0. *)
   let xr = s ^: rx_level in
   let d_nrzi = mux2 nrzi_ones xr (~:xr) in
   let m_d = s ^: manch_inv in
-  let rx_del = (sample_g |: acc_g) -- "rx_del" in
+  let rx_del = (sample_nrzi |: acc_g) -- "rx_del" in
   let rx_bit = mux2 rx_man m_d (mux2 rx_nrzi d_nrzi s) -- "rx_bit" in
-  (* Idle count (lcu.md 4.6, virtual pin 27). *)
-  let idle_run = mux2 edge (one 20) (sat_inc idle) in
-  let idle_lim =
-    let k4 = uresize idle_bits 4 +:one 4 in
-    sll (uresize (k4 *: period) 25) 1
-  in
-  let idle_ge = (uresize (concat_msb [ idle; zero 4 ]) 25 >=: idle_lim) -- "idle_ge" in
+  (* Idle count: DPLL wraps since the last edge, 5 bits (lcu.md 4.6). *)
+  let idle_run = mux2 edge (zero 5) (mux2 wrap (sat_inc idle) idle) in
+  let idle_lim = sll (uresize idle_bits 6 +:one 6) 1 in
+  let idle_ge = (uresize idle 6 >=: idle_lim) -- "idle_ge" in
   (* Unstuff (lcu.md 4.6 step 1). *)
   let expected_rx = mux2 stuff_same (~:rx_v) gnd in
-  let stuff_rx = (rx_del &: stuff_active &: (rx_len ==: stuff_n)) -- "stuff_rx" in
+  let stuff_rx = (rx_del &: stuff_active &: (rx_len >=: stuff_n)) -- "stuff_rx" in
   let rx_err_st = (stuff_rx &: (rx_bit <>: expected_rx)) -- "rx_err_st" in
   let rx_data = (rx_del &: ~:stuff_rx) -- "rx_data" in
   let rl_d, rv_d = run_data ~same:stuff_same rx_len rx_v rx_bit in
-  let rl_s, rv_s = run_stuff ~same:stuff_same rx_v rx_bit in
+  let rl_s, rv_s = run_stuff ~same:stuff_same rx_bit in
   let rx_len_run = mux2 stuff_rx rl_s rl_d in
   let rx_v_run = mux2 stuff_rx rv_s rv_d in
-  let rx_len_next = mux2 (rx_del &: stuff_active) rx_len_run rx_len in
-  let rx_v_next = mux2 (rx_del &: stuff_active) rx_v_run rx_v in
-  (* Staging (lcu.md 4.3, 4.6 step 3). The n oldest bits leave, then a new bit is appended. *)
+  let rx_upd = (rx_del &: stuff_active) -- "rx_upd" in
+  let rx_len_next = mux2 rx_upd rx_len_run rx_len in
+  let rx_v_next = mux2 rx_upd rx_v_run rx_v in
+  (* Staging (lcu.md 4.3, 4.6 step 3): the n oldest bits leave, then a new bit is appended. *)
   let cnt_after = mux2 i.in_fire (cnt -: i.in_n) cnt -- "cnt_after" in
   let ovf = (rx_data &: (cnt_after ==: c6 32)) -- "ovf" in
   let app = (rx_data &: (cnt_after <: c6 32)) -- "app" in
   let stg_sh = mux2 i.in_fire (srl_var stg i.in_n) stg in
   let stg_next_run =
-    stg_sh |: mux2 app (log_shift sll (one 32) (select cnt_after 4 0)) zero32
+    stg_sh |: mux2 (app &: rx_bit) (log_shift sll (one 32) (select cnt_after 4 0)) zero32
   in
   let cnt_next_run = cnt_after +: uresize app 6 in
+  (* IN lcu source word (lcu.md 4.3): right shift takes the staged bits at their positions;
+     left shift reverses them into the top of the n-bit field. Both come from the staging
+     register alone: rev32(stg << (32-n)) puts the i-th oldest bit at n-1-i. *)
   let in_right_val = stg &: thermo32 i.in_n in
-  let in_left_val = srl_var (reverse stg) (c6 32 -: i.in_n) in
+  let in_left_val = reverse (log_shift sll stg (select (c6 0 -: i.in_n) 4 0)) in
   let in_val = mux2 i.in_right in_right_val in_left_val -- "in_val" in
   let in_short = (cnt <: i.in_n) -- "in_short" in
   (* TX coder (lcu.md 4.4, 4.5). Only a coded OUT PINS, 1 changes this state. *)
   let tx_man = txc ==: of_int ~width:2 2 in
   let tx_nrzi = txc ==: of_int ~width:2 1 in
-  let stuff_due_tx = (stuff_active &: (tx_len ==: stuff_n)) -- "stuff_due_tx" in
+  let stuff_due_tx = (stuff_active &: (tx_len >=: stuff_n)) -- "stuff_due_tx" in
   let coded = (txcode_en &: i.out_pins1) -- "coded" in
   let stuff_cond = mux2 tx_man (mux2 tx_second tx_bstuff stuff_due_tx) stuff_due_tx in
   let stuff_out = (coded &: stuff_cond) -- "stuff_out" in
@@ -233,7 +233,7 @@ let create (i : _ I.t) =
   let coded_proc = (coded &: i.out_proc) -- "coded_proc" in
   let tx_run_en = (coded_proc &: (~:tx_man |: tx_second) &: stuff_active) -- "tx_run_en" in
   let tl_d, tv_d = run_data ~same:stuff_same tx_len tx_v b in
-  let tl_s, tv_s = run_stuff ~same:stuff_same tx_v b in
+  let tl_s, tv_s = run_stuff ~same:stuff_same b in
   let tx_len_run = mux2 stuff_out tl_s tl_d in
   let tx_v_run = mux2 stuff_out tv_s tv_d in
   let man_first_proc = (coded_proc &: tx_man &: ~:tx_second) -- "man_first_proc" in
@@ -260,27 +260,28 @@ let create (i : _ I.t) =
   let v25 = (cnt <>: zero 6) -- "v25" in
   let v26 = err -- "v26" in
   let v27 = (rx_en &: (viol |: idle_ge)) -- "v27" in
-  let v28 = (stuff_due_tx &: (~:tx_man |: ~:tx_second)) -- "v28" in
+  let v28 = (txcode_en &: stuff_due_tx &: (~:tx_man |: ~:tx_second)) -- "v28" in
   let vpins = concat_msb [ zero 3; v28; v27; v26; v25; v24 ] -- "vpins" in
   let cfg_rd = concat_msb [ v27; v26; v25; v24; en_q; cfg_q ] -- "cfg_rd" in
   (* Next state. CLR (lcu.md 4.0) overrides the RX chain and the TX coder state. *)
   let tx_level_next = mux2 clr vdd (mux2 (coded_proc &: tx_nrzi) tx_level_new tx_level) in
   let tx_len_next = mux2 clr (zero 3) (mux2 tx_run_en tx_len_run tx_len) in
-  let tx_v_next = mux2 clr tx_v (mux2 tx_run_en tx_v_run tx_v) in
+  let tx_v_next = mux2 clr gnd (mux2 tx_run_en tx_v_run tx_v) in
   let tx_second_next = mux2 clr gnd (mux2 (coded_proc &: tx_man) (~:tx_second) tx_second) in
-  let tx_bit_next = mux2 man_first_proc b tx_bit in
-  let tx_bstuff_next = mux2 man_first_proc stuff_out tx_bstuff in
-  let p_next = mux2 clr (zero 21) (mux2 dpll_on pn2 p) in
-  let sampled_next = mux2 clr gnd (mux2 dpll_on se2 sampled) in
-  let rx_level_next = mux2 clr vdd (mux2 sample_g s rx_level) in
-  let rx_len_clr = mux2 clr (zero 3) rx_len_next in
+  let tx_bit_next = mux2 clr gnd (mux2 man_first_proc b tx_bit) in
+  let tx_bstuff_next = mux2 clr gnd (mux2 man_first_proc stuff_out tx_bstuff) in
+  let p_next = mux2 clr (zero 21) (mux2 rx_en p_run p) in
+  let sampled_next = mux2 clr gnd (mux2 rx_en se2 sampled) in
+  let rx_level_next = mux2 clr vdd (mux2 sample_nrzi s rx_level) in
+  let rx_len_next_c = mux2 clr (zero 3) rx_len_next in
+  let rx_v_next_c = mux2 clr gnd rx_v_next in
   let t_next = mux2 clr (zero 17) (mux2 man_on t_man t) in
   let armed_next = mux2 clr vdd (mux2 man_on armed_man armed) in
   let viol_next = mux2 clr gnd (mux2 man_on viol_man viol) in
-  let idle_next = mux2 clr (zero 20) (mux2 rx_en idle_run idle) in
+  let idle_next = mux2 clr (zero 5) (mux2 rx_en idle_run idle) in
   let stg_next = mux2 clr zero32 stg_next_run in
   let cnt_next = mux2 clr (zero 6) cnt_next_run in
-  let err_next = mux2 clr gnd (err |: vio_g |: rx_err_st |: ovf) in
+  let err_next = mux2 clr gnd (err |: rx_err_st |: ovf) in
   crc <== reg (mkr ~reset_to:zero32) crc_next;
   tx_level <== reg (mkr ~reset_to:vdd) tx_level_next;
   tx_len <== reg (mkr ~reset_to:(zero 3)) tx_len_next;
@@ -292,15 +293,36 @@ let create (i : _ I.t) =
   p <== reg (mkr ~reset_to:(zero 21)) p_next;
   sampled <== reg (mkr ~reset_to:gnd) sampled_next;
   rx_level <== reg (mkr ~reset_to:vdd) rx_level_next;
-  rx_len <== reg (mkr ~reset_to:(zero 3)) rx_len_clr;
-  rx_v <== reg (mkr ~reset_to:gnd) (mux2 clr rx_v rx_v_next);
+  rx_len <== reg (mkr ~reset_to:(zero 3)) rx_len_next_c;
+  rx_v <== reg (mkr ~reset_to:gnd) rx_v_next_c;
   t <== reg (mkr ~reset_to:(zero 17)) t_next;
   armed <== reg (mkr ~reset_to:vdd) armed_next;
   viol <== reg (mkr ~reset_to:gnd) viol_next;
-  idle <== reg (mkr ~reset_to:(zero 20)) idle_next;
+  idle <== reg (mkr ~reset_to:(zero 5)) idle_next;
   stg <== reg (mkr ~reset_to:zero32) stg_next;
   cnt <== reg (mkr ~reset_to:(zero 6)) cnt_next;
   err <== reg (mkr ~reset_to:gnd) err_next;
+  (* lcu.md 3: the state for the lockstep, with the layout given there. *)
+  let flags =
+    concat_msb
+      [ zero 8
+      ; err
+      ; rx_prev
+      ; viol
+      ; armed
+      ; sampled
+      ; rx_level
+      ; tx_bstuff
+      ; tx_bit
+      ; tx_second
+      ; tx_level
+      ; tx_v
+      ; tx_len
+      ; rx_v
+      ; rx_len
+      ; cnt
+      ]
+  in
   { O.vpins
   ; stuff_out
   ; no_shift
@@ -313,6 +335,11 @@ let create (i : _ I.t) =
   ; cfg_rd
   ; poly_rd = poly_q
   ; rxcfg_rd = rxcfg_q
+  ; dbg_flags = flags
+  ; dbg_stage = stg
+  ; dbg_p = p
+  ; dbg_t = t
+  ; dbg_i = idle
   }
 ;;
 

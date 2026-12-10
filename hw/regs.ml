@@ -379,6 +379,8 @@ let create ?(lcu = false) ~num_sms ~imem_depth ~sram (i : _ I.t) =
 module Circuit_io = Circuit.With_interface (I) (O)
 
 (* The register block alone, flat, for the tests. *)
-let circuit ~num_sms ~imem_depth ~sram =
-  Circuit_io.create_exn ~name:"regs" (create ~num_sms ~imem_depth ~sram)
+let circuit_lcu ~lcu ~num_sms ~imem_depth ~sram =
+  Circuit_io.create_exn ~name:"regs" (create ~lcu ~num_sms ~imem_depth ~sram)
+
+let circuit ~num_sms ~imem_depth ~sram = circuit_lcu ~lcu:false ~num_sms ~imem_depth ~sram
 ;;
