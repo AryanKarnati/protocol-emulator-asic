@@ -2,12 +2,13 @@
 
 Each pair (programs/lcu_manch_*, programs/lcu_usb_*) is run as the board would run it: the host
 script loads the program, configures the SM and the LCU registers, pushes the FIFO words and
-pops the results. The chip advances while the host waits for FIFO room or for a word: the
-`idle` hook of each host class does one bus cycle (read the TX pads, drive the RX pads, run one
-cycle), so the TX output reaches the RX input cycle by cycle.
+pops the results. chip-serve runs with `--loop`: the pads that the chip drives are fed back to
+its own inputs inside the chip, so the TX output reaches the RX input without the host stepping
+the bus. The host's `idle` hook only counts polls (Guard), so a wait that never ends fails
+instead of hanging.
 
-The bus for each pair:
-  Manchester: TX pin 11 (uo_out[3]) to RX pin 20 (ui_in[4]); chip-serve drives ui_in[4:0].
+The loopback for each pair:
+  Manchester: TX pin 11 (uo_out[3]) to RX pin 20 (ui_in[4]).
   USB LS: D+ pin 4 and D- pin 5 (uio[4], uio[5]), both driven by the TX; the RX reads pin 4.
 
 The pure FIFO helpers (frame_words, parse_words, count_word, parse_packet) are checked too.

@@ -187,7 +187,7 @@ let manch_tests () =
     manch_vectors
 ;;
 
-(* ---- Bus harness (USB and CAN): the TX drives the bus pins, the RX reads them ----
+(* ---- Loopback harness (USB and CAN): the TX drives the pads, the RX reads them ----
 
    [bus po] gives the external pad vector for the RX from the TX output [po] (pins_out). With
    [flip t0 c] the RX sees the bus inverted in cycle [c], where [t0] is the cycle where the wire
