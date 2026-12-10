@@ -24,7 +24,7 @@ export SBY
 
 DUNE = cd $(ROOT) && $(OPAM_EXEC) dune
 
-.PHONY: all gen prove decode mutants selftest d5_slow hostlink hostlink_slices clean
+.PHONY: all gen prove decode mutants selftest d5_slow crc_slow loop_slow hostlink hostlink_slices clean
 
 # The bounded D5 checks: manual only, not in CI. D1 (tick every cycle for 1/0, proven
 # unbounded) already implies the 256-gap sum for 1/0, so this only adds evidence for the
@@ -32,6 +32,19 @@ DUNE = cd $(ROOT) && $(OPAM_EXEC) dune
 d5_slow: gen
 	$(SBY) -f clkdiv_d5.sby d5_1_0 -d build/d5_1_0
 	$(SBY) -f clkdiv_d5.sby d5_1_255 -d build/d5_1_255
+
+# The block 5 LCU bounded serial-vs-combinational CRC (S3b), manual or nightly, not in CI:
+# about 8 minutes per configuration (CRC-16 505 s, CRC-15 558 s at depth 40). CRC-32 did
+# not finish at depth 40 (stopped at step 30 after 8.7 hours), so it is not run here.
+crc_slow: gen
+	$(call pass_task,lcu_crc_fixed.sby,crc5,build/lcu_crcfix_crc5)
+	$(call pass_task,lcu_crc_fixed.sby,crc7,build/lcu_crcfix_crc7)
+	$(call pass_task,lcu_crc_fixed.sby,crc15,build/lcu_crcfix_crc15)
+	$(call pass_task,lcu_crc_fixed.sby,crc16,build/lcu_crcfix_crc16)
+
+# The block 5 LCU decode loopback at depth 160 (S2, NRZI), manual, not in CI (CI uses 96).
+loop_slow: gen
+	$(call pass_task,lcu_loop.sby,nrzi160,build/lcu_loop_nrzi160)
 
 all: gen prove decode mutants
 
@@ -90,6 +103,12 @@ prove: gen
 	$(call pass_task,lcu_loop.sby,cover_nrzi,build/lcu_loop_cover_nrzi)
 	$(call pass_task,lcu_loop.sby,cover_nrz5,build/lcu_loop_cover_nrz5)
 	$(call pass_task,lcu_loop.sby,cover_man,build/lcu_loop_cover_man)
+	# Block 5 LCU: serial CRC step (S3a), one-step equivalence by k-induction (k = 1, TX);
+	# the RX variant bounded to depth 40; covers reached.
+	$(call pass_task,lcu_crcstep.sby,prove,build/lcu_crcstep_prove)
+	$(call pass_task,lcu_crcstep.sby,rx,build/lcu_crcstep_rx)
+	$(call pass_task,lcu_crcstep.sby,cover_tx,build/lcu_crcstep_cover_tx)
+	$(call pass_task,lcu_crcstep.sby,cover_rx,build/lcu_crcstep_cover_rx)
 	# Block 5 LCU: catalogue check values (S3c), concrete, depth 80 each.
 	$(call pass_task,lcu_crc_check.sby,crc5,build/lcu_chk_crc5)
 	$(call pass_task,lcu_crc_check.sby,crc16,build/lcu_chk_crc16)
