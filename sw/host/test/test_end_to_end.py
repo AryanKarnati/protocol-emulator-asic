@@ -78,14 +78,28 @@ def test_id_and_hwcfg(chip):
     assert cfg["fifo_depth"] == 4
     assert cfg["imem_depth"] == 64
     assert cfg["lcu"] == 0
-    assert cfg["raw"] == 0x2040_0304  # the shipped chip: version 2 (chip.md 8.1)
+    assert cfg["raw"] == 0x3040_0304  # the shipped chip without the LCU: version 3 (lcu.md 1)
 
 
 def test_hwcfg_of_the_64_word_chip(chip64):
     cfg = chip64.hwcfg()
     assert cfg["num_sms"] == 4
     assert cfg["imem_depth"] == 64
-    assert cfg["raw"] == 0x2040_0404  # version 2 (block 4 chip.md 8.1): the model reports it
+    assert cfg["raw"] == 0x3040_0404  # version 3 (lcu.md 1): the model reports it
+
+
+def test_hwcfg_of_the_shipped_chip_with_the_lcu():
+    # lcu.md 1: the shipped chip is 3/64 with lcu = true, and HWCFG bit 24 says so.
+    t = pg.SimTransport(pgsim=PGSIM, lcu=True)
+    c = pg.Chip(t)
+    try:
+        cfg = c.hwcfg()
+        assert cfg["num_sms"] == 3
+        assert cfg["imem_depth"] == 64
+        assert cfg["lcu"] == 1
+        assert cfg["raw"] == 0x3140_0304
+    finally:
+        t.close()
 
 
 def test_status_after_reset(chip):
@@ -117,7 +131,7 @@ def test_hwcfg_of_the_32_word_build(chip32):
     cfg = chip32.hwcfg()
     assert cfg["num_sms"] == 3
     assert cfg["imem_depth"] == 32
-    assert cfg["raw"] == 0x2020_0304  # the 32-word build: version 2
+    assert cfg["raw"] == 0x3020_0304  # the 32-word build: version 3 (lcu.md 1)
 
 
 def test_page_1_is_refused_on_the_32_word_chip(chip32):

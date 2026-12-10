@@ -8,3 +8,41 @@
  (libraries polyglot_pgsim polyglot_isa yojson)
  (preprocess
   (pps ppx_expect)))
+
+; Loopback tests of the LCU protocol programs in programs/ (docs/protocols.md 3). The test
+; reads each program's JSON and config.json from programs/, so they are deps here.
+(executable
+ (name test_lcu_programs)
+ (modules test_lcu_programs)
+ (libraries polyglot_pgsim polyglot_isa yojson))
+
+(rule
+ (alias runtest)
+ (deps
+  ../../../programs/lcu_manch_tx/lcu_manch_tx.json
+  ../../../programs/lcu_manch_tx/lcu_manch_tx.config.json
+  ../../../programs/lcu_manch_rx/lcu_manch_rx.json
+  ../../../programs/lcu_manch_rx/lcu_manch_rx.config.json)
+ (action
+  (run ./test_lcu_programs.exe)))
+
+; The TX wire of the one-byte Manchester frame, against the committed trace.
+(rule
+ (target lcu_manch.actual.trace)
+ (deps
+  ../../../programs/lcu_manch_tx/lcu_manch_tx.json
+  ../../../programs/lcu_manch_tx/lcu_manch_tx.config.json
+  ../../../programs/lcu_manch_rx/lcu_manch_rx.json
+  ../../../programs/lcu_manch_rx/lcu_manch_rx.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run ./test_lcu_programs.exe --trace manch))))
+
+(rule
+ (alias runtest)
+ (deps
+  ../../../programs/lcu_manch_tx/lcu_manch_tx.trace
+  lcu_manch.actual.trace)
+ (action
+  (diff ../../../programs/lcu_manch_tx/lcu_manch_tx.trace lcu_manch.actual.trace)))

@@ -12,11 +12,11 @@ type server =
   }
 
 let usage =
-  "pgsim chip-serve [--num-sms N] [--imem-depth D] [--sck-half H] [--cs-setup S] [--cs-gap G]\n\
+  "pgsim chip-serve [--num-sms N] [--imem-depth D] [--lcu] [--sck-half H] [--cs-setup S] [--cs-gap G]\n\
    commands: xfer HEX | run N | ext UI UIO | pads | cycle | quit"
 
-let create ~num_sms ~imem_depth ~sck_half ~cs_setup ~cs_gap =
-  { chip = Chip.create ~num_sms ~imem_depth ()
+let create ?(lcu = false) ~num_sms ~imem_depth ~sck_half ~cs_setup ~cs_gap () =
+  { chip = Chip.create ~num_sms ~imem_depth ~lcu ()
   ; sck_half
   ; cs_setup
   ; cs_gap
@@ -134,6 +134,7 @@ let main ?(input = stdin) ?(output = stdout) (argv : string array) : int =
   (* The shipped chip (chip.md 3 and 8.1): 3 SMs and a 64-word IMEM in two pages. The 32-word
      build is --imem-depth 32, and 4 SMs is --num-sms 4. *)
   let num_sms = ref 3 and imem_depth = ref 64 and sck_half = ref 3 and cs_setup = ref 4 and cs_gap = ref 4 in
+  let lcu = ref false in
   let rec opts = function
     | [] -> Ok ()
     | "--num-sms" :: v :: rest ->
@@ -148,6 +149,9 @@ let main ?(input = stdin) ?(output = stdout) (argv : string array) : int =
          imem_depth := d;
          opts rest
        | _ -> Error "--imem-depth takes 32 or 64")
+    | "--lcu" :: rest ->
+      lcu := true;
+      opts rest
     | "--sck-half" :: v :: rest ->
       (match int_of_string_opt v with
        | Some n when n >= 1 ->
@@ -175,8 +179,8 @@ let main ?(input = stdin) ?(output = stdout) (argv : string array) : int =
     2
   | Ok () ->
     let s =
-      create ~num_sms:!num_sms ~imem_depth:!imem_depth ~sck_half:!sck_half ~cs_setup:!cs_setup
-        ~cs_gap:!cs_gap
+      create ~lcu:!lcu ~num_sms:!num_sms ~imem_depth:!imem_depth ~sck_half:!sck_half ~cs_setup:!cs_setup
+        ~cs_gap:!cs_gap ()
     in
     let rec loop () =
       match In_channel.input_line input with
