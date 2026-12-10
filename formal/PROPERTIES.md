@@ -255,11 +255,11 @@ Nothing here proves the CRC correct for all polynomials. The general claim would
 **Runtimes** (WSL, one sby at a time under a 1.5 GB cap): L4 prove 2 s, L4 cover 9 s; S1 prove 1 s,
 cover 1 s; S2 nrzi, nrz5, man BMC 10, 10, 7 s; S2 covers 15, 19, 19 s; S3a prove 1 s, rx 4 s,
 covers 1 and 3 s; S3c five tasks 3 s each; S1-RX BMC 3 s, cover 3 s. The LCU tasks are about
-2 min of the total. Whole `make prove` in one capped run: 4 min 2 s wall (243 s), with the
+2 min of the total. Whole `make prove` in one capped run (final, after the harness fix): 224 s wall, with the
 earlier block 1 to 3 proofs; its peak RSS was about 196 MB. Manual: `make crc_slow` (S3b, CRC-5 61 s,
 CRC-7 12 s, CRC-15 558 s, CRC-16 505 s, CRC-32 up to 8 bits 639 s; about 30 minutes in all) and
 `make loop_slow` (S2 depth 160, all three codes, 62 s in total). The mutant run (`run_lcu_mutants.sh`, baseline and 14
-mutants) takes 84 s. Whole `make mutants` in one capped run: 103 s, exit 0 (selftest, the existing
+mutants) takes 84 s. Whole `make mutants` in one capped run (final): 102 s, exit 0 (selftest, the existing
 families in `run_mutants.sh`, which now skip `lcu__*` mutants, then the 14 LCU mutants, 14 killed).
 
 **Mutant kill table.** `formal/run_lcu_mutants.sh` applies each `formal/mutants/lcu__*.sed` to
