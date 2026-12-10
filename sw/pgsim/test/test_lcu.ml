@@ -1086,3 +1086,125 @@ let () =
   se0_read_timing ~bypass:true;
   Printf.printf "lcu SE0 read timing: passed\n"
 ;;
+
+(* (c1) lcu.md 4.1: CLR sets ERR = 0 and empties the staging register. A stuff error sets ERR
+   (the frame of rx_stuff_errors, which gives the ERR and staging of that case); a forced
+   set lcu with CLR (enables 0) must clear both. *)
+let clr_clears_err () =
+  let t = block () in
+  lcu_write t 0 (lcu_cfg ~rx_code:0 ~stuff_n:6 ~stuff_same:0 ~resync:1 ());
+  lcu_write t 2 (640 lsl 8);
+  rx_begin t ~idle:1 (set_lcu (stuff_en lor rx_en lor clr));
+  let bits = [ 1; 1; 1; 1; 1; 1; 1; 0; 1 ] in
+  let pad, _ = line_of ~idle:1 ~start:5 ~h:40 ~offs:[ 0 ] bits in
+  rx_run t ~cycles:(5 + (List.length bits * 40) + 15) ~pad ();
+  check_staged "stuff error sets ERR before CLR" ~bits:[ 1; 1; 1; 1; 1; 1; 0; 1 ] ~err:true t;
+  force t (set_lcu clr);
+  check_staged "CLR clears ERR and empties staging (lcu.md 4.1)" ~bits:[] ~err:false t
+;;
+
+(* (c2) lcu.md 4.6 steps 2 and 3, ruling 8: PERIOD 512 is 32 cycles, so H = PERIOD/2 = 256 is
+   16 cycles. CLR sets P = 0 at the end of its cycle C. The phase at the start of cycle C+m is
+   16(m-1), so
+   the first cycle with phase >= H is C + 17 and sampled becomes 1 at the end of that cycle:
+   the 17th step after the CLR step is C + 17, which is the 17th loop step below. A sample
+   on the first cycle with phase > H, or one cycle late, reads 18 or 19 here.
+
+   Counting: the CLR step is C. Step i of the loop is cycle C + i. *)
+let dpll_sample_point () =
+  let t = block () in
+  lcu_write t 0 (lcu_cfg ~rx_code:0 ~resync:1 ());
+  lcu_write t 2 (512 lsl 8);
+  force t (set_lcu (rx_en lor clr));
+  let first = ref (-1) in
+  for i = 1 to 40 do
+    ignore (Pgsim.step t);
+    let flags, _, _, _, _ = Pgsim.lcu_dbg t 0 in
+    if !first < 0 && (flags lsr 19) land 1 = 1 then first := i
+  done;
+  check
+    (Printf.sprintf "DPLL first sample: %d cycles after CLR, expected 17" !first)
+    (!first = 17)
+;;
+
+(* (c3) lcu.md 4.6: rx_prev_in takes s(k) at the end of every cycle, RX_EN or not. With
+   sync_bypass, s(k) is the pad driven before step k-1 (engine R1 bypass latency 1), and the
+   pad changes often, so a register that only updates while RX_EN is set fails the RX_EN = 0
+   run. The forced RX_EN run starts from the same pads. *)
+let rx_prev_every_cycle ~enabled =
+  let t = block () in
+  t.Pgsim.sync_bypass <- 0xFFFF_FFFF;
+  lcu_write t 0 (lcu_cfg ~rx_code:0 ~resync:1 ());
+  lcu_write t 2 (512 lsl 8);
+  let pat = [| 1; 0; 1; 1; 0; 1; 0; 0; 1; 0; 1; 1; 1; 0; 0; 1 |] in
+  let d k = if k < 0 then 0 else pat.(k mod 16) in
+  t.Pgsim.ext <- 0;
+  if enabled then force t (set_lcu rx_en);
+  let bad = ref 0 in
+  for k = 0 to 39 do
+    t.Pgsim.ext <- d k;
+    ignore (Pgsim.step t);
+    let flags, _, _, _, _ = Pgsim.lcu_dbg t 0 in
+    if (flags lsr 22) land 1 <> d (k - 1) then incr bad
+  done;
+  check
+    (Printf.sprintf "rx_prev_in every cycle (RX_EN %b): %d cycles wrong" enabled !bad)
+    (!bad = 0)
+;;
+
+(* (c4) lcu.md 4.6 step 1: an accepted edge delivers d = s(k) XOR MANCH_INV. The frame is the
+   MANCH_INV 0 line of data16 (a 1 is low then high, 4.4). With MANCH_INV 0 it decodes to
+   data16; with MANCH_INV 1 to the complement. Halves last 16 cycles (PERIOD 512). *)
+let manch_inv_rx () =
+  List.iter
+    (fun inv ->
+      let t = block () in
+      lcu_write t 0 (lcu_cfg ~rx_code:2 ~manch_inv:inv ());
+      lcu_write t 2 (512 lsl 8);
+      rx_begin t ~idle:0 (set_lcu (rx_en lor clr));
+      let pad, _ = line_of ~idle:0 ~start:5 ~h:16 ~offs:[ 0 ] (manch_halves data16) in
+      rx_run t ~cycles:((32 * 16) + 40 + 5) ~pad ();
+      let expect = if inv = 1 then List.map (fun b -> 1 - b) data16 else data16 in
+      check_staged (Printf.sprintf "Manchester RX, MANCH_INV %d" inv) ~bits:expect ~err:false t)
+    [ 0; 1 ]
+;;
+
+(* (c5) lcu.md 4.3: with IN_SHIFTDIR left (in_right false), the i-th oldest staged bit sits at
+   bit n-1-i of the source word, as n one-bit left shifts leave it. So an 8-bit IN lcu from a
+   left-shifting ISR pushes each group's oldest bit at bit 7. Same frame and threshold as
+   in_autopush, which covers the right direction. *)
+let in_lcu_left_order () =
+  let prog =
+    List.init 5 (fun _ -> enc (Isa.In { delay_side = 0; source = In_lcu; bit_count = 8 }))
+    @ [ jmp_always 5 ]
+  in
+  let t = Pgsim.create ~lcu:true () in
+  Pgsim.load_program t prog;
+  Pgsim.set_config t 0
+    { Pgsim.Config.reset with out_count = 1; out_base = 0; in_right = false; autopush = true; push_thresh = 8 };
+  lcu_write t 0 (lcu_cfg ~rx_code:0 ~resync:1 ());
+  lcu_write t 2 (640 lsl 8);
+  rx_begin t ~idle:1 (set_lcu (rx_en lor clr));
+  Pgsim.set_enabled t 0 true;
+  let bits = List.init 40 (fun i -> let k = i mod 8 in if k = 0 || k = 1 || k = 3 || k = 7 then 1 else 0) in (* not a palindrome per group *)
+  let pad, _ = line_of ~idle:1 ~start:5 ~h:40 ~offs:[ 0 ] bits in
+  rx_run t ~cycles:(5 + (40 * 40) + 15) ~pad ();
+  let d = Pgsim.debug t 0 in
+  let left_word bs = List.fold_left (fun acc b -> (acc lsl 1) lor b) 0 bs in
+  let expect = List.init 4 (fun k -> left_word (sub bits (8 * k) 8)) in
+  check
+    (Printf.sprintf "IN LCU left order: FIFO %s, expected %s"
+       (String.concat " " (List.map (Printf.sprintf "%08x") d.Pgsim.rx_fifo))
+       (String.concat " " (List.map (Printf.sprintf "%08x") expect)))
+    (d.Pgsim.rx_fifo = expect)
+;;
+
+let () =
+  clr_clears_err ();
+  dpll_sample_point ();
+  rx_prev_every_cycle ~enabled:false;
+  rx_prev_every_cycle ~enabled:true;
+  manch_inv_rx ();
+  in_lcu_left_order ();
+  Printf.printf "lcu directed pgsim checks (CLR ERR, DPLL sample point, rx_prev_in, MANCH_INV, IN LCU left order): passed\n"
+;;
