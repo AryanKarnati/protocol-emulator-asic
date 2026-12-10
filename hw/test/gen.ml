@@ -423,6 +423,10 @@ let lcu_frame_events ~pin ~per16 ~start ~code ~jit_p ~rng (idle, segs) : (int * 
 let lcu_stim_g ~num_sms ~cycles : (int * Case.event) list G.t =
   let ( let* ) x f = bind x f in
   let* pin = int_g 0 7 in
+  (* TX profile (about a third of the LCU cases): STUFF_EN and CRC_EN on, CRC_DIR 0, every TX code,
+     STUFF_N 1 to 7, and a coded OUT stream fed by host TX words with long runs (all ones, all
+     zeros, 0xFFFF0000 or random), so stuff bits, TX runs and the TX CRC are exercised. *)
+  let* tx_profile = weighted [ 0.33, ret true; 0.67, ret false ] in
   (* PERIOD: usually 32 to 48 cycles, sometimes large (up to about 2000 cycles), with a random
      fraction in 1/16 cycle (lcu.md 2). Frames are short at large PERIOD, so a case stays bounded. *)
   let* large = weighted [ 0.75, ret false; 0.25, ret true ] in
@@ -432,19 +436,19 @@ let lcu_stim_g ~num_sms ~cycles : (int * Case.event) list G.t =
   let* code = int_g 0 2 in
   let* nrzi_ones = int_g 0 1 in
   let* manch_inv = int_g 0 1 in
-  let* tx_code = weighted [ 0.2, ret 0; 0.2, ret 1; 0.6, ret 2 ] in
+  let* tx_code = if tx_profile then int_g 0 3 else weighted [ 0.2, ret 0; 0.2, ret 1; 0.6, ret 2 ] in
   let* tx_diff = int_g 0 1 in
-  let* stuff_n = weighted [ 0.2, ret 0; 0.8, int_g 1 7 ] in
+  let* stuff_n = if tx_profile then int_g 1 7 else weighted [ 0.2, ret 0; 0.8, int_g 1 7 ] in
   let* stuff_same = int_g 0 1 in
   let* se0 = int_g 0 1 in
-  let* crc_dir = int_g 0 1 in
+  let* crc_dir = if tx_profile then ret 0 else int_g 0 1 in
   let* crc_w = int_g 1 32 in
   let* refl = int_g 0 1 in
   let* init_ones = int_g 0 1 in
   let* resync = int_g 0 1 in
   let* idle_bits = int_g 0 7 in
   let* poly = int_g 0 0xFFFF_FFFF in
-  let* imm = weighted [ 0.5, ret 14; 0.5, int_g 8 15 ] in
+  let* imm = if tx_profile then ret 15 else weighted [ 0.5, ret 14; 0.5, int_g 8 15 ] in
   let cfg =
     lcu_cfg_word ~tx_code ~nrzi_ones ~manch_inv ~tx_diff ~stuff_n ~stuff_same ~rx_code:code
       ~se0 ~crc_dir ~crc_w ~refl ~init_ones ~resync ~idle_bits
@@ -535,16 +539,43 @@ let lcu_stim_g ~num_sms ~cycles : (int * Case.event) list G.t =
   in
   (* Host TX pushes at random cycles, so an autopull or a program's PULL can load the OSR with
      data for the coded OUTs (their stuff bits, lcu.md 4.5). *)
+  let samples = if tx_profile then [] else samples in
   let* npush = int_g 2 10 in
   let* pushes =
-    G.all
-      (List.init npush (fun _ ->
-         let* c = int_g 20 (max 21 (cycles - 8)) in
-         let* sm = int_g 0 (num_sms - 1) in
-         let* d = int_g 0 0xFFFF_FFFF in
-         ret (c, Case.Tx_push (sm, d))))
+    if tx_profile
+    then
+      (* one TX word every 16 cycles on SM 0, each with a run-heavy pattern *)
+      G.all
+        (List.init ((cycles - 28) / 16) (fun k ->
+           let c = 20 + (16 * k) in
+           let* pat = int_g 0 3 in
+           let* d = int_g 0 0xFFFF_FFFF in
+           let w = match pat with 0 -> 0xFFFF_FFFF | 1 -> 0 | 2 -> 0xFFFF_0000 | _ -> d in
+           ret (c, Case.Tx_push (0, w))))
+    else
+      G.all
+        (List.init npush (fun _ ->
+           let* c = int_g 20 (max 21 (cycles - 8)) in
+           let* sm = int_g 0 (num_sms - 1) in
+           let* d = int_g 0 0xFFFF_FFFF in
+           ret (c, Case.Tx_push (sm, d))))
   in
-  ret (setup @ enables @ frame_evs @ List.concat noise @ clr @ samples @ pushes)
+  (* TX profile: a coded OUT PINS 1 on every second cycle from 30 (SM 0), which the autopull feeds,
+     then MOV OSR, CRC near the end (the TX CRC, lcu.md 4.4). The cycles are kept odd or even
+     apart from the MOV, and the MOV takes an odd cycle of its own. *)
+  let tx_outs =
+    if tx_profile
+    then (
+      let out = Isa.encode (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 }) in
+      let n = (cycles - 60) / 2 in
+      let outs = List.init n (fun k -> (30 + (2 * k), Case.Instr_write (0, out))) in
+      let mc = cycles - 25 in
+      let mc = if (mc - 30) mod 2 = 0 then mc + 1 else mc in
+      outs
+      @ [ mc, Case.Instr_write (0, Isa.encode (Isa.Mov { delay_side = 0; dest = Mov_osr; op = Op_none; source = Ms_crc })) ])
+    else []
+  in
+  ret (setup @ enables @ frame_evs @ List.concat noise @ clr @ samples @ pushes @ tx_outs)
 ;;
 
 (* ------------------------------------------------------------------------------------ *)
