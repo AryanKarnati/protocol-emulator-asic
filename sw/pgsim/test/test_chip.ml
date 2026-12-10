@@ -34,8 +34,8 @@ let server ?(num_sms = 4) ?(imem_depth = 64) () =
 let registers () =
   let s = server () in
   check "ID" (read_word s 0x000 = 0x504C_4754);
-  check "HWCFG with 4 SMs and IMEM 64" (read_word s 0x004 = 0x2040_0404);
-  check "HWCFG with 1 SM" (read_word (server ~num_sms:1 ()) 0x004 = 0x2040_0104);
+  check "HWCFG with 4 SMs and IMEM 64" (read_word s 0x004 = 0x3040_0404);
+  check "HWCFG with 1 SM" (read_word (server ~num_sms:1 ()) 0x004 = 0x3040_0104);
   write_frame s 0x038 0xDEAD_BEEF;
   check "SCRATCH round trip" (read_word s 0x038 = 0xDEAD_BEEF);
   (* Reset values of the SM block (8.1). *)
@@ -60,7 +60,7 @@ let absent () =
    a write to word 32 or above has no effect, EXT reads 0, and SM3 is absent. *)
 let shipped_3_32 () =
   let s = server ~num_sms:3 ~imem_depth:32 () in
-  check "HWCFG with 3 SMs and IMEM 32" (read_word s 0x004 = 0x2020_0304);
+  check "HWCFG with 3 SMs and IMEM 32" (read_word s 0x004 = 0x3020_0304);
   write_frame s 0x100 0xE101;
   write_frame s 0x180 0xE11F;
   check "a write to IMEM word 32 has no effect (word 0 unchanged)"
