@@ -146,7 +146,21 @@ type engine =
   ; fifo : Signal.t Fifo_join.O.t
   }
 
-let create ?(lcu = false) ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
+(* The block 5 cuts of lcu.md 9 (all default to the full LCU): [lcu_period_bits] (20 or 16),
+   [lcu_manch_rx] (false removes the Manchester receiver), and [lcu_sms]: the LCUs are in
+   engines 0 to lcu_sms-1 only (default num_sms). An engine without an LCU is an lcu = false
+   engine. *)
+let create
+      ?(lcu = false)
+      ?(lcu_period_bits = 20)
+      ?(lcu_manch_rx = true)
+      ?lcu_sms
+      ~num_sms
+      ~imem_depth
+      (scope : Scope.t)
+      (i : _ I.t)
+  =
+  let lcu_sms = Option.value lcu_sms ~default:num_sms in
   if num_sms < 1 || num_sms > 4
   then invalid_arg (Printf.sprintf "pio_block: num_sms must be 1 to 4, got %d" num_sms);
   if imem_depth <> 32 && imem_depth <> 64
@@ -199,7 +213,9 @@ let create ?(lcu = false) ~num_sms ~imem_depth (scope : Scope.t) (i : _ I.t) =
     let sh = shiftctrls.(k) in
     let sm =
       Sm.hierarchical
-        ~lcu
+        ~lcu:(lcu && k < lcu_sms)
+        ~period_bits:lcu_period_bits
+        ~manch_rx:lcu_manch_rx
         scope
         { Sm.I.clk = i.clock
         ; rst_n = i.rst_n
@@ -472,8 +488,21 @@ module Hier = Hierarchy.In_scope (I) (O)
 
 (* The block as a submodule of a larger design (chip.ml). Its own submodules appear as
    separate modules, as in [circuit_with_database]. *)
-let hierarchical ?(lcu = false) ~num_sms ~imem_depth scope i =
-  Hier.hierarchical ~scope ~name:"pio_block" (create ~lcu ~num_sms ~imem_depth) i
+let hierarchical
+      ?(lcu = false)
+      ?(lcu_period_bits = 20)
+      ?(lcu_manch_rx = true)
+      ?lcu_sms
+      ~num_sms
+      ~imem_depth
+      scope
+      i
+  =
+  Hier.hierarchical
+    ~scope
+    ~name:"pio_block"
+    (create ~lcu ~lcu_period_bits ~lcu_manch_rx ?lcu_sms ~num_sms ~imem_depth)
+    i
 ;;
 
 (* The block, and the database of its submodules (sm, decode, fifo_join, clkdiv_dbg).
@@ -481,12 +510,24 @@ let hierarchical ?(lcu = false) ~num_sms ~imem_depth scope i =
 (* [lcu] (default false) builds the LCU in each SM (block 5). The attribute: the optional
    argument is followed only by labelled ones, so it cannot be erased in the definition, but
    a call that passes ~num_sms erases it as usual. *)
-let circuit_with_database_lcu ~lcu ~num_sms ~imem_depth =
+let circuit_with_database_cut ~lcu ~lcu_period_bits ~lcu_manch_rx ~lcu_sms ~num_sms ~imem_depth =
   let scope = Scope.create () in
   let circuit =
-    Circuit_io.create_exn ~name:"pio_block" (create ~lcu ~num_sms ~imem_depth scope)
+    Circuit_io.create_exn
+      ~name:"pio_block"
+      (create ~lcu ~lcu_period_bits ~lcu_manch_rx ~lcu_sms ~num_sms ~imem_depth scope)
   in
   circuit, Scope.circuit_database scope
+;;
+
+let circuit_with_database_lcu ~lcu ~num_sms ~imem_depth =
+  circuit_with_database_cut
+    ~lcu
+    ~lcu_period_bits:20
+    ~lcu_manch_rx:true
+    ~lcu_sms:num_sms
+    ~num_sms
+    ~imem_depth
 ;;
 
 let circuit_with_database ~num_sms ~imem_depth =
@@ -497,9 +538,21 @@ let circuit_with_database ~num_sms ~imem_depth =
    treats a hierarchical instance as combinational from every input to every output, which
    makes the engine's PC look like a loop through the IMEM read. The logic is the same
    code as [circuit_with_database]. *)
-let circuit_with_lcu ~lcu ~num_sms ~imem_depth =
+let circuit_with_cut ~lcu ~lcu_period_bits ~lcu_manch_rx ~lcu_sms ~num_sms ~imem_depth =
   let scope = Scope.create ~flatten_design:true () in
-  Circuit_io.create_exn ~name:"pio_block" (create ~lcu ~num_sms ~imem_depth scope)
+  Circuit_io.create_exn
+    ~name:"pio_block"
+    (create ~lcu ~lcu_period_bits ~lcu_manch_rx ~lcu_sms ~num_sms ~imem_depth scope)
+;;
+
+let circuit_with_lcu ~lcu ~num_sms ~imem_depth =
+  circuit_with_cut
+    ~lcu
+    ~lcu_period_bits:20
+    ~lcu_manch_rx:true
+    ~lcu_sms:num_sms
+    ~num_sms
+    ~imem_depth
 ;;
 
 let circuit_with ~num_sms ~imem_depth = circuit_with_lcu ~lcu:false ~num_sms ~imem_depth

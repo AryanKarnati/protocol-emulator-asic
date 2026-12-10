@@ -24,7 +24,17 @@ module O = struct
   [@@deriving hardcaml]
 end
 
-let create ?(lcu = false) ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.t) =
+let create
+      ?(lcu = false)
+      ?(lcu_period_bits = 20)
+      ?(lcu_manch_rx = true)
+      ?lcu_sms
+      ~num_sms
+      ~imem_depth
+      ~sram
+      (scope : Scope.t)
+      (i : _ I.t)
+  =
   (* Reset: rst_n asserts asynchronously and is released through two flops (chip.md 10).
      [core_rst_n] is the chip's reset. *)
   let sync_spec =
@@ -39,6 +49,9 @@ let create ?(lcu = false) ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.
   let chip =
     Chip.create
       ~lcu
+      ~lcu_period_bits
+      ~lcu_manch_rx
+      ?lcu_sms
       ~num_sms
       ~imem_depth
       ~sram
@@ -51,10 +64,21 @@ let create ?(lcu = false) ~num_sms ~imem_depth ~sram (scope : Scope.t) (i : _ I.
 module Circuit_io = Circuit.With_interface (I) (O)
 
 (* The top-level circuit, and the database of its submodules. *)
-let circuit ?(num_sms = 3) ?(imem_depth = 32) ?(lcu = false) ~sram () =
+let circuit
+      ?(num_sms = 3)
+      ?(imem_depth = 32)
+      ?(lcu = false)
+      ?(lcu_period_bits = 20)
+      ?(lcu_manch_rx = true)
+      ?lcu_sms
+      ~sram
+      ()
+  =
   let scope = Scope.create () in
   let circuit =
-    Circuit_io.create_exn ~name:"polyglot" (create ~lcu ~num_sms ~imem_depth ~sram scope)
+    Circuit_io.create_exn
+      ~name:"polyglot"
+      (create ~lcu ~lcu_period_bits ~lcu_manch_rx ?lcu_sms ~num_sms ~imem_depth ~sram scope)
   in
   circuit, Scope.circuit_database scope
 ;;

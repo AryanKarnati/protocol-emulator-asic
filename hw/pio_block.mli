@@ -144,12 +144,28 @@ end
 
 (** Flat instantiation: the logic is inlined into the parent. [imem_depth] is 32 or 64.
     Raises [Invalid_argument] for any other [num_sms] (1 to 4) or [imem_depth]. *)
-val create : ?lcu:bool -> num_sms:int -> imem_depth:int -> Scope.t -> Signal.t I.t -> Signal.t O.t
+val create
+  :  ?lcu:bool
+  -> ?lcu_period_bits:int
+  -> ?lcu_manch_rx:bool
+  -> ?lcu_sms:int
+  -> num_sms:int
+  -> imem_depth:int
+  -> Scope.t
+  -> Signal.t I.t
+  -> Signal.t O.t
+
+(** The block 5 cuts (lcu.md 9), each defaulting to the full LCU: [lcu_period_bits] 20 (or 16,
+    12.4 PERIOD), [lcu_manch_rx] true (false removes the Manchester receiver), and [lcu_sms]
+    (default [num_sms]): the LCUs are in engines 0 to lcu_sms-1 only. *)
 
 (** Hierarchical instantiation inside a larger design: the block appears as module
     [pio_block], and its own submodules (sm, decode, fifo_join, clkdiv_dbg) below it. *)
 val hierarchical
   :  ?lcu:bool
+  -> ?lcu_period_bits:int
+  -> ?lcu_manch_rx:bool
+  -> ?lcu_sms:int
   -> num_sms:int
   -> imem_depth:int
   -> Scope.t
@@ -174,6 +190,26 @@ val circuit_with_database_lcu
 val circuit_with : num_sms:int -> imem_depth:int -> Circuit.t
 
 val circuit_with_lcu : lcu:bool -> num_sms:int -> imem_depth:int -> Circuit.t
+
+(** The cut variants: [circuit_with_cut ~lcu:true ~lcu_period_bits:16 ~lcu_manch_rx:false
+    ~lcu_sms:2 ~num_sms:3 ~imem_depth:64] builds the cut LCU of lcu.md 9. *)
+val circuit_with_cut
+  :  lcu:bool
+  -> lcu_period_bits:int
+  -> lcu_manch_rx:bool
+  -> lcu_sms:int
+  -> num_sms:int
+  -> imem_depth:int
+  -> Circuit.t
+
+val circuit_with_database_cut
+  :  lcu:bool
+  -> lcu_period_bits:int
+  -> lcu_manch_rx:bool
+  -> lcu_sms:int
+  -> num_sms:int
+  -> imem_depth:int
+  -> Circuit.t * Circuit_database.t
 
 (** [circuit_with ~num_sms ~imem_depth:64]. *)
 val circuit : num_sms:int -> Circuit.t

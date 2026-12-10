@@ -22,7 +22,7 @@
 open Hardcaml
 
 let usage () =
-  prerr_endline "usage: gen_verilog [--lcu | --no-lcu] [decode | lcu | pio_block | pio_block1 | hostlink | chip | top_sram | top [--num-sms N] [--imem-depth D]]";
+  prerr_endline "usage: gen_verilog [--lcu | --no-lcu] [--lcu-period-bits 16|20] [--no-manch-rx] [--lcu-sms N] [decode | lcu | pio_block | pio_block1 | hostlink | chip | top_sram | top [--num-sms N] [--imem-depth D]]";
   exit 2
 ;;
 
@@ -53,26 +53,58 @@ let () =
      is --no-lcu, so the committed top is unchanged. *)
   let args = List.tl (Array.to_list Sys.argv) in
   let lcu = ref false in
-  let args =
-    List.filter
-      (fun a ->
-         match a with
-         | "--lcu" -> lcu := true; false
-         | "--no-lcu" -> lcu := false; false
-         | _ -> true)
-      args
+  (* The LCU cuts of lcu.md 9. The defaults are the full LCU. *)
+  let period_bits = ref 20 and manch_rx = ref true and lcu_sms = ref None in
+  let rec strip acc = function
+    | [] -> List.rev acc
+    | "--lcu" :: rest -> lcu := true; strip acc rest
+    | "--no-lcu" :: rest -> lcu := false; strip acc rest
+    | "--no-manch-rx" :: rest -> manch_rx := false; strip acc rest
+    | "--lcu-period-bits" :: n :: rest ->
+      (match int_of_string_opt n with
+       | Some (16 | 20 as v) -> period_bits := v
+       | _ ->
+         prerr_endline "gen_verilog: --lcu-period-bits must be 16 or 20";
+         exit 2);
+      strip acc rest
+    | "--lcu-sms" :: n :: rest ->
+      (match int_of_string_opt n with
+       | Some v when v >= 0 && v <= 4 -> lcu_sms := Some v
+       | _ ->
+         prerr_endline "gen_verilog: --lcu-sms must be 0 to 4";
+         exit 2);
+      strip acc rest
+    | a :: rest -> strip (a :: acc) rest
   in
+  let args = strip [] args in
   let lcu = !lcu in
+  let lcu_period_bits = !period_bits and lcu_manch_rx = !manch_rx in
   match args with
   | [] ->
     let circuit, database =
-      Polyglot_hw.Top.circuit ~num_sms:3 ~imem_depth:64 ~lcu ~sram:false ()
+      Polyglot_hw.Top.circuit
+        ~num_sms:3
+        ~imem_depth:64
+        ~lcu
+        ~lcu_period_bits
+        ~lcu_manch_rx
+        ?lcu_sms:!lcu_sms
+        ~sram:false
+        ()
     in
     Rtl.print ~database Rtl.Language.Verilog circuit
   | "top" :: rest ->
     let num_sms, imem_depth, lcu = top_options rest ~lcu in
     let circuit, database =
-      Polyglot_hw.Top.circuit ~num_sms ~imem_depth ~lcu ~sram:false ()
+      Polyglot_hw.Top.circuit
+        ~num_sms
+        ~imem_depth
+        ~lcu
+        ~lcu_period_bits
+        ~lcu_manch_rx
+        ?lcu_sms:!lcu_sms
+        ~sram:false
+        ()
     in
     Rtl.print ~database Rtl.Language.Verilog circuit
   | [ "top_sram" ] ->
@@ -81,7 +113,13 @@ let () =
   | [ "decode" ] -> Rtl.print Rtl.Language.Verilog (Polyglot_hw.Decode.circuit ())
   | [ "pio_block" ] ->
     let circuit, database =
-      Polyglot_hw.Pio_block.circuit_with_database_lcu ~lcu ~num_sms:4 ~imem_depth:64
+      Polyglot_hw.Pio_block.circuit_with_database_cut
+        ~lcu
+        ~lcu_period_bits
+        ~lcu_manch_rx
+        ~lcu_sms:(Option.value !lcu_sms ~default:4)
+        ~num_sms:4
+        ~imem_depth:64
     in
     Rtl.print ~database Rtl.Language.Verilog circuit
   | [ "pio_block1" ] ->
@@ -93,7 +131,14 @@ let () =
   | [ "lcu" ] -> Rtl.print Rtl.Language.Verilog (Polyglot_hw.Lcu.circuit ())
   | [ "chip" ] ->
     let circuit, database =
-      Polyglot_hw.Chip.circuit_with_database_lcu ~lcu ~num_sms:4 ~imem_depth:64 ~sram:false
+      Polyglot_hw.Chip.circuit_with_database_cut
+        ~lcu
+        ~lcu_period_bits
+        ~lcu_manch_rx
+        ~lcu_sms:(Option.value !lcu_sms ~default:4)
+        ~num_sms:4
+        ~imem_depth:64
+        ~sram:false
     in
     Rtl.print ~database Rtl.Language.Verilog circuit
   | _ -> usage ()
