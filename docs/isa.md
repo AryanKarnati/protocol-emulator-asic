@@ -333,6 +333,11 @@ the program's to get right:
   The assembler does not compare them.
 - CRC_EN set in a program with no CRC keys: the CRC then runs with the width-1, POLY-0 values
   of §6, and the assembler does not say so.
+- The wrap in a `.config.json`: its `execctrl` WRAP_TOP (bits 16:12) and WRAP_BOTTOM (11:7) are
+  written by hand (or by the generator), and nothing ties them to the assembled `wrap`. A stale
+  WRAP_TOP after the program grows makes the SM wrap early (the USB TX's end-of-packet SE0 came
+  out 32 cycles, not 80, that way). Check the config's wrap against the JSON's `wrap` whenever the
+  program length changes. The host, which sets EXECCTRL from the loaded program, is not affected.
 - Whether a frame's timing fits the bit rate, or whether a protocol's programs decode each
   other's frames. That is what the tests of block 5 check.
 

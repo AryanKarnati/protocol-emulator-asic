@@ -1604,7 +1604,15 @@ class PioSpiTransport(object):
 
 
 class SimTransport(object):
-    """Speaks chip.md section 12 to `pgsim chip-serve` (CPython only)."""
+    """Speaks chip.md section 12 to `pgsim chip-serve` (CPython only).
+
+    The link timing is in chip-serve clock cycles: sck_half (half the SCK period), cs_setup and
+    cs_gap (the chip-select setup and gap). The minimum supported timing is sck_half 2 with
+    cs_setup 2 and cs_gap 2. Measured: at sck_half 1, cs_setup 1 and cs_gap 1 the chip-ID read
+    fails (it returns 0x282623aa, not 0x504c4754). `pgsim chip-serve` accepts that timing and
+    this class does not check it, so keep the timing at or above the minimum. The defaults
+    (3, 4, 4) are the shipped-chip timing.
+    """
 
     def __init__(
         self, pgsim="pgsim", num_sms=3, imem_depth=64, sck_half=3, cs_setup=4, cs_gap=4, lcu=False, loop=False
