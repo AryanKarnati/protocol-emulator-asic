@@ -82,8 +82,11 @@ val create
   -> Signal.t I.t
   -> Signal.t O.t
 
-(** The chip for the Verilog printer, with pio_block as a module of its own. The [_lcu]
-    variant takes [~lcu:true] to build the LCU of block 5 in every SM. *)
+(** The chip for the Verilog printer, with pio_block as a module of its own. This is the
+    lcu = false build (block 4 logic, HWCFG version 3): it is what src/polyglot.v is made
+    from and what the CI generator check compares. The shipped chip has the LCU in every SM:
+    use [circuit_with_database_lcu ~lcu:true ~num_sms:3 ~imem_depth:64 ~sram:false]
+    (gen_verilog --lcu top). *)
 val circuit_with_database : num_sms:int -> imem_depth:int -> sram:bool -> Circuit.t * Circuit_database.t
 
 val circuit_with_database_lcu
@@ -93,7 +96,9 @@ val circuit_with_database_lcu
   -> sram:bool
   -> Circuit.t * Circuit_database.t
 
-(** The chip for Cyclesim, with every submodule inlined (section 3). *)
+(** The chip for Cyclesim, with every submodule inlined (section 3). This is lcu = false.
+    The shipped build with the LCU is [circuit_lcu ~lcu:true ~num_sms:3 ~imem_depth:64
+    ~sram:false]. *)
 val circuit : num_sms:int -> imem_depth:int -> sram:bool -> Circuit.t
 
 val circuit_lcu : lcu:bool -> num_sms:int -> imem_depth:int -> sram:bool -> Circuit.t

@@ -157,9 +157,9 @@ val hierarchical
   -> Signal.t O.t
 
 (** The block as a stand-alone circuit named [pio_block], with the database of its
-    submodules, for the Verilog printer (gen_verilog). The [_lcu] variant takes [~lcu]:
-    [circuit_with_database_lcu ~lcu:true ~num_sms:3 ~imem_depth:64] builds the LCU of block 5
-    in every SM. The plain one is [~lcu:false]. *)
+    submodules, for the Verilog printer (gen_verilog). This is lcu = false (block 4 logic).
+    The shipped build has the LCU of block 5 in every SM:
+    [circuit_with_database_lcu ~lcu:true ~num_sms:3 ~imem_depth:64]. *)
 val circuit_with_database : num_sms:int -> imem_depth:int -> Circuit.t * Circuit_database.t
 
 val circuit_with_database_lcu

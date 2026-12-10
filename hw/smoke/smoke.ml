@@ -1015,7 +1015,8 @@ let section3_inputs =
     ; "txf_data", 32; "rxf_pop", 1; "rxf_sm", 2; "instr_write", 1; "instr_sm", 2
     ; "instr_data", 16; "imem_write", 1; "imem_addr", 6; "imem_data", 16
     ; "ext0", 32; "ext1", 32; "ext2", 32; "ext3", 32; "fdebug_set", 32
-    ; "halt", 4; "step", 4; "dbg_sel", 4 ]
+    ; "halt", 4; "step", 4; "dbg_sel", 4
+    ; "lcu_write", 4; "lcu_reg", 2; "lcu_wdata", 32 ]
 ;;
 
 let section3_outputs =
@@ -1028,6 +1029,9 @@ let section3_outputs =
   @ List.init 4 (fun k -> Printf.sprintf "dbg_phase%d" k, 25)
   @ List.init 4 (fun k -> Printf.sprintf "dbg_instr%d" k, 16)
   @ List.init 4 (fun k -> Printf.sprintf "dbg_word%d" k, 32)
+  (* Block 5 (engine.md section 3): the LCU state, zero with lcu = false. *)
+  @ List.concat_map (fun (p, w) -> List.init 4 (fun k -> Printf.sprintf "dbg_lcu_%s%d" p k, w))
+      [ "flags", 32; "stage", 32; "p", 21; "t", 17; "i", 5 ]
 ;;
 
 (* engine.md section 3: every port exists in the Cyclesim simulation for every num_sms (1 to
