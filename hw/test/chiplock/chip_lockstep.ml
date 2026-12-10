@@ -77,7 +77,7 @@ module type MODEL = sig
   type t
   type outputs
 
-  val create : ?num_sms:int -> ?imem_depth:int -> unit -> t
+  val create : ?num_sms:int -> ?imem_depth:int -> ?lcu:bool -> unit -> t
   val reset : t -> unit
   val observe : t -> (string * int) list
   val step : t -> ui_in:int -> uio_ext:int -> outputs

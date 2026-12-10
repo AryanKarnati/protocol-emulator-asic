@@ -31,7 +31,7 @@ type t
     an IMEM of [imem_depth] words (32 or 64; default 64). With 32 words, writes to words 32 to 63
     have no effect and EXT reads 0 (chip.md 8.1, engine.md 9). [sram] is not modelled and must
     be false. *)
-val create : ?num_sms:int -> ?imem_depth:int -> unit -> t
+val create : ?num_sms:int -> ?imem_depth:int -> ?lcu:bool -> unit -> t
 
 (** [step t ~ui_in ~uio_ext] runs one cycle. [ui_in] is the 8 dedicated inputs, and [uio_ext]
     the external level of each bidirectional pad. The pad input that the chip sees is

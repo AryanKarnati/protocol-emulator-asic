@@ -17,7 +17,7 @@ let hostirq_mask = 0x0FFF
 let sync_mask = 0x00FF_FFFF
 let id_value = 0x504C_4754
 let pad_inv_mask = 0x00FF_7FFF (* chip.md 8.1, PAD_INV (block 4) *)
-let hwcfg_version = 2 (* chip.md 8.1: version 2 adds DBG_CTRL and PAD_INV *)
+let hwcfg_version = 3 (* chip.md 8.1: version 2 adds DBG_CTRL and PAD_INV, version 3 the LCU *)
 
 (* The FDEBUG flags that exist: RP2040 3.7 layout with ILLEGAL at [31:28]. *)
 let fdebug_layout = 0xFF0F_0F0F
@@ -71,6 +71,7 @@ let no_bus = { write = false; read = false; commit = false; addr = 0; wdata = 0;
 type t =
   { num_sms : int
   ; imem_depth : int (** 32 or 64 words (chip.md 8.1, engine.md 9) *)
+  ; lcu : bool (** the lcu parameter (lcu.md 1) *)
   ; mutable pio : Pgsim.t
   ; regs : sm_regs array
   ; mutable ctrl_en : int
@@ -94,12 +95,13 @@ type t =
   ; mutable ncycle : int
   }
 
-let create ?(num_sms = 4) ?(imem_depth = 64) () =
+let create ?(num_sms = 4) ?(imem_depth = 64) ?(lcu = false) () =
   if num_sms < 1 || num_sms > 4 then invalid_arg "chip: num_sms must be 1 to 4";
   if imem_depth <> 32 && imem_depth <> 64 then invalid_arg "chip: imem_depth must be 32 or 64";
   { num_sms
   ; imem_depth
-  ; pio = Pgsim.create ()
+  ; lcu
+  ; pio = Pgsim.create ~lcu ()
   ; regs =
       Array.init 4 (fun _ ->
         { clkdiv = clkdiv_reset
@@ -252,7 +254,7 @@ let read_value t v ~ui_in ~uio_ext ~addr =
   let dbg f = if sm_block && present t sm_n then f (Pgsim.debug pio sm_n) else 0 in
   let plain x = x, None in
   if a = 0x000 then plain id_value
-  else if a = 0x004 then plain (4 lor (t.num_sms lsl 8) lor (t.imem_depth lsl 16) lor (hwcfg_version lsl 28))
+  else if a = 0x004 then plain (4 lor (t.num_sms lsl 8) lor (t.imem_depth lsl 16) lor (Bool.to_int t.lcu lsl 24) lor (hwcfg_version lsl 28))
   else if a = 0x008 then plain t.ctrl_en
   else if a = 0x00C then plain v.fst
   else if a = 0x010 then plain v.fdb
@@ -296,6 +298,7 @@ let read_value t v ~ui_in ~uio_ext ~addr =
     | 0x34 -> plain (dbg (fun d -> d.Pgsim.isr))
     | 0x38 -> plain (dbg (fun d -> d.Pgsim.osr))
     | 0x3C -> plain (if present t sm_n then Pgsim.dbg_cnt pio sm_n else 0)
+    | 0x1C | 0x20 | 0x24 | 0x28 -> plain (Pgsim.lcu_reg pio sm_n ((off - 0x1C) / 4))
     | _ -> plain 0)
   else plain 0
 ;;
@@ -386,6 +389,11 @@ let bus_write t ~addr ~data ~pulses ~updates =
     | 0x18 ->
       (* PAGE exists only with a 64-word IMEM (chip.md 8.1): with 32 words EXT reads 0. *)
       later (fun () -> r.ext <- (if t.imem_depth = 64 then data land 1 else 0))
+    | 0x1C | 0x20 | 0x24 | 0x28 when t.lcu ->
+      (* LCU_CFG, LCU_POLY, LCU_RXCFG, LCU_CRC (lcu.md 2): one shared port into pio_block. *)
+      pulse
+        (Pgsim.Host_op.Lcu_write
+           { mask = 1 lsl sm_n; reg = (off - 0x1C) / 4; data = data land m32 })
     | _ -> ())
   else ()
 ;;
@@ -501,7 +509,7 @@ let step t ~ui_in ~uio_ext =
    keeps counting. *)
 let reset t =
   let imem = Array.copy t.pio.Pgsim.imem in
-  let fresh = Pgsim.create () in
+  let fresh = Pgsim.create ~lcu:t.lcu () in
   Array.blit imem 0 fresh.Pgsim.imem 0 (Array.length imem);
   t.pio <- fresh;
   Array.iter
