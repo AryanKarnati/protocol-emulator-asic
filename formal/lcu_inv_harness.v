@@ -10,8 +10,8 @@
 //   L4c the enable bits (cfg_rd[27:24]) become set_imm[3:0] after set_fire, and change in no other cycle;
 //   L4d ERR (virtual pin 26) stays set until a CLR;
 //   L4e CLR puts the state of lcu.md 4.0 back to its reset values;
-//   L4f virtual pins 24 to 31 agree with their lcu.md 4.7 definitions, where the definition
-//        does not need a configuration field (pins 25 to 27 and 28 in part, and LCU_CFG[31:28]).
+//   L4f virtual pins 24 to 31 equal their lcu.md 4.7 definitions, exactly, read live from the
+//        configuration fields (DESIGN 10.1 positions, via cfg_rd and rxcfg_rd).
 //
 // The reset is as in fifo_harness.v: low in the first step, and again whenever rst_req is high.
 // Input assumptions (lcu.mli, "Assumptions about the inputs"): in_n is 1 to 32, an IN takes no
@@ -138,19 +138,34 @@ module lcu_inv_harness (input clk);
     assert ((dbg_stage & ~stage_keep) == 32'd0);
   end
 
-  // L4f. Virtual pins (lcu.md 4.7). Pins 24 to 27 are LCU_CFG[31:28]. Bits 5 to 7 are 0.
-  // BITRDY (25) is "staging count >= 1". ERR (26) is the sticky flag, dbg_flags bit 23.
-  // IDLE (27) needs RX_EN (cfg_rd[27]), viol (dbg bit 21) or I >= 2 (IDLE_BITS is at least 0).
-  // STUFF_DUE (28) needs TXCODE_EN (cfg_rd[26]). SE0 (24) needs RX_SE0_EN, so it is not checked.
+  // L4f. Virtual pins (lcu.md 4.7), exact, read live from the configuration ports.
+  // The configuration fields are at their LCU_CFG positions (DESIGN 10.1):
+  //   TX_CODE [1:0], RX_SE0_EN [11], STUFF_N [7:5], TX_CODE and tx_half (dbg bit 15),
+  //   IDLE_BITS [23:21]; enables CRC_EN [24], STUFF_EN [25], TXCODE_EN [26], RX_EN [27];
+  //   RX_PIN is LCU_RXCFG[4:0] (rxcfg_rd).
+  // SE0 (24): RX_SE0_EN and s(RX_PIN) = 0 and s'(RX_PIN+1 mod 32) = 0, where s(p) is 0 for p >= 24.
+  // IDLE (27): RX_EN and (viol or I >= (IDLE_BITS + 1) * 2).
+  // STUFF_DUE (28): TXCODE_EN and stuff_due and (TX_CODE != 2 or tx_half is first),
+  //   stuff_due = STUFF_EN and N > 0 and the TX run length >= N.
+  wire [4:0] rxp = rxcfg_rd[4:0];
+  wire [4:0] rxp1 = rxp + 5'd1;
+  wire s_rx = (rxp >= 5'd24) ? 1'b0 : pins[rxp];
+  wire s_rx1 = (rxp1 >= 5'd24) ? 1'b0 : pins[rxp1];
+  wire [2:0] stuff_n = cfg_rd[7:5];
+  wire [2:0] tx_len = dbg_flags[12:10];
+  wire stuff_due_cfg = cfg_rd[25] && (stuff_n != 3'd0) && (tx_len >= stuff_n);
+  wire [5:0] idle_thr = ({3'd0, cfg_rd[23:21]} + 6'd1) << 1;
+  wire se0_exp = cfg_rd[11] && !s_rx && !s_rx1;
+  wire idle_exp = cfg_rd[27] && (dbg_flags[21] || ({1'b0, dbg_i} >= idle_thr));
+  wire stuff_exp = cfg_rd[26] && stuff_due_cfg && (cfg_rd[1:0] != 2'd2 || !dbg_flags[15]);
   always @(*) begin
     assert (cfg_rd[31:28] == vpins[3:0]);
     assert (vpins[7:5] == 3'd0);
     assert (vpins[1] == (cnt != 6'd0));
     assert (vpins[2] == dbg_flags[23]);
-    if (!cfg_rd[27]) assert (!vpins[3]);
-    if (cfg_rd[27] && dbg_flags[21]) assert (vpins[3]);
-    if (vpins[3]) assert (cfg_rd[27] && (dbg_flags[21] || dbg_i >= 5'd2));
-    if (!cfg_rd[26]) assert (!vpins[4]);
+    assert (vpins[0] == se0_exp);
+    assert (vpins[3] == idle_exp);
+    assert (vpins[4] == stuff_exp);
   end
 
   // L4c. Enable bits (lcu.md 2, 4.1). After a set_fire cycle they hold set_imm[3:0]; in every
@@ -185,6 +200,9 @@ module lcu_inv_harness (input clk);
     if (started) begin
       cover (rst_n && vpins[2]);
       cover (rst_n && cnt == 6'd32);
+      cover (rst_n && vpins[4]);
+      cover (rst_n && vpins[3]);
+      cover (rst_n && vpins[0]);
       cover (rst_n && p_rst_n && p_set && p_imm[4] && p_err);
       cover (rst_n && p_rst_n && p_set && !p_imm[4] && p_imm[3:0] != p_en);
     end

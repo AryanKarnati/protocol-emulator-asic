@@ -1,0 +1,38 @@
+[tasks]
+nrzi
+nrz5
+man
+cover_nrzi
+cover_nrz5
+cover_man
+
+[options]
+nrzi: mode bmc
+nrzi: depth 96
+nrz5: mode bmc
+nrz5: depth 96
+man: mode bmc
+man: depth 96
+cover_nrzi: mode cover
+cover_nrzi: depth 96
+cover_nrz5: mode cover
+cover_nrz5: depth 96
+cover_man: mode cover
+cover_man: depth 96
+
+[engines]
+smtbmc boolector
+
+[script]
+nrzi: read_verilog -formal -DCASE_NRZI lcu_loop_harness.v
+nrz5: read_verilog -formal -DCASE_NRZ5 lcu_loop_harness.v
+man: read_verilog -formal -DCASE_MAN lcu_loop_harness.v
+cover_nrzi: read_verilog -formal -DCASE_NRZI -DCOVER lcu_loop_harness.v
+cover_nrz5: read_verilog -formal -DCASE_NRZ5 -DCOVER lcu_loop_harness.v
+cover_man: read_verilog -formal -DCASE_MAN -DCOVER lcu_loop_harness.v
+read_verilog -formal lcu.v
+prep -top lcu_loop_harness
+
+[files]
+build/lcu.v
+lcu_loop_harness.v
