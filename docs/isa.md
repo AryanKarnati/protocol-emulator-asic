@@ -31,8 +31,10 @@ Two more pieces of the LCU are not syntax, but programs use them:
 
 ## 2. `in lcu, n`
 
-- **Syntax.** `in lcu, n`, where `n` is 1 to 32. pgasm rejects 0 as it rejects `in pins, 0`.
-  The encoding stores 32 as 0 (lcu.md §4.3 says a bit count of 0 means 32 in the encoding).
+- **Syntax.** `in lcu, n`, where `n` is 1 to 32. pgasm rejects `in lcu, 0`, as it rejects
+  `in pins, 0`. Write `in lcu, 32` for 32 bits: the source says 32, and the encoding stores it as
+  0, the same as pioasm's `in x, 32`. lcu.md §4.3's "0 means 32" describes that encoding field,
+  not the source operand.
 - **Semantics.** lcu.md §4.3: it stalls with reason 8 until `n` decoded bits are in the staging
   register (a stall for reason 8 sets no FDEBUG flag). Then it is one IN of `n` bits, shifting,
   counting and autopushing as `in x, n` does. At most one autopush happens, after all `n` bits.
@@ -111,12 +113,12 @@ it on a 32-word chip.
 The keys are read left to right, with blanks or commas between them. A comment after `;` or
 `//` is ignored. Several `.lcu` lines in one program accumulate, and a key may appear only once.
 
-Integer values are decimal, `0x` hexadecimal or `0b` binary, up to 32 bits (`crc_poly`,
+Integer values are decimal, `0x` or `0X` hexadecimal, or `0b` or `0B` binary, up to 32 bits (`crc_poly`,
 `crc_init` and the small fields). `clock` and `bitrate` take exactly this syntax, and nothing else:
 
 - decimal digits, with an optional fraction of 1 to 6 digits (`60`, `1.5`, `0.000001`);
 - then an optional suffix `k` (× 1 000) or `M` (× 1 000 000), as in `1500k`, `1.5M`, `60M`;
-- or a `0x` hexadecimal integer with no suffix, as in `0x3D0900`.
+- or a `0x` or `0X` hexadecimal integer with no suffix, as in `0x3D0900` or `0X3d0900`.
 
 A leading dot (`.5M`), an exponent (`1e6`), a suffix other than `k` or `M` (`2G`), a fraction of
 more than 6 digits, a value of 0, or a value above 1 000 000 000 Hz (1e9) is an error. The value

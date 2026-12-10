@@ -257,13 +257,32 @@ def test_lcu_read_all_flags_at_once():
     assert got["cfg"] == 0x00AB_CDEF & 0x00FF_FFFF
 
 
-def test_replay_keeps_only_the_last_set_lcu_without_clr():
+def test_replay_keeps_only_the_last_set_lcu_with_its_clr():
     fake, chip = lcu_chip()
     chip.lcu_set_enables(0, crc=True)  # 0xE061
-    chip.lcu_set_enables(0, rx=True, clr=True)  # 0xE078 on the wire; replayed as rx only
+    chip.lcu_set_enables(0, rx=True, clr=True)  # 0xE078: the last one, replayed as is
     fake.reset()
     fake.regs[0x004] |= 1 << 24
     before = len(fake.instr)
     chip.check()
     replayed = [v for (sm, v) in fake.instr[before:] if sm == 0 and (v & 0xFFE0) == 0xE060]
-    assert replayed == [0xE068]  # one entry: the last set lcu, with CLR (bit 4) dropped
+    assert replayed == [0xE078]  # one entry: the last set lcu, with CLR (bit 4) kept
+
+
+def test_reload_replays_clr_after_the_cfg_so_the_crc_loads_crc_init():
+    # CRC_INIT_ONES is LCU_CFG bit 19. CLR loads the CRC from the registers, so the replayed
+    # CLR must come after the restored LCU_CFG write (the CRC model is not in the fake chip,
+    # so this checks the order and the restored bit).
+    fake, chip = lcu_chip()
+    chip.lcu_write_cfg(0, 1 << 19)
+    chip.lcu_set_enables(0, crc=True, clr=True)  # 0xE071
+    fake.reset()
+    fake.regs[0x004] |= 1 << 24
+    n_w = len(fake.writes)
+    chip.check()
+    replay = fake.writes[n_w:]
+    cfg_at = [i for i, (a, v) in enumerate(replay) if a == sm_base(0) + pg.SM_LCU_CFG and (v >> 19) & 1]
+    clr_at = [i for i, (a, v) in enumerate(replay) if a == sm_base(0) + pg.SM_INSTR and v == 0xE071]
+    assert len(cfg_at) == 1 and len(clr_at) == 1
+    assert cfg_at[0] < clr_at[0]
+    assert (chip.lcu_read(0)["cfg"] >> 19) & 1 == 1

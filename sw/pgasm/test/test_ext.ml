@@ -499,6 +499,7 @@ let () =
 let () =
   check_period_raw "1.5M equals 1500k" "clock=60M bitrate=1.5M" 640;
   check_period_raw "hex clock 0x3D0900 = 4 MHz" "clock=0x3D0900 bitrate=125k" 512;
+  check_period_raw "hex with uppercase 0X prefix is accepted" "clock=0X3D0900 bitrate=125k" 512;
   check_period_raw "bitrate 1.5 bit/s with clock 60 (no suffix)" "clock=60 bitrate=1.5" 640;
   let e name text = expect_error name (prog [ text ]) "must be a positive number of Hz or bit/s" in
   e "7 fraction digits" ".lcu clock=1.0000001M bitrate=1500k";

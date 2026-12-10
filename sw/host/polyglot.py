@@ -1025,11 +1025,17 @@ class Chip(object):
             | (LCU_CLR if clr else 0)
         )
         self._reg_force(n, LCU_SET_BASE | value)
-        # Replay keeps only the last set lcu, and without CLR: CLR is a pulse that already
-        # happened, and replaying it would reset the decoder again on every reload.
-        kept = [it for it in self._sm_force.get(n, []) if it[0] != "lcu"]
-        self._sm_force[n] = kept
-        self._remember(n, ("lcu", value & 0x0F))
+        # Replay keeps only the last set lcu, in its place in the list, with its CLR bit. The
+        # replay runs after the shadowed LCU registers are restored, so a CLR loads the CRC
+        # from CRC_INIT_ONES as it did after the original setup. The chip's reset CRC is 0,
+        # not CRC_INIT, so dropping CLR would leave the CRC wrong after reload().
+        items = self._sm_force.get(n, [])
+        last = max((i for i, it in enumerate(items) if it[0] == "lcu"), default=None)
+        if last is None:
+            self._remember(n, ("lcu", value))
+        else:
+            items[last] = ("lcu", value)
+            self._sm_force[n] = [it for i, it in enumerate(items) if it[0] != "lcu" or i == last]
 
     def lcu_read(self, n):
         """Read the LCU of SM n back: LCU_CFG as [23:0] and its enable bits [27:24] and
