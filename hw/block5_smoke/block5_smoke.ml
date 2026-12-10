@@ -76,10 +76,10 @@ let pulse_names =
 ;;
 
 (* One SM with its LCU, and the register levels of a running SM. *)
-let make () =
+let make ?(lcu = true) () =
   let b =
     make_box
-      (Polyglot_hw.Pio_block.circuit_with_lcu ~lcu:true ~num_sms:1 ~imem_depth:32)
+      (Polyglot_hw.Pio_block.circuit_with_lcu ~lcu ~num_sms:1 ~imem_depth:32)
       ~pulses:pulse_names
   in
   level b "clkdiv0" 0x00010000;
@@ -507,7 +507,34 @@ let test_priority () =
   expect_int "CLR alone loads the initial value" (lcu_rd b 10) 0xFFFFFFFF
 ;;
 
+(* HWCFG (lcu.md 1, chip.md 8.1): version 3 in every build; bit 24 is lcu. *)
+let test_hwcfg () =
+  Printf.printf "HWCFG: version 3 in every build, bit 24 is lcu\n%!";
+  let hw ~num_sms ~imem_depth ~lcu =
+    Polyglot_hw.Regs.hwcfg_value ~num_sms ~imem_depth ~sram:false ~lcu
+  in
+  expect_int "H1 lcu=false, 3 SMs, 32 words reads version 3" (hw ~num_sms:3 ~imem_depth:32 ~lcu:false) 0x30200304;
+  expect_int "H2 lcu=true, 3 SMs, 32 words" (hw ~num_sms:3 ~imem_depth:32 ~lcu:true) 0x31200304;
+  expect_int "H3 lcu=true, 4 SMs, 64 words" (hw ~num_sms:4 ~imem_depth:64 ~lcu:true) 0x31400404
+;;
+
+(* Virtual pins 24 to 31 read 0 with lcu = false, for every pin read (lcu.md 1, 4.7). *)
+let test_pins_lcu_off () =
+  Printf.printf "pins: virtual pins 24 to 31 read 0 with lcu = false\n%!";
+  let b = make ~lcu:false () in
+  ignore (cycle b);
+  level b "pins_in" 0xFF000001;
+  ignore (cycle b);
+  force b in_pins;
+  ignore (cycle b);
+  let outs = cycle b in
+  expect_int "P1 pins 24 to 31 read 0 in IN PINS" (out_of outs "dbg_isr0" land 0xFF000000) 0;
+  expect_int "P2 pin 0 still reads its level" (out_of outs "dbg_isr0" land 1) 1
+;;
+
 let () =
+  test_hwcfg ();
+  test_pins_lcu_off ();
   test_registers ();
   test_crc ();
   test_tx ();

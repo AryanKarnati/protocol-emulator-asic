@@ -67,8 +67,15 @@ let thermo32 n6 = concat_msb (List.rev (List.init 32 (fun j -> c6 j <: n6)))
 (* One-hot of a 5-bit index. *)
 let onehot32 idx5 = concat_msb (List.rev (List.init 32 (fun j -> idx5 ==: of_int ~width:5 j)))
 
-(* Logical right shift by a 6-bit amount in 0 to 32 (a shift by 32 gives 0). *)
-let srl_var x n6 = mux2 (n6 ==: c6 32) zero32 (log_shift srl x (select n6 4 0))
+(* Rotate right by a constant s (1 to 16). *)
+let rotr_const x s = concat_msb [ select x (s - 1) 0; select x 31 s ]
+
+(* Rotate right by the 5-bit amount [a5], as one barrel: five stages of 32 mux2. *)
+let rotr32 x a5 =
+  List.fold_left
+    (fun acc k -> mux2 (bitof a5 k) (rotr_const acc (1 lsl k)) acc)
+    x
+    [ 0; 1; 2; 3; 4 ]
 
 let sat_inc x = mux2 (x ==: ones (width x)) x (x +:one (width x))
 
@@ -153,6 +160,7 @@ let create (i : _ I.t) =
   let man_on = (rx_en &: rx_man) -- "man_on" in
   (* DPLL (lcu.md 4.6). Runs whenever RX_EN is set, in every RX mode. *)
   let per21 = uresize period 21 in
+  (* One 22-bit subtraction gives pn >= PERIOD (no borrow) and pn - PERIOD (lcu.md 4.6). *)
   let h21 = uresize (select period 19 1) 21 in
   let resync_edge = rx_resync &: edge in
   let pe = mux2 resync_edge (zero 21) p in
@@ -161,9 +169,11 @@ let create (i : _ I.t) =
   let sample = (rx_en &: ~:se_in &: ge_h) -- "sample" in
   let se1 = se_in |: ge_h in
   let pn = pe +: of_int ~width:21 16 in
-  let wrap = (rx_en &: (pn >=: per21)) -- "wrap" in
-  let pn2 = mux2 (pn >=: per21) (pn -: per21) pn in
-  let se2 = mux2 (pn >=: per21) gnd se1 in
+  let pn_d = uresize pn 22 -: uresize per21 22 in
+  let pn_ge = ~:(bitof pn_d 21) in
+  let wrap = (rx_en &: pn_ge) -- "wrap" in
+  let pn2 = mux2 pn_ge (select pn_d 20 0) pn in
+  let se2 = mux2 pn_ge gnd se1 in
   let p_run = pn2 in
   let sample_nrzi = (sample &: ~:rx_man) -- "sample_nrzi" in
   (* Manchester decoder (lcu.md 4.6). *)
@@ -203,7 +213,11 @@ let create (i : _ I.t) =
   let cnt_after = mux2 i.in_fire (cnt -: i.in_n) cnt -- "cnt_after" in
   let ovf = (rx_data &: (cnt_after ==: c6 32)) -- "ovf" in
   let app = (rx_data &: (cnt_after <: c6 32)) -- "app" in
-  let stg_sh = mux2 i.in_fire (srl_var stg i.in_n) stg in
+  (* One rotate of the staging register serves both forms (lcu.md 4.3). Rotating right by n
+     moves the oldest n bits to the top: the consumed word keeps the bits below 32-n, and
+     rev(rotr(stg, n)) has the oldest bit reversed into bit 0 of the left form. *)
+  let stg_rot = rotr32 stg (select i.in_n 4 0) in
+  let stg_sh = mux2 i.in_fire (stg_rot &: ~:(reverse (thermo32 i.in_n))) stg in
   let stg_next_run =
     stg_sh |: mux2 (app &: rx_bit) (log_shift sll (one 32) (select cnt_after 4 0)) zero32
   in
@@ -212,7 +226,7 @@ let create (i : _ I.t) =
      left shift reverses them into the top of the n-bit field. Both come from the staging
      register alone: rev32(stg << (32-n)) puts the i-th oldest bit at n-1-i. *)
   let in_right_val = stg &: thermo32 i.in_n in
-  let in_left_val = reverse (log_shift sll stg (select (c6 0 -: i.in_n) 4 0)) in
+  let in_left_val = reverse (stg_rot) &: thermo32 i.in_n in
   let in_val = mux2 i.in_right in_right_val in_left_val -- "in_val" in
   let in_short = (cnt <: i.in_n) -- "in_short" in
   (* TX coder (lcu.md 4.4, 4.5). Only a coded OUT PINS, 1 changes this state. *)
