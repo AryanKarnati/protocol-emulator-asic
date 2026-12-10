@@ -25,7 +25,9 @@ let names =
   ]
 ;;
 
-(* Block 5 LCU mutants: caught only with lcu = true cases (test_lcu_mutants). *)
+(* Block 5 LCU model mutants: single edits of the pgsim model (sw/pgsim/pgsim.ml), not RTL
+   mutants. Each measures whether the lockstep notices a model difference, with lcu = true cases
+   (test_lcu_mutants). RTL mutation coverage is the formal lane's and the RTL checker's. *)
 let lcu_names =
   [ "lcu_crc_tap"
   ; "lcu_stuff_thresh"
@@ -44,7 +46,7 @@ let lcu_names =
   ]
 ;;
 
-(* The lcu_* mutants need lcu = true cases (see test_lcu_mutants); the others run with lcu = false. *)
+(* The lcu_* model mutants need lcu = true cases (see test_lcu_mutants); the others run with lcu = false. *)
 let make ?(lcu = false) name ~num_sms : Polyglot_lockstep.Dut.port_dut option =
   let port ?(lcu = lcu) (module P : Polyglot_lockstep.Dut.PGSIM) =
     Some

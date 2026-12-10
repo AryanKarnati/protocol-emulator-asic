@@ -5,7 +5,8 @@
    Section numbers are cited next to every rule that is not obvious. Where the datasheet
    is silent or ambiguous, the choice is marked AMBIGUITY and listed in sw/pgsim/README.md.
 
-   Not modelled in this block: LCU (in lcu, mov ..., crc, set lcu raise), the host link,
+   The LCU (block 5, lcu.md) is modelled when the block is created with ~lcu:true; without it
+   its words (in lcu, mov ..., crc, set lcu) are illegal. Not modelled: the host link,
    IO direction and output-only pad rules (DESIGN.md 5), INLINE_OUT_EN / OUT_EN_SEL, EXT
    and PAGE, the pad-level FSTAT/FDEBUG pin-direction details. *)
 
@@ -250,7 +251,7 @@ type lcu =
   ; mutable t_cnt : int (* Manchester: cycles since the last accepted edge, 17 bits *)
   ; mutable armed : int
   ; mutable viol : int
-  ; mutable idle : int (* cycles since the last edge, 20 bits *)
+  ; mutable idle : int (* DPLL wraps since the last edge, saturating at 31 (lcu.md ruling 13) *)
   ; mutable stage : int
   ; mutable stage_n : int
   ; mutable err : int
@@ -1177,7 +1178,7 @@ let lcu_word = function
 let attempt sm ~src ~word ~synced ~irq_snap ~bodyw ~sidew ~setw ~clrw =
   let c = sm.cfg in
   let ins = Isa.decode word in
-  (* The LCU extension words (in lcu, mov ..., crc, set lcu) are not modelled until block 5.
+  (* The LCU extension words (in lcu, mov ..., crc, set lcu) are modelled only with the LCU (block 5).
      They run as a NOP and set ILLEGAL, as reserved words do (R12). *)
   (* With lcu = false the three LCU words stay reserved (R12). *)
   let legal = Isa.is_legal ins && (sm.lcu_on || not (lcu_word ins)) in

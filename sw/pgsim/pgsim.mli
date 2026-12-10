@@ -114,7 +114,7 @@ type lcu =
   ; mutable t_cnt : int (* Manchester: cycles since the last accepted edge, 17 bits *)
   ; mutable armed : int
   ; mutable viol : int
-  ; mutable idle : int (* cycles since the last edge, 20 bits *)
+  ; mutable idle : int (* DPLL wraps since the last edge, saturating at 31 (lcu.md ruling 13) *)
   ; mutable stage : int
   ; mutable stage_n : int
   ; mutable err : int

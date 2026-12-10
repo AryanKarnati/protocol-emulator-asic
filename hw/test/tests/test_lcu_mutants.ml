@@ -1,4 +1,5 @@
-(* Every LCU mutant (Mutant_duts.lcu_names) must be caught by the LCU lockstep: the mutant DUT,
+(* Every LCU model mutant (Mutant_duts.lcu_names) must be caught by the LCU lockstep: the model
+   mutant as a DUT, not an RTL mutant (these measure whether the lockstep notices a model difference),
    built with lcu = true, against the pgsim reference on the same LCU cases. The number of
    cases needed to catch each mutant is printed, for the mutant table. The budget is
    MUTANT_BUDGET cases per mutant (default 2000); lcu_stuff_due_half needs about 1400 cases
@@ -25,8 +26,8 @@ let pgsim_dut ~num_sms =
 ;;
 
 (* The directed STUFF_DUE case (Gen.directed_stuff_due): the reference passes it, and it catches
-   the STUFF_DUE mutant at the first sample. Each mutant's result on it is printed. *)
-(* The directed cases of Gen: the reference passes each, and each mutant's result on each
+   the STUFF_DUE model mutant at the first sample. Each model mutant's result on it is printed. *)
+(* The directed cases of Gen: the reference passes each, and each model mutant's result on each
    is printed. *)
 let directed =
   [ "STUFF_DUE", Gen.directed_stuff_due ~num_sms:1
@@ -62,7 +63,7 @@ let () =
       let dut_of ~num_sms =
         match Polyglot_mutant_duts.Mutant_duts.make ~lcu:true name ~num_sms with
         | Some d -> d
-        | None -> failwith ("no mutant " ^ name)
+        | None -> failwith ("no model mutant " ^ name)
       in
       let caught_at = ref None in
       let i = ref 0 in
@@ -73,8 +74,8 @@ let () =
         incr i
       done;
       match !caught_at with
-      | Some k -> Printf.printf "mutant %-24s caught at LCU case %d\n%!" name k
-      | None -> failwith ("LCU mutant not caught in " ^ string_of_int budget ^ " cases: " ^ name))
+      | Some k -> Printf.printf "model mutant %-24s caught at LCU case %d\n%!" name k
+      | None -> failwith ("LCU model mutant not caught in " ^ string_of_int budget ^ " cases: " ^ name))
     Polyglot_mutant_duts.Mutant_duts.lcu_names;
-  print_endline "lcu mutants: all caught"
+  print_endline "lcu model mutants: all caught"
 ;;
