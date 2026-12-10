@@ -35,6 +35,9 @@ stops (`set lcu, 0`), so the tail is never sampled.
 
 ## FIFO formats
 
+The unit is the bit, not the byte: CAN packs 32 bits to a word already, so the 4-bytes-per-word
+packing of the USB and Manchester pairs is not needed here.
+
 TX (`CanTx` in `host.py`, SM 0, autopull, pull threshold 32):
 
 - Header word: the number of bits from SOF to the last data bit, minus 1: 19 + 8n − 1. The
@@ -42,6 +45,15 @@ TX (`CanTx` in `host.py`, SM 0, autopull, pull threshold 32):
 - Then the bits, 32 to a word, LSB first (the first bit is bit 0 of the first word).
 - Never a filler: 19 + 8n is odd, so the last word is never full and autopull never needs a word
   that is not there. (A frame of a count that is a multiple of 32 would need one.)
+- Not preloaded. The program pulls the header first, so SOF follows the header's put at once. A
+  preloaded frame would start with no idle, and the RX (which syncs on the recessive idle) misses
+  the SOF. The program has no room for an idle preamble (27 instructions, and the C0 block takes 4
+  more), so `send_frame` starts the TX first and puts the header after it: the bus is recessive
+  from the start until the header, about 3 host accesses (3600 cycles, 30 bits) in the test. Arm
+  the RX before the header, as the test does.
+- Throughput: a word is 32 bits, 3840 TX cycles at 120 cycles per bit. A top-up through the
+  chip-serve link takes about 2400 cycles (a `tx_fifo` check and a `put`), so the host keeps ahead
+  of the TX at any frame length. On the board the check is cheaper still.
 
 RX (`CanRx` in `lcu_can_rx/host.py`, SM 1, autopush, threshold 32):
 
@@ -57,10 +69,12 @@ RX (`CanRx` in `lcu_can_rx/host.py`, SM 1, autopush, threshold 32):
 
 - A data bit is 120 cycles: the `jmp pin` (23 delay), `out` (31), `mov` (31), `jmp x--` (31).
   A stuff bit in the same loop is also 120 cycles.
-- The first CRC bit is 4 cycles longer (124). The phase change needs `mov osr, ::crc`, `set x,
-  14` and two jumps, and nothing in the loop can absorb them. This is the one timing deviation
-  in the TX; the loopback trace shows it (the transition at 3394 after 3270). Its effect is 3% of
-  one bit, which a receiver that resynchronises on the edges tolerates.
+- Every bit is 120 cycles, the first CRC bit included. The data loop ends 4 cycles before the
+  CRC bit should go out: the phase change (`jmp y--`, `mov osr, ::crc`, `set x, 14` and a jump)
+  takes 4 cycles. The first CRC bit therefore has its own entry, `C0`, whose `jmp pin` has delay 19
+  instead of 23 (20 cycles instead of 24), so it goes out 120 cycles after the last data bit. The
+  rest of the CRC bits run in the data loop. The trace has every transition at 30 mod 120, which
+  the sigrok decode checks.
 - The tail bits are 120 cycles each, and the delimiter follows the last CRC bit (or the stuff bit
   after it) with no stretch.
 
@@ -95,9 +109,9 @@ RX (`CanRx` in `lcu_can_rx/host.py`, SM 1, autopush, threshold 32):
 ## lcu.md points that made this awkward
 
 - **No zero-cost phase change.** The CRC (and the tail) need a different source (the CRC register,
-  the constant 1s) from the same loop. Each change costs instructions outside the bit slot, so the
-  first CRC bit is 4 cycles longer (above). A `wait`-based or loop-counter-based split would cost
-  the same.
+  the constant 1s) from the same loop. Each change costs instructions outside the bit slot. The
+  program absorbs the phase change into the entry of the first CRC bit (`C0`, a shorter `jmp pin`
+  delay), which costs one extra instruction block but no cycles.
 - **STUFF_DUE and the stuff path.** `jmp pin` tests STUFF_DUE only when the bit is about to be sent,
   so a stuff bit is an extra 120-cycle slot that must have the same timing as a data bit. The
   stuff path needs its own `out` (it does not shift the OSR), and it jumps back into the loop, so

@@ -85,7 +85,10 @@ class CanTx(object):
         self.sm.active(0)
 
     def send_frame(self, ident, data):
-        """Push the frame words. The TX FIFO holds 4 words, so this waits for room."""
+        """Push the frame words, header first, after start(). The header is the first word the
+        program pulls, so SOF follows its put at once. Start the TX and arm the RX before this:
+        the bus must be recessive for the RX to sync, which the host's accesses between start and
+        the header provide. The TX FIFO holds 4 words, so this waits for room."""
         for w in frame_words(ident, data):
             while self.sm.tx_fifo() >= 4:
                 self.idle()

@@ -45,11 +45,15 @@
 				{"hex": "1F06", "instruction": "jmp    6                      [31]"},
 				{"hex": "A0F4", "instruction": "mov    osr, ::crc"},
 				{"hex": "E02E", "instruction": "set    x, 14"},
-				{"hex": "0006", "instruction": "jmp    6"},
+				{"hex": "001B", "instruction": "jmp    27"},
 				{"hex": "7F01", "instruction": "out    pins, 1                [31]"},
 				{"hex": "BF42", "instruction": "nop                           [31]"},
 				{"hex": "BF42", "instruction": "nop                           [31]"},
-				{"hex": "170D", "instruction": "jmp    13                     [23]"}
+				{"hex": "170D", "instruction": "jmp    13                     [23]"},
+				{"hex": "13D1", "instruction": "jmp    pin, 17                [19]"},
+				{"hex": "7F01", "instruction": "out    pins, 1                [31]"},
+				{"hex": "BF42", "instruction": "nop                           [31]"},
+				{"hex": "1F46", "instruction": "jmp    x--, 6                 [31]"}
 			],
 			"codeBlocks": [
 
