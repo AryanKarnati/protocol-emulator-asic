@@ -219,23 +219,55 @@ mutant) or no mutant is selected; the bad-mutant check runs before any solver.
 ## Block 5 LCU (`lcu`, docs/lcu.md, hw/lcu.mli)
 
 **Disclosure.** The proofs lane did not read `hw/*.ml`, `sw/pgsim/`, `hw/test/` or `test/`. The
-properties come from `docs/lcu.md`, `hw/lcu.mli`, `docs/engine.md` and `docs/chip.md`. The
-generated `formal/build/lcu.v` was used only to list ports.
+properties come from `docs/lcu.md`, `hw/lcu.mli`, `docs/engine.md`, `docs/chip.md`, and DESIGN 10
+(the LCU_CFG bit positions, 10.1; the coordinator supplied DESIGN.md as a permitted source). The
+generated `formal/build/lcu.v` was used only for its port list and to choose the kill-check
+mutants. The proofs run on the generated netlist from `gen_verilog lcu`.
 
-**Open.** Properties 1 to 3 (stuffing bound, decode(encode(x)) = x, serial CRC) are not written.
-They need the LCU_CFG field layout (bits 23:0: TX_CODE, RX_CODE, STUFF_N, STUFF_SAME, CRC width,
-reflect, init, RX_RESYNC, RX_PIN, PERIOD and so on). lcu.md 2 names those fields and defers
-their positions to DESIGN 10.1, which the lane's source list does not include. Pending the
-owner's answer.
+**Sentences** (the owner reviews the wording). Each row is one plain sentence.
 
-| ID | Sentence | Status | How it is checked |
-| --- | --- | --- | --- |
-| L4a | While rst_n is low, the config and CRC and POLY and RXCFG reads are 0, the virtual pins are 0, dbg_flags is 0x00144000 (tx_level, rx_level and armed set), and the staging, P, T and I state is 0. | Proven, unbounded, k-induction, k = 2 | Ports only (`lcu_inv_harness.v`, `lcu_inv.sby prove`). |
-| L4b | The staging count is never above 32, and the staged bits at and above the count are 0. | Proven, unbounded, k = 2 | Ports only (`lcu_inv.sby prove`). |
-| L4c | After a set_fire cycle the enable bits hold set_imm[3:0], and outside reset they change in no other cycle. | Proven, unbounded, k = 2 | Ports only (`lcu_inv.sby prove`). |
-| L4d | ERR (pin 26) stays set until a CLR. | Proven, unbounded, k = 2 | Ports only (`lcu_inv.sby prove`). |
-| L4e | A CLR returns the state of lcu.md 4.0 to its reset values, and leaves dbg_flags bit 22 (rx_prev_in) as it was. | Proven, unbounded, k = 2 | Ports only (`lcu_inv.sby prove`). |
-| L4f | Virtual pins: LCU_CFG[31:28] are pins 24 to 27; BITRDY is staging count at least 1; ERR is dbg bit 23; pins 5 to 7 are 0; IDLE implies RX_EN and (viol or I at least 2), and is 1 when RX_EN and viol; STUFF_DUE implies TXCODE_EN. Pin 24 (SE0) and the exact IDLE and STUFF_DUE rules need the config fields, so they are not in this row. | Proven, unbounded, k = 2 | Ports only (`lcu_inv.sby prove`). |
-| L4 cover | Every trigger above is reached: ERR, staging count 32, CLR with ERR set, and an enable write. | Cover, reached at steps 2 to 34 | `lcu_inv.sby cover` (boolector, depth 40). |
+| ID | Sentence | Status | How it is checked | Mutants killed |
+| --- | --- | --- | --- | --- |
+| L4a | While rst_n is low, the config, POLY and RXCFG reads, the CRC and the virtual pins are 0, dbg_flags is 0x00144000 (tx_level, rx_level and armed set), and the staging, P, T and I state is 0. | Proven, unbounded, k = 2 | `lcu_inv_harness.v`, `lcu_inv.sby prove` | none targeted |
+| L4b | The staging count is never above 32, and the staged bits at and above the count are 0. | Proven, unbounded, k = 2 | `lcu_inv.sby prove` | `staging_limit_33` |
+| L4c | After a set_fire cycle the enable bits hold set_imm[3:0], and outside reset they change in no other cycle. | Proven, unbounded, k = 2 | `lcu_inv.sby prove` | `enable_skipped_on_clr` |
+| L4d | ERR (pin 26) stays set until a CLR. | Proven, unbounded, k = 2 | `lcu_inv.sby prove` | `err_not_sticky` |
+| L4e | A CLR returns the state of lcu.md 4.0 to its reset values, and leaves rx_prev_in (dbg bit 22) unchanged. | Proven, unbounded, k = 2 | `lcu_inv.sby prove` | `clr_keeps_err` |
+| L4f | Virtual pins equal their lcu.md 4.7 definitions exactly, read live from the config: SE0 (24), BITRDY (25), ERR (26), IDLE (27), STUFF_DUE (28), pins 29 to 31 zero, and LCU_CFG[31:28] equal pins 24 to 27. | Proven, unbounded, k = 2 | `lcu_inv.sby prove` | `se0_polarity`, `idle_drops_count`, `stuff_pin_first_half` |
+| L4 cover | Each trigger is reached: ERR, staging count 32, STUFF_DUE, IDLE, SE0, CLR with ERR set, and an enable write. | Cover, reached | `lcu_inv.sby cover` (boolector, depth 40) | n/a |
+| S1 | For any TX code, STUFF_N from 1 to 7 and STUFF_SAME, with STUFF_EN set and the config held since the last CLR, a stuff bit is sent exactly when the run is at least N, the stuffed bit is 0 (STUFF_SAME 0) or NOT the run value (STUFF_SAME 1), and the run never exceeds N, so the TX stream never holds more than N consecutive counted bits (1s for STUFF_SAME 0, equal bits for 1). | Proven, unbounded, k-induction, k = 2 | Ghost run from the emitted stream (`lcu_stuff_harness.v`, `lcu_stuff.sby prove`). Invariants: the ghost run equals dbg tx_run; the stored Manchester stuff flag equals the due flag and the stored bit is the stuffed value; the second-half level is the stored bit XOR MANCH_INV. Cover: stuff bit emitted, and the run reaches N (`cover`). | `stuff_due_inverted`, `stuff_threshold_plus1` |
+| S1-RX | For NRZ receive with STUFF_N and STUFF_SAME, ERR is set exactly when a bit at a due stuff position is not the expected stuff bit (0, or NOT the run value), and ERR stays as the ghost says. | Bounded, depth 48 (BMC) | Ghost unstuff from the free line bits (`lcu_rxerr_harness.v`, `lcu_rxerr.sby bmc`). Cover: ERR reached, a due sample, and a wrong stuff bit (`cover`). | `rx_stuff_error_never` |
+| S2 | For USB-style NRZI with stuffing at 6, NRZ with STUFF_SAME at 5, and Manchester without stuffing, the data bits that the receiver stages, in order, are the data bits the transmitter shifted out, with every stuff bit removed, and ERR is never set. | Bounded, depth 96 (BMC) per code, 16 data bits reached | Two LCUs, the transmitter's coded line registered into the receiver's RX pin, free data bits; a ghost queue of sent data bits (`lcu_loop_harness.v`, `lcu_loop.sby nrzi, nrz5, man`). Covers: 16 bits delivered per code (`cover_*`). The check also asserts at most 3 bits in flight (a latency bound used to rule out loss). | `nrzi_polarity` (NRZI), `manch_accept_never_timed` (Manchester) |
+| S3c | Feeding "123456789" through the TX CRC gives the catalogue check values: CRC-5/USB 0x19, CRC-16/USB 0xB4C8, CRC-32 0xCBF43926, CRC-15/CAN 0x059E, CRC-7/MMC 0x75 (after the final XOR where the catalogue has one). | Proven, concrete, depth 80 each (BMC) | `lcu_crc_check.v`, `lcu_crc_check.sby` (five tasks). A wrong check value (0x18 for CRC-5) fails, so the passes are not vacuous. | `crc_form_select`, `crc_bit0_cleared` |
+| S3 | For any POLY, width 1 to 32, reflection and initial value, and any message of L <= 32 bits, the serial CRC equals the combinational reference (GF(2) remainder of the message polynomial). | **Not proven.** The BMC (`lcu_crc.sby`, closed-form reference) stalls. The first reference (long division of the dividend) was killed at step 9 after 6 minutes at depth 20. The closed-form table version was killed at step 8 after 6 minutes at depth 20, and at depth 10 after about 4 minutes. The check is kept in the repo but not run in CI. | `lcu_crc_harness.v`, `lcu_crc.sby bmc` | none |
 
-Mutants for block 5 are not yet written (they depend on the layout question above).
+**Runtimes** (WSL, one sby at a time under a 1.5 GB cap): L4 prove 1 s, L4 cover 9 s; S1 prove 1 s,
+cover 2 s; S2 nrzi, nrz5, man BMC 10, 13, 11 s; S2 covers 24, 16, 20 s; S3c five tasks 4 to 5 s
+each; S1-RX BMC 3 s, cover 4 s. Total for the LCU tasks in `make prove`: about 2 min 15 s. The
+mutant run (`run_lcu_mutants.sh`, baseline and 14 mutants) takes 84 s.
+
+**Mutant kill table.** `formal/run_lcu_mutants.sh` applies each `formal/mutants/lcu__*.sed` to
+`build/lcu.v` (one line changed, checked), runs the listed tasks, and reports KILLED when an assertion
+fails. The unmutated netlist passes every task first. Result: 14 of 14 killed.
+
+| Mutant | Netlist change | Killed by |
+| --- | --- | --- |
+| stuff_due_inverted | due flag inverted | lcu_stuff prove |
+| stuff_threshold_plus1 | due when len > N | lcu_stuff prove |
+| nrzi_polarity | NRZI toggles on 0 instead of 1 | lcu_loop nrzi |
+| manch_accept_never_timed | Manchester edge never accepted by timing | lcu_loop man |
+| crc_form_select | reflection select inverted | lcu_crc_check crc5 |
+| crc_bit0_cleared | CRC bit 0 cleared | lcu_crc_check crc16 |
+| err_not_sticky | ERR cleared without CLR | lcu_inv prove |
+| clr_keeps_err | CLR does not clear ERR | lcu_inv prove |
+| enable_skipped_on_clr | enables not written on CLR | lcu_inv prove |
+| staging_limit_33 | staging limit 33 | lcu_inv prove |
+| idle_drops_count | IDLE without the count term | lcu_inv prove |
+| se0_polarity | SE0 pin with the wrong polarity on the RX pin | lcu_inv prove |
+| stuff_pin_first_half | STUFF_DUE without the first-half term | lcu_inv prove |
+| rx_stuff_error_never | RX stuffing error never raised | lcu_rxerr bmc |
+
+**Open items.** S3 (general serial-vs-combinational CRC) is not proven. Options for the owner:
+a fixed width per run, a smaller reference (for example, a table of CRC bytes), or a different
+solver. Until then only the catalogue values (S3c) are checked. The RX side of S2 is a loopback
+check, so the RX unstuff path is covered by S1-RX (bounded) and by S2.

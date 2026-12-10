@@ -80,6 +80,25 @@ prove: gen
 	# virtual pins. k-induction, k = 2. The cover checks the triggers are reached.
 	$(call pass_task,lcu_inv.sby,prove,build/lcu_inv_prove)
 	$(call pass_task,lcu_inv.sby,cover,build/lcu_inv_cover)
+	# Block 5 LCU: TX stuffing bound (S1), k-induction k = 2; its covers.
+	$(call pass_task,lcu_stuff.sby,prove,build/lcu_stuff_prove)
+	$(call pass_task,lcu_stuff.sby,cover,build/lcu_stuff_cover)
+	# Block 5 LCU: decode(encode(x)) = x (S2), BMC depth 96 per code; the covers reach 16 bits.
+	$(call pass_task,lcu_loop.sby,nrzi,build/lcu_loop_nrzi)
+	$(call pass_task,lcu_loop.sby,nrz5,build/lcu_loop_nrz5)
+	$(call pass_task,lcu_loop.sby,man,build/lcu_loop_man)
+	$(call pass_task,lcu_loop.sby,cover_nrzi,build/lcu_loop_cover_nrzi)
+	$(call pass_task,lcu_loop.sby,cover_nrz5,build/lcu_loop_cover_nrz5)
+	$(call pass_task,lcu_loop.sby,cover_man,build/lcu_loop_cover_man)
+	# Block 5 LCU: catalogue check values (S3c), concrete, depth 80 each.
+	$(call pass_task,lcu_crc_check.sby,crc5,build/lcu_chk_crc5)
+	$(call pass_task,lcu_crc_check.sby,crc16,build/lcu_chk_crc16)
+	$(call pass_task,lcu_crc_check.sby,crc32,build/lcu_chk_crc32)
+	$(call pass_task,lcu_crc_check.sby,crc15,build/lcu_chk_crc15)
+	$(call pass_task,lcu_crc_check.sby,crc7,build/lcu_chk_crc7)
+	# Block 5 LCU: RX stuffing error (bounded, depth 48), and its cover.
+	$(call pass_task,lcu_rxerr.sby,bmc,build/lcu_rxerr_bmc)
+	$(call pass_task,lcu_rxerr.sby,cover,build/lcu_rxerr_cover)
 
 # The decoder: exhaustive Cyclesim test (dune test), then the generated Verilog through
 # Verilator on the same table, then the decoder's own kill-checks.
@@ -104,6 +123,8 @@ selftest: gen
 # so each mutant runs once in CI (the mutants and hostlink jobs both call make).
 mutants: gen selftest
 	EXCLUDE=hostlink_ ./run_mutants.sh
+	# The block 5 LCU kill-checks (13 one-line mutants of build/lcu.v; the baseline must pass).
+	./run_lcu_mutants.sh
 
 # Host link (block 3): bounded BMC to 72 cycles, the 184-cycle cover, the negative check
 # (the hold rule without the host obligations must fail), and the hostlink mutants.

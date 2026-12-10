@@ -20,7 +20,7 @@ OUT="$here/build/lcu_mut"
 mkdir -p "$OUT"
 
 # Proof tasks: sby file and task name, pairs "file:task".
-BASE_TASKS="lcu_inv.sby:prove lcu_stuff.sby:prove lcu_loop.sby:man lcu_loop.sby:nrzi lcu_crc_check.sby:crc5 lcu_crc_check.sby:crc16"
+BASE_TASKS="lcu_inv.sby:prove lcu_stuff.sby:prove lcu_loop.sby:man lcu_loop.sby:nrzi lcu_crc_check.sby:crc5 lcu_crc_check.sby:crc16 lcu_rxerr.sby:bmc"
 
 tasks_for() {
   case "$1" in
@@ -28,6 +28,7 @@ tasks_for() {
     nrzi_polarity)                             echo "lcu_loop.sby:nrzi" ;;
     manch_accept_never_timed)                  echo "lcu_loop.sby:man" ;;
     crc_form_select|crc_bit0_cleared)          echo "lcu_crc_check.sby:crc5 lcu_crc_check.sby:crc16" ;;
+    rx_stuff_error_never)                      echo "lcu_rxerr.sby:bmc" ;;
     *)                                         echo "lcu_inv.sby:prove" ;;
   esac
 }
@@ -51,7 +52,7 @@ prep_dir() {
   d=$1; netlist=$2
   mkdir -p "$d/build"
   cp lcu_inv.sby lcu_inv_harness.v lcu_stuff.sby lcu_stuff_harness.v lcu_loop.sby lcu_loop_harness.v \
-     lcu_crc_check.sby lcu_crc_check.v "$d/"
+     lcu_crc_check.sby lcu_crc_check.v lcu_rxerr.sby lcu_rxerr_harness.v "$d/"
   cp "$netlist" "$d/build/lcu.v"
 }
 
