@@ -136,7 +136,7 @@ NRZ and NRZI OUTs neither read nor write `tx_half`, `tx_bit` or `tx_bit_stuff` (
 
 **NRZ and NRZI** (TX_CODE 0, 1 or 3):
 
-- If `stuff_due`, the bit b is the stuff bit (§4.5). This is a **stuff-bit OUT**. It does not read the OSR and never stalls: no shift, and the OSR count is unchanged. For R5 it counts as an enabled tick that is not an OUT (bullet 3), so with OSR count ≥ PULL_THRESH and TX not empty it refills the OSR.
+- If `stuff_due`, the bit b is the stuff bit (§4.5). This is a **stuff-bit OUT**. It does not read the OSR and never stalls: no shift, and the OSR count is unchanged. For R5 it counts as an enabled tick that is not an OUT (bullet 3), so with OSR count ≥ PULL_THRESH and TX not empty it refills the OSR. A forced stuff-bit OUT (an `SM_INSTR` write) does not refill, because engine.md F1 forbids refills in forced cycles (ruling 17).
 - Otherwise the OUT needs one OSR bit, and engine.md R5 applies: with autopull at the threshold it refills or stalls. If it proceeds, b is the bit a raw `out pins, 1` would shift out, and it is shifted out exactly as that OUT would (count + 1, R5's refill at the threshold).
 - The line level:
   - NRZ: the level is b;
@@ -204,7 +204,8 @@ So after an edge the sample is taken ⌈H / 16⌉ cycles later. At PERIOD 40.0 t
 Decoding the sample r (NRZ and NRZI only):
 
 - NRZ: d = r.
-- NRZI: d = 1 if r = `rx_level` (no transition) when NRZI_ONES = 0. When NRZI_ONES = 1, d = 1 if r ≠ `rx_level`. Then `rx_level` = r.
+- NRZI: d = 1 if r = `rx_level` (no transition) when NRZI_ONES = 0. When NRZI_ONES = 1, d = 1 if r ≠ `rx_level`.
+- In both, `rx_level` = r at the end of the cycle, so a switch from NRZ to NRZI starts from the last sampled level (ruling 16). Manchester leaves `rx_level` unchanged.
 
 **Manchester** (RX_CODE 2). T counts cycles since the last accepted edge. In cycle k:
 
@@ -380,3 +381,7 @@ These differ from DESIGN §10 or add to it. They are logged in [ai-usage.md](ai-
 11. **`pio_block` outputs the LCU's internal state** for the lockstep (§3). `chip` leaves the ports unconnected, so they cost no wires.
 12. **A stuff bit is due when the run length is at least N**, with a 3-bit saturating length (§4.5). Lowering N under a live run then still gives a stuff bit, instead of leaving the run stuck above N.
 13. **IDLE counts bit periods, not cycles** (§4.6). The DPLL runs in every RX mode, and I counts its wraps since the last edge in 5 bits. This replaces a 20-bit cycle counter and a multiply by PERIOD, after the phase 1 RTL showed the LCU at twice DESIGN's area estimate. With RX_RESYNC the result is the same; without it IDLE can come up to one bit period early.
+14. **The host's config replay keeps the last `set lcu`, with CLR if any `set lcu` since reset had it** (host library, docs/isa.md). So after a reload the CRC holds CRC_INIT, as it did after the host's own setup; the chip's reset value of the CRC is 0.
+15. **The full LCU ships on all three SMs, pending the routing trials** (§9). The 55% utilisation figure was the block 3 gate, not a block 5 criterion; §9's cuts apply only if the LCU does not route or close typical setup. 32-bit staging, the normal-form CRC, the 17-bit T and the 32-bit LCU_POLY stay.
+16. **`rx_level` follows every NRZ and NRZI sample** (§4.6). The text had it as NRZI only. The RTL updated it on every sample, and the checker found the difference through `dbg_lcu_flags` bit 18. Following every sample is the more useful rule: a receiver that switches from NRZ to NRZI starts from the true line level. Only a mid-frame code switch can see the difference.
+17. **A forced stuff-bit OUT does not refill the OSR** (§4.4). This follows from engine.md F1. It is written down because the checker asked.
