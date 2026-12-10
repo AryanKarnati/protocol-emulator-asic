@@ -170,10 +170,14 @@ type t =
     (** true: [ext] is the pad value the engines see, with no override by the pin's own output
         (chip.md 9.1). false: the block 2 pad rule. *)
   ; hist : int array
+  ; virtual_pins : bool
+    (** true (the chip, the default): pins 24 to 31 are the LCU's virtual pins, or 0 with lcu
+        false. false (an RP2040 or RP2350 PIO block, for the host co-simulation): pins 24 to 31
+        are real GPIOs and pass through. *)
   }
 
 (** A fresh block: reset state, empty IMEM, all SMs disabled. *)
-val create : ?lcu:bool -> unit -> t
+val create : ?lcu:bool -> ?virtual_pins:bool -> unit -> t
 
 (** The LCU registers of SM [i] as a bus read gives them (lcu.md 2): reg 0 LCU_CFG (with the
     enables and virtual pins 24 to 27), 1 LCU_POLY, 2 LCU_RXCFG, 3 LCU_CRC. 0 with lcu false. *)

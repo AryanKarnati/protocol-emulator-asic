@@ -42,7 +42,7 @@ let mosi_pad = 7
 let cs_pad = 8
 let miso_pad = 24
 
-let pg = Pgsim.create ()
+let pg = Pgsim.create ~virtual_pins:false ()
 let chip = Chip.create ~num_sms:3 ~imem_depth:32 ()
 
 let () =

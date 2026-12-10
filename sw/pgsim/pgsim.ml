@@ -308,6 +308,9 @@ type t =
     (* true: [ext] is the pad value the engines see, with no override by the pin's own
        output (chip.md 9.1). false: the block 2 pad rule (engine.md R1). *)
   ; hist : int array (* hist.(k) = pad level k cycles ago *)
+  ; virtual_pins : bool
+    (* true (the chip): pins 24 to 31 are the LCU's virtual pins, or 0 with lcu false.
+       false (an RP2040 or RP2350 PIO block): pins 24 to 31 are real GPIOs and pass through. *)
   }
 
 (* (tx depth, rx depth). Joining one direction gives it 8 entries and the other 0
@@ -348,7 +351,7 @@ let lcu_fresh ~init_ones =
   }
 ;;
 
-let create ?(lcu = false) () =
+let create ?(lcu = false) ?(virtual_pins = true) () =
   let cfg = Config.reset in
   let tx_d, rx_d = fifo_depths cfg in
   let sms =
@@ -398,6 +401,7 @@ let create ?(lcu = false) () =
   ; sync_bypass = 0
   ; pads_given = false
   ; hist = Array.make 4 0
+  ; virtual_pins
   }
 ;;
 
@@ -1534,7 +1538,10 @@ let step_ex ?(host = []) t =
       (* The input vector this SM sees: pins 24 to 31 are its LCU's virtual pins, or 0 with
          lcu = false. *)
       let synced_i =
-        if sm.lcu_on then (synced land 0xFFFFFF) lor (virt.(i) lsl 24) else synced land 0xFFFFFF
+        if sm.lcu_on
+        then (synced land 0xFFFFFF) lor (virt.(i) lsl 24)
+        else if t.virtual_pins then synced land 0xFFFFFF
+        else synced
       in
       let kind = run_sm t sm ~tick ~synced:synced_i ~irq_snap ~bodyw ~sidew ~setw ~clrw in
       (* The RX chain (lcu.md 4.6) runs after the instruction, which may have taken or

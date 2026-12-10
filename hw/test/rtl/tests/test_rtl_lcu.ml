@@ -48,17 +48,28 @@ let check label (c : Case.t) =
   | Lockstep.Pass _ -> ()
   | Lockstep.Fail f ->
     incr failures;
-    Printf.printf "%s\n%s" label (Lockstep.report f)
+    Printf.printf "%s\n%s" label (Lockstep.report f);
+    Printf.printf "case %s\n" (Case.to_text c)
 ;;
 
 let () =
   check "directed STUFF_DUE (1 SM)" (Gen.directed_stuff_due ~num_sms:1);
+  check "directed TX run gate (1 SM)" (Gen.directed_tx_run_gate ());
+  check "directed stuff OSR (1 SM)" (Gen.directed_stuff_osr ());
+  check "directed SE0 read, sync (1 SM)" (Gen.directed_se0_read ~bypass:false);
+  check "directed SE0 read, bypass (1 SM)" (Gen.directed_se0_read ~bypass:true);
   List.iter
     (fun sms ->
-      for i = 0 to count - 1 do
-        let c = Gen.generate_lcu_one ~seed:(700 + sms) i in
-        check (Printf.sprintf "lcu gen %d (sms %d)" i sms) { c with Case.num_sms = sms }
-      done)
+      let only =
+        match Sys.getenv_opt "LCU_INDEX" with
+        | Some l -> List.map int_of_string (String.split_on_char ',' l)
+        | None -> List.init count (fun i -> i)
+      in
+      List.iter
+        (fun i ->
+          let c = Gen.generate_lcu_one ~seed:(700 + sms) i in
+          check (Printf.sprintf "lcu gen %d (sms %d)" i sms) { c with Case.num_sms = sms })
+        only)
     [ 1; 3; 4 ];
   let missing = Polyglot_rtl_dut.Rtl_dut.missing_ports () in
   if missing <> [] then failwith ("RTL ports missing from the circuit: " ^ String.concat " " missing);

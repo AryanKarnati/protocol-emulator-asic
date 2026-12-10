@@ -1,14 +1,14 @@
 (* The chip lockstep with the LCU (block 5, chip.md 8.1 version 3) at the shipped configuration,
    3 SMs and 64 words. Clean LCU cases pass against the RTL chip built with the LCU (lcu = true),
    and the HWCFG of the model reads 0x31400304 (version 3, LCU bit 24, 3 SMs, 64 words).
-   LCU_CASES sets the count (default 4; a longer run is the nightly). *)
+   LCU_CASES sets the count (default 12, about 90 s; a longer run is the nightly). *)
 
 open Polyglot_chiplock
 
 let cases =
   match Sys.getenv_opt "LCU_CASES" with
   | Some s -> int_of_string s
-  | None -> 4
+  | None -> 12
 ;;
 
 let cycles = 3000
