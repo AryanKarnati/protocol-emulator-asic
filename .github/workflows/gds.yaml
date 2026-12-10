@@ -14,6 +14,9 @@ jobs:
           submodules: recursive
 
       - name: Build GDS
+        # A step limit below GitHub's 6 h job limit, so the annotation step below still runs
+        # and reports which flow step was slow (block 5: LCU builds took about 4.5 h).
+        timeout-minutes: 335
         uses: TinyTapeout/tt-gds-action@ttihp27a
         with:
           pdk: ihp-sg13cmos5l # or ihp-sg13g2
