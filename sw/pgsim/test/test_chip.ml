@@ -28,7 +28,7 @@ let read_word s addr =
 ;;
 
 let server ?(num_sms = 4) ?(imem_depth = 64) () =
-  Chip_serve.create ~num_sms ~imem_depth ~sck_half:3 ~cs_setup:4 ~cs_gap:4
+  Chip_serve.create ~num_sms ~imem_depth ~sck_half:3 ~cs_setup:4 ~cs_gap:4 ()
 
 (* 6.3, 8.1: ID, HWCFG and a SCRATCH round trip. *)
 let registers () =
@@ -132,7 +132,7 @@ let pad_readback () =
 
 (* Back-to-back frames with the minimum gap of 2 cycles of CS_N high (6.6, H-CS). *)
 let back_to_back () =
-  let s = Chip_serve.create ~num_sms:4 ~imem_depth:64 ~sck_half:3 ~cs_setup:4 ~cs_gap:2 in
+  let s = Chip_serve.create ~num_sms:4 ~imem_depth:64 ~sck_half:3 ~cs_setup:4 ~cs_gap:2 () in
   for _ = 1 to 5 do
     check "ID with gap 2" (read_word s 0x000 = 0x504C_4754)
   done

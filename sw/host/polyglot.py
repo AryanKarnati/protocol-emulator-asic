@@ -549,6 +549,7 @@ class Chip(object):
         self._loaded = []
         self._used = [0, 0]
         self._sm_force = {}  # SM index -> replay items for forced instructions, in order
+        self._lcu_clr = {}  # SM index -> True once a set lcu with CLR has been forced (ruling 14a)
         self._sms = {}
         self._ctrl_enable = 0
         self._halt_bits = 0  # DBG_CTRL HALT, bit n for SM n (replayed by reload() through the shadow)
@@ -1025,16 +1026,21 @@ class Chip(object):
             | (LCU_CLR if clr else 0)
         )
         self._reg_force(n, LCU_SET_BASE | value)
-        # Replay keeps only the last set lcu, in its place in the list, with its CLR bit. The
+        # Replay keeps only the last set lcu, in its place in the list, with CLR (ruling 14a). The
         # replay runs after the shadowed LCU registers are restored, so a CLR loads the CRC
         # from CRC_INIT_ONES as it did after the original setup. The chip's reset CRC is 0,
         # not CRC_INIT, so dropping CLR would leave the CRC wrong after reload().
+        # Ruling 14a: the replay sets CLR if ANY set lcu on this SM since the reset had CLR,
+        # at the position of the last call.
+        if clr:
+            self._lcu_clr[n] = True
+        replay = value | (LCU_CLR if self._lcu_clr.get(n) else 0)
         items = self._sm_force.get(n, [])
         last = max((i for i, it in enumerate(items) if it[0] == "lcu"), default=None)
         if last is None:
-            self._remember(n, ("lcu", value))
+            self._remember(n, ("lcu", replay))
         else:
-            items[last] = ("lcu", value)
+            items[last] = ("lcu", replay)
             self._sm_force[n] = [it for i, it in enumerate(items) if it[0] != "lcu" or i == last]
 
     def lcu_read(self, n):
@@ -1179,6 +1185,7 @@ class StateMachine(object):
         c._reg_write(base + SM_EXT, h.page)
         c._reg_write(REG_FDEBUG, FDEBUG_SM_FLAGS << n)
         c._sm_force[n] = []
+        c._lcu_clr.pop(n, None)
         start = off + (entry or 0)  # the PC the SM starts at: the program's entry point (pio_sm_init)
         c._reg_force(n, JMP_ALWAYS | start)
         c._remember(n, ("jmp", start))
@@ -1599,7 +1606,9 @@ class PioSpiTransport(object):
 class SimTransport(object):
     """Speaks chip.md section 12 to `pgsim chip-serve` (CPython only)."""
 
-    def __init__(self, pgsim="pgsim", num_sms=3, imem_depth=64, sck_half=3, cs_setup=4, cs_gap=4):
+    def __init__(
+        self, pgsim="pgsim", num_sms=3, imem_depth=64, sck_half=3, cs_setup=4, cs_gap=4, lcu=False, loop=False
+    ):
         import subprocess
 
         # The defaults are the shipped chip: 3 SMs and a 64-word IMEM in two pages (HWCFG 0x20400304).
@@ -1612,6 +1621,7 @@ class SimTransport(object):
             str(num_sms),
             "--imem-depth",
             str(imem_depth),
+        ] + (["--lcu"] if lcu else []) + (["--loop"] if loop else []) + [
             "--sck-half",
             str(sck_half),
             "--cs-setup",

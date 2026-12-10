@@ -1,0 +1,59 @@
+; lcu_manch_rx: the receiver of lcu_manch_tx. Own program. See NOTES.md for the FIFO format,
+; the pin and the limits.
+;
+; The LCU decodes the line (Manchester, IEEE 802.3 polarity, 1 Mbit/s at 60 MHz, PERIOD 960)
+; and feeds the CRC-32 of the frame body (length byte and payload, then the CRC bytes). This
+; program skips the 8 bytes of preamble and SFD, reads the length L and the L payload bytes into
+; the RX FIFO, reads and discards the 4 CRC bytes, and then compares the CRC register with the
+; residue R that the host pushed first. The frame ends with a code violation, which the LCU
+; reports as IDLE; the program does not need it.
+;
+; Bytes: with IN shifting right, `in lcu, 8` leaves a byte, LSB first as it arrived, in ISR
+; bits [31:24]. The length is taken out of the top byte of ISR with OUT shifting left.
+
+.program lcu_manch_rx
+.lcu rx=manchester manch_inv=0 crc_poly=0x04C11DB7 crc_width=32 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=rx rx_pin=20 idle_bits=1 clock=60M bitrate=1M
+
+start:
+    set lcu, 24             ; CLR and RX_EN, CRC_EN off: start of a frame
+    pull block              ; the residue R
+    mov y, osr              ; Y = R, kept for the check
+    set x, 8                ; the loop body runs once per non-zero X: 8 bytes
+skip:
+    jmp x-- skip_byte       ; 8 bytes: 7 preamble (0x55) and the SFD (0xD5)
+    jmp header
+skip_byte:
+    in lcu, 8
+    jmp skip
+header:
+    set lcu, 9              ; RX_EN and CRC_EN: the CRC covers the length and the payload
+    mov isr, null
+    in lcu, 8
+    mov osr, isr
+    out x, 8                ; X = L, the payload length
+payload:
+    jmp x-- payload_byte
+    jmp crc_bytes
+payload_byte:
+    mov isr, null
+    in lcu, 8
+    push block              ; the byte, in RX FIFO bits [31:24]
+    jmp payload
+crc_bytes:
+    set x, 4                ; 4 bytes
+crc_loop:
+    jmp x-- crc_one
+    jmp check
+crc_one:
+    in lcu, 8               ; the 4 CRC bytes are read and discarded
+    jmp crc_loop
+check:
+    mov x, crc              ; the CRC after the whole frame: R when it is good
+    jmp x!=y, bad
+    set x, 1
+    jmp report
+bad:
+    set x, 0
+report:
+    mov isr, x              ; the status word: 1 good, 0 bad
+    push block

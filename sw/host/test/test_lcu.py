@@ -286,3 +286,17 @@ def test_reload_replays_clr_after_the_cfg_so_the_crc_loads_crc_init():
     assert len(cfg_at) == 1 and len(clr_at) == 1
     assert cfg_at[0] < clr_at[0]
     assert (chip.lcu_read(0)["cfg"] >> 19) & 1 == 1
+
+
+def test_replay_sets_clr_if_any_set_lcu_since_reset_had_it():
+    # Ruling 14a: an earlier CLR is replayed with the last call, which keeps its own bits.
+    fake, chip = lcu_chip()
+    chip.lcu_write_cfg(0, 1 << 19)
+    chip.lcu_set_enables(0, crc=True, clr=True)  # 0xE071: CLR, then a later call without it
+    chip.lcu_set_enables(0, rx=True)  # 0xE068 on the wire; replayed as 0xE078
+    fake.reset()
+    fake.regs[0x004] |= 1 << 24
+    before = len(fake.instr)
+    chip.check()
+    replayed = [v for (sm, v) in fake.instr[before:] if sm == 0 and (v & 0xFFE0) == 0xE060]
+    assert replayed == [0xE078]
