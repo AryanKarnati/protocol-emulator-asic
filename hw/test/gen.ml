@@ -391,22 +391,30 @@ let lcu_frame_encode ~code ~nrzi_ones ~manch_inv ~stuff_n ~stuff_same bits =
   (if code = 2 then 0 else 1), segs
 ;;
 
-(* Pin events of one frame starting at [start]: the level changes at each sub-bit boundary. *)
-let lcu_frame_events ~pin ~per ~start ~code (idle, segs) : (int * Case.event) list =
+(* Pin events of one frame. Times are in 1/16 cycle (PERIOD is 16.4 fixed point, lcu.md 2): bit
+   b of the frame starts at start16 + b * per16, and a Manchester bit has two halves. [jit] makes
+   each edge move by -1, 0 or +1 cycle with probability [jit_p], never to the cycle of the
+   previous event. *)
+let lcu_frame_events ~pin ~per16 ~start ~code ~jit_p ~rng (idle, segs) : (int * Case.event) list =
   let nsub = if code = 2 then 2 else 1 in
-  let step = per / nsub in
   let evs = ref [ start - 1, Case.Pin_set (pin, idle) ] in
   let cur = ref idle in
-  let t = ref start in
+  let last = ref (start - 1) in
+  let k = ref 0 in
   List.iter
     (fun seg ->
       List.iter
         (fun l ->
+          (* the sub-bit index [!k] within the frame, and the time of its start *)
           if l <> !cur
           then (
-            evs := (!t, Case.Pin_set (pin, l)) :: !evs;
+            let t16 = (start * 16) + (!k * per16 / nsub) in
+            let j = if Random.State.float rng 1.0 < jit_p then Random.State.int rng 3 - 1 else 0 in
+            let c = max (!last + 1) ((t16 / 16) + j) in
+            evs := (c, Case.Pin_set (pin, l)) :: !evs;
+            last := c;
             cur := l);
-          t := !t + step)
+          incr k)
         seg)
     segs;
   List.rev !evs
@@ -415,7 +423,12 @@ let lcu_frame_events ~pin ~per ~start ~code (idle, segs) : (int * Case.event) li
 let lcu_stim_g ~num_sms ~cycles : (int * Case.event) list G.t =
   let ( let* ) x f = bind x f in
   let* pin = int_g 0 7 in
-  let* per = G.map (int_g 16 24) ~f:(fun k -> 2 * k) in
+  (* PERIOD: usually 32 to 48 cycles, sometimes large (up to about 2000 cycles), with a random
+     fraction in 1/16 cycle (lcu.md 2). Frames are short at large PERIOD, so a case stays bounded. *)
+  let* large = weighted [ 0.75, ret false; 0.25, ret true ] in
+  let* per_int = if large then int_g 64 2000 else int_g 32 48 in
+  let* frac = int_g 0 15 in
+  let per16 = (per_int * 16) + frac in
   let* code = int_g 0 2 in
   let* nrzi_ones = int_g 0 1 in
   let* manch_inv = int_g 0 1 in
@@ -436,7 +449,16 @@ let lcu_stim_g ~num_sms ~cycles : (int * Case.event) list G.t =
     lcu_cfg_word ~tx_code ~nrzi_ones ~manch_inv ~tx_diff ~stuff_n ~stuff_same ~rx_code:code
       ~se0 ~crc_dir ~crc_w ~refl ~init_ones ~resync ~idle_bits
   in
-  let rxcfg = (per lsl 12) lor pin in
+  let rxcfg = (per16 lsl 8) lor pin in
+  (* Jitter (lcu.md 4.6): NRZ and NRZI with RX_RESYNC at PERIOD 40 and up; Manchester at PERIOD 64
+     and up, where the margin is far wider than one cycle. *)
+  let* jit_on = int_g 0 1 in
+  let jit_p =
+    if jit_on = 1 && resync = 1 && code <> 2 && per_int >= 40 then 0.3
+    else if jit_on = 1 && code = 2 && per_int >= 64 then 0.2
+    else 0.0
+  in
+  let rng = Random.State.make [| per16; code; pin |] in
   (* Setup: one host write per cycle (Case allows one LCU write a cycle), cycles 0 to 3n-1. *)
   let writes =
     List.concat (List.init num_sms (fun sm ->
@@ -452,7 +474,7 @@ let lcu_stim_g ~num_sms ~cycles : (int * Case.event) list G.t =
   let* frames =
     G.all
       (List.init nframes (fun _ ->
-         let* n = int_g 4 32 in
+         let* n = if large then int_g 4 6 else int_g 4 32 in
          let* bits = G.list_with_length (int_g 0 1) ~length:n in
          let* flip = weighted [ 0.6, ret (-1); 0.4, int_g 0 (n - 1) ] in
          let* gap = int_g 20 80 in
@@ -463,10 +485,42 @@ let lcu_stim_g ~num_sms ~cycles : (int * Case.event) list G.t =
     List.concat_map
       (fun (bits, flip, gap) ->
         let bits = List.mapi (fun i b -> if i = flip then 1 - b else b) bits in
-        let evs = lcu_frame_events ~pin ~per ~start:!start ~code (lcu_frame_encode ~code ~nrzi_ones ~manch_inv ~stuff_n ~stuff_same bits) in
-        start := !start + (List.length bits * per) + gap;
+        let len = List.length bits * per_int + (gap / 2) in
+        let fits = !start + len < cycles - 4 in
+        let evs =
+          if fits
+          then
+            lcu_frame_events ~pin ~per16 ~start:!start ~code ~jit_p ~rng
+              (lcu_frame_encode ~code ~nrzi_ones ~manch_inv ~stuff_n ~stuff_same bits)
+          else []
+        in
+        if fits then start := !start + (List.length bits * per_int) + gap;
         evs)
       frames
+  in
+  (* Noise bursts (lcu.md 4.6): the pin is toggled for 1 to 3 cycles at a few random cycles. *)
+  let* nnoise = weighted [ 0.7, ret 0; 0.3, int_g 1 3 ] in
+  let* noise =
+    G.all
+      (List.init nnoise (fun _ ->
+         let* c = int_g 24 (max 25 (cycles - 8)) in
+         let* w = int_g 1 3 in
+         ret
+           (List.concat (List.init w (fun k ->
+              [ c + k, Case.Pin_set (pin, Random.State.int rng 2) ])))))
+  in
+  (* CLR mid-frame, and a host CRC write in the same cycle as that SET LCU with CLR (lcu.md 4.1,
+     2): the write must lose to the CLR's CRC initial value, the CLR must not lose its enables. *)
+  let* clr_on = weighted [ 0.6, ret false; 0.4, ret true ] in
+  let* clr_c = int_g 40 (max 41 (cycles - 8)) in
+  let* crc_d = int_g 0 0xFFFF_FFFF in
+  let* clr_imm = int_g 0 15 in
+  let clr =
+    if clr_on
+    then
+      [ clr_c, Case.Instr_write (0, Isa.encode (Isa.Set { delay_side = 0; dest = Set_lcu; data = 16 lor clr_imm }))
+      ; clr_c, Case.Lcu_write (0, 3, crc_d) ]
+    else []
   in
   (* Forced IN PINS, 32, on every cycle of a random window on random SMs: the pins (including the
      virtual pins 24 to 28 of lcu.md 4.7, e.g. STUFF_DUE) are sampled into ISR, which the lockstep
@@ -479,7 +533,7 @@ let lcu_stim_g ~num_sms ~cycles : (int * Case.event) list G.t =
          let* sm = int_g 0 (num_sms - 1) in
          ret (wstart + k, Case.Instr_write (sm, Isa.encode (Isa.In { delay_side = 0; source = In_pins; bit_count = 32 })))))
   in
-  ret (setup @ enables @ frame_evs @ samples)
+  ret (setup @ enables @ frame_evs @ List.concat noise @ clr @ samples)
 ;;
 
 (* ------------------------------------------------------------------------------------ *)
@@ -502,7 +556,7 @@ let case_g_with ~lcu : Case.t G.t =
       ]
   in
   let* initial = G.all (List.init 4 (fun _ -> let* fj = fjoin_g in sm_cfg_g ~len ~fjoin:fj)) in
-  let* cycles = if lcu then int_g 200 2000 else int_g 20 300 in
+  let* cycles = if lcu then int_g 400 3000 else int_g 20 300 in
   (* Most cases enable an SM at cycle 0, so the program runs from the start. *)
   let* enable0 =
     weighted [ 0.85, G.map enable_g ~f:(fun v -> [ 0, Case.Sm_enable v ]); 0.15, ret [] ]
