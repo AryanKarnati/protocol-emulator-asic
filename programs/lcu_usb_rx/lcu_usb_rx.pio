@@ -10,18 +10,16 @@ start:
                               ; samples the idle line and shifts the stream by a bit
     set lcu, 26               ; CLR, STUFF_EN, RX_EN; the CRC is off
     mov isr, null
-    in lcu, 8                 ; SYNC byte: not pushed
+    in lcu, 8                 ; SYNC byte: not pushed (mov isr, null clears its count below)
     mov isr, null
-    in lcu, 8                 ; PID byte
-    push block
+    in lcu, 8                 ; PID byte: the ISR keeps the bytes, autopush sends every 4
     set lcu, 11               ; CRC_EN on: the payload and the CRC bytes
 loop: jmp y--, body
     jmp done
-body: mov isr, null
-    in lcu, 8
-    push block
+body: in lcu, 8               ; autopush (32 bits) pushes each full word
     jmp loop
-done: mov isr, crc           ; the CRC register: 0xB001 for a good packet
+done: push block              ; the partial word (the stale one if the byte count is a multiple of 4)
+    mov isr, crc           ; the CRC register: 0xB001 for a good packet
     push block
     wait 1 pin 24             ; SE0 starts the end of packet
     mov isr, pins            ; bit 24 SE0, bit 26 ERR

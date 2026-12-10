@@ -6,7 +6,9 @@ push) are exercised by sw/host/test/test_lcu_host_programs.py against `pgsim chi
 
 Interface (NOTES.md has the formats and limits):
   send_packet(payload, pid=0xC3): one DATA packet. Sync and EOP are the program's.
-  TX word: the header, then the sync byte, the PID, then one payload byte per word in [7:0].
+  TX words: the header, then the sync byte, the PID and the payload, 4 bytes per word (LSB first).
+  A packet is at most 8 payload bytes, so its words fit the 4-deep TX FIFO: send_packet preloads
+  them, and the caller starts the TX after that. No refill happens during the packet.
 """
 
 import polyglot as pg
@@ -35,17 +37,29 @@ def check_pid(pid):
     return pid
 
 
+def pack_bytes(stream):
+    """Pack bytes into 32-bit words, 4 per word, the first byte in [7:0]. A partial last word is
+    zero-padded; the header says how many bits are used."""
+    words = []
+    for i in range(0, len(stream), 4):
+        w = 0
+        for j, b in enumerate(stream[i : i + 4]):
+            w |= b << (8 * j)
+        words.append(w)
+    return words
+
+
 def frame_words(payload, pid=DATA0):
     """The TX FIFO words of one DATA packet: the header (payload bits - 1, shifted left, bit 0 is
-    the idle 0), the sync byte, the PID, then the payload bytes."""
+    the idle 0), then the packed bytes: the sync, the PID and the payload (4 bytes per word)."""
     n = len(payload)
-    if n < 1 or n > 255:
-        raise ValueError("payload is 1 to 255 bytes")
+    if n < 1 or n > 8:
+        raise ValueError("payload is 1 to 8 bytes (the low-speed packet limit, so it fits the FIFO)")
     for b in payload:
         if b < 0 or b > 0xFF:
             raise ValueError("payload bytes are 0 to 255")
     header = (8 * n - 1) << 1
-    return [header, SYNC, check_pid(pid)] + list(payload)
+    return [header] + pack_bytes([SYNC, check_pid(pid)] + list(payload))
 
 
 class UsbTx(object):
@@ -66,8 +80,8 @@ class UsbTx(object):
             set_count=2,  # the SE0 and J of the EOP
             jmp_pin=28,  # STUFF_DUE
             out_shiftdir=1,  # right: LSB first
-            pull_thresh=8,
-            autopull=False,
+            pull_thresh=32,  # autopull: the OSR refills every 32 bits (4 bytes per word)
+            autopull=True,
         )
         chip.lcu_write_regs(sm, self.loaded.program)
 
@@ -78,8 +92,10 @@ class UsbTx(object):
         self.sm.active(0)
 
     def send_packet(self, payload, pid=DATA0):
-        """Push the packet words. The TX FIFO holds 4 words, so this waits for room."""
-        for w in frame_words(payload, pid):
-            while self.sm.tx_fifo() >= 4:
-                self.idle()
+        """Preload the packet words. Call it before start(): the words fit the 4-deep FIFO, so the
+        TX never waits for the host during the packet."""
+        words = frame_words(payload, pid)
+        if len(words) > 4:
+            raise ValueError("the packet needs %d FIFO words; the FIFO holds 4" % len(words))
+        for w in words:
             self.sm.put(w)

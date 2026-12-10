@@ -90,11 +90,6 @@ def test_manchester_frame_through_the_host_scripts(chip_lcu):
     assert crc_ok is True
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="chip-level RX reads a constant line through the uio pads (the pgsim loopback of the same "
-    "program passes); not yet isolated, see lcu_usb_tx/NOTES.md",
-)
 def test_usb_packet_through_the_host_scripts(chip_lcu):
     chip, t = chip_lcu
     guard = Guard()
@@ -103,14 +98,14 @@ def test_usb_packet_through_the_host_scripts(chip_lcu):
     payload = [0xA5, 0x5A]
     tx = utx.UsbTx(chip, sm=0, path=program_json("lcu_usb_tx"), idle=guard)
     rx = urx.UsbRx(chip, sm=1, path=program_json("lcu_usb_rx"), idle=guard)
-    # The TX first: its program drives the idle J on D+ and D- at its start. Until then the pins
-    # read the reset state (a K), which would release the RX's wait on the first K at once.
-    tx.start()
-    rx.start()
+    # Preload, then start: the packet's words fit the TX FIFO, so the TX never waits for the host.
+    # The TX starts before the RX: its program drives the idle J on D+ and D- at its start, and
+    # until then the pins read the reset state (a K), which would release the RX's wait at once.
     rx.expect(len(payload))  # the RX waits for the count before the packet
     tx.send_packet(payload)
-    words = rx.collect(len(payload))
-    pid, got, crc_ok, se0, err = urx.parse_packet(words, len(payload))
+    tx.start()
+    rx.start()
+    pid, got, crc_ok, se0, err = rx.collect(len(payload))  # collect returns parse_packet's result
     assert pid == utx.DATA0
     assert got == payload
     assert crc_ok is True
@@ -139,18 +134,28 @@ def test_manchester_parse_words():
 
 def test_usb_frame_words_and_pid_check():
     utx = load_host("lcu_usb_tx")
-    assert utx.frame_words([0xA5]) == [(8 * 1 - 1) << 1, 0x80, 0xC3, 0xA5]
-    assert utx.frame_words([0x00], pid=utx.DATA1) == [(8 * 1 - 1) << 1, 0x80, 0x4B, 0x00]
+    # header (8n - 1) << 1, then the packed bytes: sync 0x80, PID, payload (LSB first)
+    assert utx.frame_words([0xA5]) == [14, 0x00A5C380]
+    assert utx.frame_words([0x00], pid=utx.DATA1) == [14, 0x00004B80]
+    assert utx.frame_words(list(range(8)))[1] == 0x80 | 0xC3 << 8 | 0 << 16 | 1 << 24
+    assert len(utx.frame_words(list(range(8)))) == 4  # header + 10 bytes in 3 words: fits the FIFO
+    with pytest.raises(ValueError):
+        utx.frame_words(list(range(9)))  # more than the 8-byte low-speed limit
     with pytest.raises(ValueError):
         utx.check_pid(0xFF)  # a run of eight 1s with the sync: not supported
 
 
 def test_usb_parse_packet_flags():
     urx = load_host("lcu_usb_rx")
-    words = [0xC3000000, 0xA5000000, 0x80000000, 0xC4000000, 0x0000B001, 0x01000000]
+    # n = 1: the stream PID, A5, CRC lo, CRC hi is 4 bytes = one full word, then the flush (stale)
+    words = [0x34 << 16 | 0xA5 << 8 | 0xC3, 0, 0x0000B001, 0x01000000]
     assert urx.parse_packet(words, 1) == (0xC3, [0xA5], True, True, False)
-    bad = [0xC3000000, 0xA5000000, 0x80000000, 0xC4000000, 0x0000B000, 0x05000000]
+    bad = [0x34 << 16 | 0xA5 << 8 | 0xC3, 0, 0x0000B000, 0x05000000]
     assert urx.parse_packet(bad, 1) == (0xC3, [0xA5], False, True, True)
+    # n = 2: 5 bytes (C3 56 34 12 1F): one full word, then the flush word with the last byte at
+    # the top ([31:24], one partial byte)
+    part = [0x123456C3, 0x1F000000, 0x0000B001, 0x01000000]
+    assert urx.parse_packet(part, 2) == (0xC3, [0x56, 0x34], True, True, False)
     with pytest.raises(ValueError):
         urx.parse_packet(words[:3], 1)
 

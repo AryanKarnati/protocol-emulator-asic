@@ -6,8 +6,11 @@ functions are exercised by sw/host/test/test_lcu_host_programs.py against `pgsim
 
 Interface (NOTES.md has the formats and limits):
   count word: the payload bytes + 2 CRC bytes, pushed before the packet.
-  RX words: the PID, then the payload bytes and the 2 CRC bytes (one per word, byte in [31:24]),
-  the CRC register (low 16 bits), then the end-of-packet pins (bit 24 SE0, bit 26 ERR).
+  RX words: the PID, the payload bytes and the 2 CRC bytes, packed 4 per word (the autopush, first
+  byte in [7:0]), then one flush word with the partial bytes (k = (n + 3) % 4 of them, at the top,
+  [31:32-8k]; stale if k is 0), then the CRC register (low 16 bits), then the end-of-packet pins
+  (bit 24 SE0, bit 26 ERR).
+  rx_word_count(n) = (n + 3) // 4 + 3 words for an n-byte payload.
 """
 
 import polyglot as pg
@@ -27,18 +30,33 @@ def count_word(payload_len):
     return payload_len + 2
 
 
+def rx_word_count(payload_len):
+    """The RX words of one packet: the packed bytes (PID, payload, 2 CRC bytes) in full words
+    plus the flush word, then the CRC register and the end-of-packet pins."""
+    return (payload_len + 3) // 4 + 3
+
+
 def parse_packet(words, payload_len):
     """Split the RX words of one packet. Returns (pid, payload, crc_ok, se0, err).
 
     crc_ok is the CRC register equal to the residue. se0 is the SE0 bit of the end-of-packet
     word, err its ERR bit."""
     n = payload_len
-    if len(words) != n + 5:
-        raise ValueError("expected %d words, got %d" % (n + 5, len(words)))
-    pid = (words[0] >> 24) & 0xFF
-    payload = [(w >> 24) & 0xFF for w in words[1 : 1 + n]]
-    crc_reg = words[n + 3] & 0xFFFF
-    eop = words[n + 4]
+    if len(words) != rx_word_count(n):
+        raise ValueError("expected %d words, got %d" % (rx_word_count(n), len(words)))
+    # The autopushed words hold 4 bytes each, first byte in [7:0]. The flush word holds the k
+    # partial bytes (k = (n + 3) % 4) at the top: the ISR shifts right, so after k bytes the first
+    # is at bit 32 - 8k. When k is 0 the flush word is stale and is skipped.
+    stream = []
+    for w in words[:-3]:
+        stream += [(w >> (8 * j)) & 0xFF for j in range(4)]
+    k = (n + 3) % 4
+    flush = words[-3]
+    stream += [(flush >> (32 - 8 * k + 8 * j)) & 0xFF for j in range(k)]
+    pid = stream[0]
+    payload = stream[1 : 1 + n]
+    crc_reg = words[-2] & 0xFFFF
+    eop = words[-1]
     return (
         pid,
         payload,
@@ -62,8 +80,8 @@ class UsbRx(object):
             clkdiv=1.0,
             in_base=0,  # the program waits on pin 4 and reads pins with IN_BASE 0
             in_shiftdir=1,  # right: the bits come in LSB first
-            push_thresh=8,
-            autopush=False,
+            push_thresh=32,  # autopush: a word every 4 bytes
+            autopush=True,
         )
         chip.lcu_write_regs(sm, self.loaded.program)
 
@@ -82,7 +100,7 @@ class UsbRx(object):
     def collect(self, payload_len):
         """Pop the packet's words (waiting for each). Returns parse_packet's result."""
         words = []
-        for _ in range(payload_len + 5):
+        for _ in range(rx_word_count(payload_len)):
             while self.sm.rx_fifo() == 0:  # get() does not block
                 self.idle()
             words.append(self.sm.get())

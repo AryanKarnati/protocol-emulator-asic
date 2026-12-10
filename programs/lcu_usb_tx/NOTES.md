@@ -57,31 +57,49 @@ by one bit. The first sync bit is then decoded as 1, which is discarded with the
 
 ## FIFO word formats
 
+Bytes are packed 4 to a 32-bit word, the first byte in `[7:0]`, and the TX and RX use autopull and
+autopush at 32 bits. A low-speed packet has at most 8 payload bytes, so the whole TX packet is 4
+words (the header and 3 words of bytes) and fits the 4-deep FIFO. The host preloads it before the
+TX starts (`send_packet`), so the TX never waits for the host during the packet.
+
 TX FIFO (pushed by the host, in order):
 
 1. Header: `[31:1]` = payload bits − 1 (that is 8 × payload bytes − 1), bit 0 = 0 (the idle bit).
-2. The sync byte 0x80, one word, `[7:0]`.
-3. The PID byte, one word, `[7:0]`. DATA0 = 0xC3, DATA1 = 0x4B.
-4. The payload bytes, one word each, `[7:0]`.
-
-The CRC is added by the program. The host does not push it.
+   It is pulled with `pull block`, and it also says how many bits the packed words carry, so a
+   partial last word needs no other count.
+2. The packed bytes: the sync 0x80, the PID (DATA0 = 0xC3, DATA1 = 0x4B), then the payload. The
+   bytes follow in that order, 4 per word, so the first word is `0x80 | PID << 8 | b0 << 16 | b1 << 24`
+   for a one-byte-or-more payload. The CRC is added by the program, not pushed.
 
 RX FIFO. The count word, pushed by the host before the packet, is the payload bytes + 2 (the CRC
 bytes). Then the RX pushes, in order:
 
-1. The PID, one word, byte in `[31:24]`.
-2. The payload bytes and the two CRC bytes, one word each, byte in `[31:24]`.
+1. The packed bytes of the PID, the payload and the 2 CRC bytes: each word is 4 bytes from the
+   autopush (first byte in `[7:0]`).
+2. One flush word with the k = (payload + 3) mod 4 partial bytes at the top: they sit at bits
+   `[31:32-8k]`, the first byte lowest, because the ISR shifts right. When k is 0 this word is
+   stale, and the host skips it.
 3. The CRC register, one word; the low 16 bits are the residue (0xB001 for a good packet).
 4. The end-of-packet pins, one word: bit 24 = SE0 (set at the end of packet), bit 26 = ERR.
 
-The host (`parse_packet`) derives `crc_ok` from word 3 and `se0`/`err` from word 4. It does not
-get a single CRC-ok word from the program: the register word is the check, as the residue is a
-host constant.
+So an n-byte payload gives `(n + 3) // 4 + 3` RX words (`rx_word_count`), and the RX FIFO holds 4,
+so the host must pop while the packet is received for the longer packets (the 8-byte packet has 5
+words).
+
+The host (`parse_packet`) unpacks the bytes, derives `crc_ok` from the CRC register word and
+`se0`/`err` from the EOP word. It does not get a single CRC-ok word from the program: the register
+word is the check, as the residue is a host constant.
+
+Throughput: the host needs one register access (about 1200 cycles) per word. A TX word is 32 bits
+(1280 cycles at 1.5 Mbit/s), so a host that refills one word per access keeps up, but only by a
+small margin, and the packet never needs a refill in practice (4 words). The RX pops one word per
+access, which is 1280 cycles of data, so the host reads about a quarter as often as with bytes.
 
 ## Limits
 
-- DATA packets (PID DATA0 and DATA1) only, with 1 to 255 payload bytes. A token packet is not
-  supported: CRC-5 needs its own CRC configuration (poly 0x05, width 5), and the pair has one CRC.
+- DATA packets (PID DATA0 and DATA1) only, with 1 to 8 payload bytes (the low-speed limit, so the
+  packet fits the 4-deep FIFO and is preloaded; the pgsim loopback runs longer payloads, streaming
+  the words, for the 16-byte checks). A token packet is not supported: CRC-5 needs its own CRC configuration (poly 0x05, width 5), and the pair has one CRC.
 - The sync and the PID are not stuffed by the program: the TX's sync and PID loop has no stuff
   check, which is correct for DATA0 and DATA1 (their longest 1-run with the sync's last 1 is 3).
   `check_pid()` in the host rejects a PID with a run of six 1s with the sync.
@@ -109,6 +127,13 @@ host constant.
   at each boundary, once per packet. Those symbols are 42 cycles long. The RX resyncs on each
   edge (`rx_resync`), so this does not accumulate.
 - The EOP's SE0 is 80 cycles, then the wrap to `start` drives J.
+- The idle preamble: `start` drives J for about 16k cycles (`set x, 15` loop of 32 cycles per
+  iteration) before the header. The host starts the RX inside that window, because the RX must not
+  start on the reset level (a K) and the sync begins at once otherwise. The host's register
+  accesses are about 1200 cycles each, so the RX must start within about 12 accesses of the TX.
+  The OCaml loopback runs the RX and TX together, so it covers the window too.
+- The config's execctrl wrap field must match the assembled program (wrap 31 for the TX, 18 for the
+  RX): the OCaml harness loads the config's execctrl, not the JSON's wrap.
 
 ## Tests
 

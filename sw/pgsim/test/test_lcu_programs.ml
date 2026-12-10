@@ -284,11 +284,24 @@ let usb_packet_bits ~pid ~payload =
   usb_stuff (lsb_bits ([ 0x80; pid ] @ payload @ [ crc land 0xFF; crc lsr 8 ]))
 ;;
 
-(* The TX FIFO words: the header (payload bits - 1, shifted left: bit 0 is the idle 0), the
-   sync byte, the PID, then the payload bytes. *)
+(* Bytes packed 4 per word, the first in [7:0] (the host's pack_bytes). *)
+let pack_bytes bytes =
+  let rec go = function
+    | [] -> []
+    | l ->
+      let w = ref 0 in
+      List.iteri (fun j b -> if j < 4 then w := !w lor (b lsl (8 * j))) l;
+      let rest = List.filteri (fun j _ -> j >= 4) l in
+      !w :: go rest
+  in
+  go bytes
+;;
+
+(* The TX FIFO words: the header (payload bits - 1, shifted left: bit 0 is the idle 0), then the
+   sync byte, the PID and the payload, packed 4 per word. *)
 let usb_tx_words ~pid ~payload =
   let header = (8 * List.length payload - 1) lsl 1 in
-  (header :: [ 0x80; pid ]) @ payload
+  header :: pack_bytes ([ 0x80; pid ] @ payload)
 ;;
 
 (* The bus for the USB pair: D+ and D- as the TX drives them, read back by the RX. *)
@@ -298,7 +311,8 @@ let usb_bus po = ((po lsr 4) land 3) lsl 4
 let usb_run ?(flip = fun _ _ -> false) ~payload ~pid () =
   let p = setup ~tx:"lcu_usb_tx" ~rx:"lcu_usb_rx" ~stx:0 ~srx:1 in
   let nsym = List.length (usb_packet_bits ~pid ~payload) in
-  let cycles = (40 * (nsym + 12)) + 600 in
+  (* the TX holds idle J for about 16k cycles before the sync (the RX arms in that window) *)
+  let cycles = (40 * (nsym + 12)) + 600 + 17000 in
   let wire, rx =
     run_bus
       p
@@ -314,16 +328,32 @@ let usb_run ?(flip = fun _ _ -> false) ~payload ~pid () =
   wire, rx
 ;;
 
-(* The RX words of a packet: the PID, the payload and 2 CRC bytes, the CRC register, and the
-   end-of-packet pins. *)
+(* The RX words of a packet: the packed bytes (PID, payload, 2 CRC bytes) as full words from the
+   autopush, then one flush word whose k = (n + 3) mod 4 partial bytes sit at the top ([31:32-8k],
+   stale when k = 0), then the CRC register and the end-of-packet pins. Returns (pid, payload, CRC
+   register, EOP word) or None if the count is wrong. *)
 let usb_split n rx =
-  match rx with
-  | pid_w :: rest when List.length rest = n + 4 ->
-    let bytes = List.filteri (fun i _ -> i < n) rest in
-    let crc_w = List.nth rest (n + 2) in
-    let eop_w = List.nth rest (n + 3) in
-    Some ((pid_w lsr 24) land 0xFF, List.map (fun w -> (w lsr 24) land 0xFF) bytes, crc_w land 0xFFFF, eop_w)
-  | _ -> None
+  let nw = ((n + 3) / 4) + 3 in
+  if List.length rx <> nw
+  then None
+  else (
+    let arr = Array.of_list rx in
+    let stream = Array.make (n + 3) 0 in
+    let full = (n + 3) / 4 in
+    for i = 0 to full - 1 do
+      for j = 0 to 3 do
+        stream.((4 * i) + j) <- (arr.(i) lsr (8 * j)) land 0xFF
+      done
+    done;
+    let k = (n + 3) mod 4 in
+    for j = 0 to k - 1 do
+      stream.((4 * full) + j) <- (arr.(nw - 3) lsr (32 - (8 * k) + (8 * j))) land 0xFF
+    done;
+    Some
+      ( stream.(0)
+      , List.init n (fun i -> stream.(i + 1))
+      , arr.(nw - 2) land 0xFFFF
+      , arr.(nw - 1) ))
 ;;
 
 (* The TX wire against the expected symbols. The first high of D+ is the first K (sync bit 0 is
