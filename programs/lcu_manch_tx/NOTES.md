@@ -68,8 +68,8 @@ The RX is primed with the residue as its first TX word, which is part of the RX 
 
 | Signal | Chip pin | Pad | Use |
 | --- | --- | --- | --- |
-| TX line | 14 | `uo_out[6]` | `out pins, 1` and `set pins`, `pindirs` set to output |
-| RX line | 23 | `ui_in[7]` | `RX_PIN` for the DPLL; the TX line is wired to it in the test |
+| TX line | 11 | `uo_out[3]` | `out pins, 1` and `set pins`, `pindirs` set to output. Not pin 14: that is HOST_IRQ while HOSTIRQ_EN is set (chip.md 8.3) |
+| RX line | 23 | `ui_in[7]` | `RX_PIN` for the DPLL; the TX line (pin 11) is wired to it in the test |
 
 Why these pads: they are free in the protocols.md table (used pins are 0–3, 8–10, 12, 13,
 16–19). Pins 14 and 23 are the free output and input on `uo_out[6]` and `ui_in[7]`, and the

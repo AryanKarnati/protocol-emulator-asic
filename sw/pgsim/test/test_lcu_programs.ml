@@ -1,6 +1,6 @@
 (* Loopback tests of the LCU protocol programs in programs/ (own programs, NOTES.md in each).
 
-   Each pair runs on one pgsim block. The TX program drives pin 14 (uo_out[6]); the test wires
+   Each pair runs on one pgsim block. The TX program drives pin 11 (uo_out[3]); the test wires
    it to pin 23 (ui_in[7]), which is the RX program's RX_PIN, through the external pad vector.
    The test can invert that wire for one bit time to check the CRC indication.
 
@@ -11,6 +11,9 @@
    - with one bit inverted on the RX side, the status is 0 (CRC bad). *)
 
 let base = "../../../programs"
+(* The TX line of the Manchester pair: uo_out[3] (pin 11). Pin 14 is HOST_IRQ when HOSTIRQ_EN
+   is set (chip.md 8.3), so the pair does not use it. *)
+let tx_pin = 11
 let nchecks = ref 0
 let failures = ref 0
 
@@ -46,7 +49,7 @@ let words n = (Pioasm_json.load (file n ".json")).Pioasm_json.words
    the page of its config.json (page 0 is IMEM 0 to 31, page 1 is 32 to 63). *)
 let setup ~tx ~rx ~stx ~srx =
   let p = Pgsim.create ~lcu:true () in
-  (* The pad vector is the external one: the test wires pin 14 to pin 23 (see run_frame). *)
+  (* The pad vector is the external one: the test wires the TX pin (11) to pin 23 (see run_frame). *)
   p.Pgsim.pads_given <- true;
   let place n sm =
     let cd, ex, sh, pc, page = read_cfg n in
@@ -91,7 +94,7 @@ let run_frame p ~stx ~srx ~tx_words ~residue ~cycles ~inv =
      | _ -> ());
     p.Pgsim.ext <- !rx_pad;
     ignore (Pgsim.step p);
-    let lvl = (Pgsim.pins_out p lsr 14) land 1 in
+    let lvl = (Pgsim.pins_out p lsr tx_pin) land 1 in
     wire.(c) <- lvl;
     if !t0 < 0 && lvl = 1 then t0 := c - 30;
     rx_pad := (lvl lxor if inv ~t0:!t0 c then 1 else 0) lsl 23;

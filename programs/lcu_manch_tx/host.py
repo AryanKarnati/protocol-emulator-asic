@@ -14,7 +14,7 @@ import polyglot as pg
 
 PROGRAM = "lcu_manch_tx.json"  # the pgasm JSON that the dune test checks
 
-LINE = 14  # uo_out[6], the TX pin
+LINE = 11  # uo_out[3], the TX pin (pin 14 is HOST_IRQ when HOSTIRQ_EN is set)
 SET_PINDIRS_1 = 0xE081  # set pindirs, 1 (SET base 14, count 1): not used, the program does it
 PREAMBLE = [0x55] * 7 + [0xD5]  # seven 0x55 bytes and the SFD, sent raw (not CRC-covered)
 
