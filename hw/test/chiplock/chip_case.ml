@@ -15,6 +15,7 @@ type cyc =
 type t =
   { num_sms : int
   ; imem_depth : int (** 32 or 64 words (chip.md 3) *)
+  ; lcu : bool (** the LCU built in (chip.md 8.1, version 3); false for block 4 cases *)
   ; cycles : cyc array
   }
 
@@ -26,6 +27,7 @@ let to_json (c : t) : Yojson.Safe.t =
     ; "version", `Int 1
     ; "num_sms", `Int c.num_sms
     ; "imem_depth", `Int c.imem_depth
+    ; "lcu", `Bool c.lcu
     ; ( "cycles"
       , `List
           (Array.to_list c.cycles
@@ -42,6 +44,7 @@ let of_json (j : Yojson.Safe.t) : t =
   in
   { num_sms = to_int (member "num_sms" j)
   ; imem_depth = (match member "imem_depth" j with `Null -> 64 | d -> to_int d)
+  ; lcu = (match member "lcu" j with `Bool b -> b | _ -> false)
   ; cycles = to_list (member "cycles" j) |> List.map cyc |> Array.of_list
   }
 ;;
@@ -59,6 +62,7 @@ let read_file path = of_json (Yojson.Safe.from_file path)
 let normalise (c : t) : t =
   { num_sms = max 1 (min 4 c.num_sms)
   ; imem_depth = (if c.imem_depth = 32 then 32 else 64)
+  ; lcu = c.lcu
   ; cycles = Array.map (fun y -> { y with ui = y.ui land 0xFF; uio = y.uio land 0xFF }) c.cycles
   }
 ;;

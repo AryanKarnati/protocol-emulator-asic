@@ -1,0 +1,18 @@
+; Checks for lcu_usb_tx (see NOTES.md in lcu_usb_tx/). `dune test --root .` runs them.
+; The loopback with the other half of the pair, and the trace, are in sw/pgsim/test
+; (test_lcu_programs).
+
+; 1. pgasm assembles lcu_usb_tx.pio to the committed lcu_usb_tx.json.
+(rule
+ (target lcu_usb_tx.actual.json)
+ (deps lcu_usb_tx.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} lcu_usb_tx.pio))))
+
+(rule
+ (alias runtest)
+ (deps lcu_usb_tx.json lcu_usb_tx.actual.json)
+ (action
+  (diff lcu_usb_tx.json lcu_usb_tx.actual.json)))

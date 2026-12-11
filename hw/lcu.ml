@@ -93,7 +93,12 @@ let run_data ~same len v d =
 (* A stuff bit on a run: empty for STUFF_SAME 0, (s, 1) for STUFF_SAME 1. *)
 let run_stuff ~same s = mux2 same (one 3) (zero 3), mux2 same s gnd
 
-let create (i : _ I.t) =
+(* [period_bits] (default 20): the width of the PERIOD field of LCU_RXCFG, in 1/16 cycle units
+   (bits 8 to 8+period_bits-1). 16 is the fallback cut of lcu.md 9: 12.4 fixed point. P is
+   period_bits+1 bits. [manch_rx] (default true): false removes the Manchester receiver (the
+   cut of lcu.md 9): RX_CODE 2 then decodes as NRZ, viol and armed are constant, and T is 0. *)
+let create ?(period_bits = 20) ?(manch_rx = true) (i : _ I.t) =
+  let pw1 = period_bits + 1 in
   let mkr ~reset_to =
     Reg_spec.override (Reg_spec.create () ~clock:i.clk) ~reset:i.rst_n ~reset_edge:Edge.Falling ~reset_to
   in
@@ -105,7 +110,7 @@ let create (i : _ I.t) =
   let en_q = reg (mkr ~reset_to:(zero 4)) ~enable:i.set_fire (select i.set_imm 3 0) -- "en_q" in
   let poly_q = reg (mkr ~reset_to:zero32) ~enable:(wr_reg 1) i.wdata -- "poly_q" in
   let rxcfg_q =
-    reg (mkr ~reset_to:zero32) ~enable:(wr_reg 2) (i.wdata &: of_int ~width:32 0x0FFFFF1F)
+    reg (mkr ~reset_to:zero32) ~enable:(wr_reg 2) (i.wdata &: of_int ~width:32 (0x1F lor (((1 lsl period_bits) - 1) lsl 8)))
     -- "rxcfg_q"
   in
   let txc = select cfg_q 1 0 in
@@ -136,7 +141,7 @@ let create (i : _ I.t) =
   let tx_bit = wire 1 in
   let tx_bstuff = wire 1 in
   let rx_prev = wire 1 in
-  let p = wire 21 in
+  let p = wire pw1 in
   let sampled = wire 1 in
   let rx_level = wire 1 in
   let rx_len = wire 3 in
@@ -150,29 +155,29 @@ let create (i : _ I.t) =
   let err = wire 1 in
   (* RX input (lcu.md 4.6): pins RX_PIN and RX_PIN+1; 0 for pins 24 to 31. *)
   let rx_pin = select rxcfg_q 4 0 in
-  let period = select rxcfg_q 27 8 in
+  let period = select rxcfg_q (period_bits + 7) 8 in
   let pin_at idx = mux idx (List.init 32 (fun j -> if j < 24 then bitof i.pins j else gnd)) in
   let s = pin_at rx_pin -- "s" in
   let s2 = pin_at (rx_pin +:one 5) -- "s2" in
   let edge = (s ^: rx_prev) -- "edge" in
-  let rx_man = rxc ==: of_int ~width:2 2 in
+  let rx_man = if manch_rx then rxc ==: of_int ~width:2 2 else gnd in
   let rx_nrzi = rxc ==: of_int ~width:2 1 in
   let man_on = (rx_en &: rx_man) -- "man_on" in
   (* DPLL (lcu.md 4.6). Runs whenever RX_EN is set, in every RX mode. *)
-  let per21 = uresize period 21 in
+  let per21 = uresize period pw1 in
   (* One 22-bit subtraction gives pn >= PERIOD (no borrow) and pn - PERIOD (lcu.md 4.6). *)
-  let h21 = uresize (select period 19 1) 21 in
+  let h21 = uresize (select period (period_bits - 1) 1) pw1 in
   let resync_edge = rx_resync &: edge in
-  let pe = mux2 resync_edge (zero 21) p in
+  let pe = mux2 resync_edge (zero pw1) p in
   let se_in = mux2 resync_edge gnd sampled in
   let ge_h = pe >=: h21 in
   let sample = (rx_en &: ~:se_in &: ge_h) -- "sample" in
   let se1 = se_in |: ge_h in
-  let pn = pe +: of_int ~width:21 16 in
-  let pn_d = uresize pn 22 -: uresize per21 22 in
-  let pn_ge = ~:(bitof pn_d 21) in
+  let pn = pe +: of_int ~width:pw1 16 in
+  let pn_d = uresize pn (pw1 + 1) -: uresize per21 (pw1 + 1) in
+  let pn_ge = ~:(bitof pn_d pw1) in
   let wrap = (rx_en &: pn_ge) -- "wrap" in
-  let pn2 = mux2 pn_ge (select pn_d 20 0) pn in
+  let pn2 = mux2 pn_ge (select pn_d (pw1 - 1) 0) pn in
   let se2 = mux2 pn_ge gnd se1 in
   let p_run = pn2 in
   let sample_nrzi = (sample &: ~:rx_man) -- "sample_nrzi" in
@@ -261,7 +266,7 @@ let create (i : _ I.t) =
   let crc_fire = (crc_en &: mux2 crc_dir rx_data tx_crc_fire) -- "crc_fire" in
   let crc_bit = mux2 crc_dir rx_bit b -- "crc_bit" in
   let th = thermo32 crc_w6 in
-  let wmask = mux2 crc_refl th (reverse th) -- "wmask" in
+  let wmask = mux2 crc_refl th (reverse th) in
   let crc_init = mux2 init_ones wmask zero32 in
   let fb = crc_bit ^: mux2 crc_refl (bitof crc 0) (bitof crc 31) -- "fb" in
   let shifted = mux2 crc_refl (srl crc 1) (sll crc 1) in
@@ -284,14 +289,14 @@ let create (i : _ I.t) =
   let tx_second_next = mux2 clr gnd (mux2 (coded_proc &: tx_man) (~:tx_second) tx_second) in
   let tx_bit_next = mux2 clr gnd (mux2 man_first_proc b tx_bit) in
   let tx_bstuff_next = mux2 clr gnd (mux2 man_first_proc stuff_out tx_bstuff) in
-  let p_next = mux2 clr (zero 21) (mux2 rx_en p_run p) in
+  let p_next = mux2 clr (zero pw1) (mux2 rx_en p_run p) in
   let sampled_next = mux2 clr gnd (mux2 rx_en se2 sampled) in
   let rx_level_next = mux2 clr vdd (mux2 sample_nrzi s rx_level) in
   let rx_len_next_c = mux2 clr (zero 3) rx_len_next in
   let rx_v_next_c = mux2 clr gnd rx_v_next in
-  let t_next = mux2 clr (zero 17) (mux2 man_on t_man t) in
-  let armed_next = mux2 clr vdd (mux2 man_on armed_man armed) in
-  let viol_next = mux2 clr gnd (mux2 man_on viol_man viol) in
+  let t_next = if manch_rx then mux2 clr (zero 17) (mux2 man_on t_man t) else zero 17 in
+  let armed_next = if manch_rx then mux2 clr vdd (mux2 man_on armed_man armed) else vdd in
+  let viol_next = if manch_rx then mux2 clr gnd (mux2 man_on viol_man viol) else gnd in
   let idle_next = mux2 clr (zero 5) (mux2 rx_en idle_run idle) in
   let stg_next = mux2 clr zero32 stg_next_run in
   let cnt_next = mux2 clr (zero 6) cnt_next_run in
@@ -304,7 +309,7 @@ let create (i : _ I.t) =
   tx_bit <== reg (mkr ~reset_to:gnd) tx_bit_next;
   tx_bstuff <== reg (mkr ~reset_to:gnd) tx_bstuff_next;
   rx_prev <== reg (mkr ~reset_to:gnd) s;
-  p <== reg (mkr ~reset_to:(zero 21)) p_next;
+  p <== reg (mkr ~reset_to:(zero pw1)) p_next;
   sampled <== reg (mkr ~reset_to:gnd) sampled_next;
   rx_level <== reg (mkr ~reset_to:vdd) rx_level_next;
   rx_len <== reg (mkr ~reset_to:(zero 3)) rx_len_next_c;
@@ -351,7 +356,7 @@ let create (i : _ I.t) =
   ; rxcfg_rd = rxcfg_q
   ; dbg_flags = flags
   ; dbg_stage = stg
-  ; dbg_p = p
+  ; dbg_p = uresize p 21
   ; dbg_t = t
   ; dbg_i = idle
   }
@@ -360,9 +365,11 @@ let create (i : _ I.t) =
 module Hier = Hierarchy.In_scope (I) (O)
 
 (* The LCU as module [lcu] inside the engine's module. *)
-let hierarchical scope i = Hier.hierarchical ~scope ~name:"lcu" (fun _ i -> create i) i
+let hierarchical ?period_bits ?manch_rx scope i =
+  Hier.hierarchical ~scope ~name:"lcu" (fun _ i -> create ?period_bits ?manch_rx i) i
 
 (* The LCU alone, as a circuit named [lcu] (gen_verilog lcu). Flat: no submodule. *)
 module Circuit_io = Circuit.With_interface (I) (O)
 
-let circuit () = Circuit_io.create_exn ~name:"lcu" create
+let circuit ?period_bits ?manch_rx () =
+  Circuit_io.create_exn ~name:"lcu" (create ?period_bits ?manch_rx)

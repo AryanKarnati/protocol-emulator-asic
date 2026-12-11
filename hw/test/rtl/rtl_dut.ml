@@ -28,8 +28,16 @@ let note name = if not (Hashtbl.mem missing name) then Hashtbl.add missing name 
 (* Ports the circuit lacked, sorted. *)
 let missing_ports () = Hashtbl.fold (fun k () acc -> k :: acc) missing [] |> List.sort compare
 
-let create ~num_sms : Dut.port_dut =
-  let circuit = Polyglot_hw.Pio_block.circuit ~num_sms in
+let create_gen ~cut ~lcu ~num_sms : Dut.port_dut =
+  (* The shipped config (ruling 19): cut 1 (PERIOD 12.4) and cut 2 (no Manchester receiver) on
+     every SM. *)
+  let circuit =
+    if cut
+    then
+      Polyglot_hw.Pio_block.circuit_with_cut ~lcu:true ~lcu_period_bits:16 ~lcu_manch_rx:false
+        ~lcu_sms:num_sms ~num_sms ~imem_depth:64
+    else Polyglot_hw.Pio_block.circuit_with_lcu ~lcu ~num_sms ~imem_depth:64
+  in
   let sim = Sim.create circuit in
   let reset () =
     Sim.reset sim;
@@ -75,6 +83,10 @@ let create ~num_sms : Dut.port_dut =
       set (Printf.sprintf "ext%d" k) 32 i.Ports.sm_ext.(k)
     done;
     set "rxf_sm" 2 i.Ports.rxf_sm;
+    set "dbg_sel" 4 i.Ports.dbg_sel;
+    set "lcu_write" 4 i.Ports.lcu_write;
+    set "lcu_reg" 2 i.Ports.lcu_reg;
+    set "lcu_wdata" 32 i.Ports.lcu_wdata;
     (match i.Ports.txf_push with
      | Some (sm, d) ->
        set "txf_push" 1 1;
@@ -119,6 +131,12 @@ let create ~num_sms : Dut.port_dut =
     ; phase = per "dbg_phase"
     ; instr = per "dbg_instr"
     ; rxf_data = get "rxf_data"
+    ; dbg_word = per "dbg_word"
+    ; lcu_flags = per "dbg_lcu_flags"
+    ; lcu_stage = per "dbg_lcu_stage"
+    ; lcu_p = per "dbg_lcu_p"
+    ; lcu_t = per "dbg_lcu_t"
+    ; lcu_i = per "dbg_lcu_i"
     }
   in
   let cycle (i : Ports.inputs) : int =
@@ -137,3 +155,8 @@ let create ~num_sms : Dut.port_dut =
   in
   { Dut.name = "rtl"; probe = (fun _ -> Dut.no_probe); regs; cycle }
 ;;
+
+(* lcu = false (block 4 logic, HWCFG version 3) and lcu = true (block 5, the shipped LCU). *)
+let create ~num_sms = create_gen ~cut:false ~lcu:false ~num_sms
+let create_lcu ~num_sms = create_gen ~cut:false ~lcu:true ~num_sms
+let create_cut ~num_sms = create_gen ~cut:true ~lcu:true ~num_sms

@@ -1,0 +1,40 @@
+; lcu_can_tx: CAN 2.0A data frame transmitter (500 kbit/s, NRZ), own program.
+; NOTES.md in this directory has the algorithm, the FIFO format, the pins and the limits.
+; A bit is 120 cycles at 60 MHz, every bit, the first CRC bit included (NOTES.md).
+.program lcu_can_tx
+.lcu tx=nrz stuff_n=5 stuff_same=1 crc_poly=0x4599 crc_width=15 crc_refin=0 crc_refout=0 crc_init=0 crc_dir=tx clock=60M bitrate=500k
+.wrap_target
+start:
+    set pins, 1               ; recessive (1) between frames
+    set pindirs, 1
+    set lcu, 23               ; CLR, CRC_EN, STUFF_EN, TXCODE_EN
+    pull block                ; header: number of bits from SOF to the last data bit, minus 1
+    out x, 32                 ; x = header; the OSR is full, so autopull refills at the first OUT
+    set y, 1                  ; phase flag: 1 while the header-counted bits go out
+A:  jmp pin, S [23]           ; STUFF_DUE (pin 28): a stuff bit goes out instead of a data bit
+    out pins, 1 [31]          ; a data bit: 120 cycles with the next two
+    mov y, y [31]
+    jmp x--, A [31]           ; x counts the bits after the first
+    jmp y--, P2               ; first pass done: go on to the CRC (y = 0 after the CRC)
+    set x, 12 [11]           ; the tail, thirteen bits: CRC delimiter, ACK slot, ACK delimiter, EOF
+                              ; (7) and intermission (3), ISO 11898-1; the next SOF follows
+    jmp pin, S2 [10]          ; a stuff bit due after the last CRC bit
+T:  set pins, 1 [31]          ; recessive bits with set, not OUT, so the LCU does not stuff them
+    mov y, y [31]
+    mov y, y [31]
+    jmp x--, T [23]
+.wrap
+S:  out pins, 1 [31]          ; the stuff bit (the OUT sends it; no bit is taken from the OSR)
+    mov y, y [31]
+    jmp A [31]
+P2: mov osr, ::crc            ; the CRC, MSB first: the reversed register, LSB out first
+    set x, 14                 ; fifteen CRC bits: C0 takes the first, the A loop the rest
+    jmp C0
+S2: out pins, 1 [31]          ; the stuff bit after the last CRC bit, then the delimiter
+    mov y, y [31]
+    mov y, y [31]
+    jmp T [23]
+C0: jmp pin, S [19]           ; the first CRC bit: P2 and this jump take 4 cycles less than a
+    out pins, 1 [31]          ; loop bit's jump (the data loop ends 4 cycles before the CRC), so
+    mov y, y [31]             ; the bit still goes out 120 cycles after the last data bit
+    jmp x--, A [31]

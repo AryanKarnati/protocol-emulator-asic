@@ -1,0 +1,61 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "lcu_manch_rx",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 25,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"lcu": {"LCU_CFG": 3142656, "LCU_POLY": 3988292384, "LCU_RXCFG": 245780},
+			"instructions": [
+				{"hex": "E078", "instruction": "set    lcu, 24"},
+				{"hex": "E028", "instruction": "set    x, 8"},
+				{"hex": "0044", "instruction": "jmp    x--, 4"},
+				{"hex": "0007", "instruction": "jmp    7"},
+				{"hex": "A0C3", "instruction": "mov    isr, null"},
+				{"hex": "4088", "instruction": "in     lcu, 8"},
+				{"hex": "0002", "instruction": "jmp    2"},
+				{"hex": "E069", "instruction": "set    lcu, 9"},
+				{"hex": "A0C3", "instruction": "mov    isr, null"},
+				{"hex": "4088", "instruction": "in     lcu, 8"},
+				{"hex": "A0E6", "instruction": "mov    osr, isr"},
+				{"hex": "6028", "instruction": "out    x, 8"},
+				{"hex": "A0C3", "instruction": "mov    isr, null"},
+				{"hex": "0050", "instruction": "jmp    x--, 16"},
+				{"hex": "8020", "instruction": "push   block"},
+				{"hex": "0012", "instruction": "jmp    18"},
+				{"hex": "4088", "instruction": "in     lcu, 8"},
+				{"hex": "000D", "instruction": "jmp    13"},
+				{"hex": "E024", "instruction": "set    x, 4"},
+				{"hex": "0055", "instruction": "jmp    x--, 21"},
+				{"hex": "0018", "instruction": "jmp    24"},
+				{"hex": "A0C3", "instruction": "mov    isr, null"},
+				{"hex": "4088", "instruction": "in     lcu, 8"},
+				{"hex": "0013", "instruction": "jmp    19"},
+				{"hex": "A0C4", "instruction": "mov    isr, crc"},
+				{"hex": "8020", "instruction": "push   block"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

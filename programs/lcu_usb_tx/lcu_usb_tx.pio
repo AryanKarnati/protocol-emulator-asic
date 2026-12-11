@@ -1,0 +1,39 @@
+; lcu_usb_tx: USB low-speed (1.5 Mbit/s) data packet transmitter, own program.
+; NOTES.md in this directory has the algorithm, the FIFO formats, the pins and the limits.
+.program lcu_usb_tx
+.lcu tx=nrzi nrzi_ones=0 stuff_n=6 stuff_same=0 tx_diff=1 crc_poly=0x8005 crc_width=16 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=tx clock=60M bitrate=1.5M
+.wrap_target
+start:
+    set pins, 2               ; the output latch is J (D+ low, D- high) for when the pins drive
+    set pindirs, 0            ; released: the pull-up on D- holds the bus at J (USB 2.0 7.1.7)
+    set lcu, 22               ; CLR, STUFF_EN, TXCODE_EN; the CRC is off
+    pull block                ; header: the TX waits here with the bus released (no preamble)
+    set pindirs, 3            ; drive: the first bit is a coded 0, NRZI takes K (after CLR) to J
+    out pins, 1 [31]          ; a coded 0: NRZI takes the line from K (after CLR) to J, the idle
+    out x, 31                 ; x = payload bits - 1; the OSR count is 32, so the next OUT autopulls
+    set y, 15 [6]             ; the two slots above are 40 cycles
+sp: out pins, 1 [31]          ; sync (0x80) and PID: 16 bits, CRC off, no stuffing (see NOTES).
+    jmp y-- sp [7]            ; Autopull refills the OSR every 32 bits: 4 bytes per FIFO word.
+    set lcu, 7                ; CRC_EN on: the payload follows
+pl: jmp pin, pls              ; STUFF_DUE: a stuff bit goes out first (no OSR shift, see lcu.md)
+    out pins, 1 [30]
+    jmp x-- pl [7]
+    mov osr, ~crc             ; the complemented CRC, LSB first
+    set y, 15
+cr: jmp pin, crs
+    out pins, 1 [30]
+    jmp y-- cr [7]
+    jmp pin, eos              ; a stuff bit due after the last CRC bit
+    jmp eop
+pls: out pins, 1 [30]         ; the stuff bit of the payload loop
+    jmp pl [7]
+crs: out pins, 1 [30]         ; the stuff bit of the CRC loop
+    jmp cr [7]
+eos: out pins, 1 [30]
+eop: set pins, 0 [31]         ; SE0 for two bit times
+    set pins, 0 [31]
+    set pins, 0 [15]
+    set pins, 2 [31]          ; J for one bit time (40 cycles: 32 + 8), driven, USB 2.0 7.1.13.2
+    set pins, 2 [7]
+    set pindirs, 0 [7]        ; then release the bus (the pull-up holds J)
+.wrap

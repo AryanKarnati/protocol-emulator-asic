@@ -2,9 +2,10 @@
    parser.yy. Statements are processed one at a time in source order, as pioasm's grammar
    actions run, so the first error reported is the same one pioasm reports.
 
-   Scope: PIO version 0 only. Anything that needs version 1 is rejected with an error. Polyglot
-   extensions (in lcu, mov crc, set lcu, .page, .lcu) are not part of pioasm and are rejected
-   too. The output writers are in pio_out.ml. *)
+   Scope: PIO version 0 only. Anything that needs version 1 is rejected with an error. The
+   Polyglot extensions (in lcu, mov crc, set lcu, .page, .lcu; docs/isa.md) are not part of
+   pioasm. A program that uses none of them assembles exactly as pioasm does. The output
+   writers are in pio_out.ml. *)
 
 open Core
 open Pio_lex
@@ -61,6 +62,8 @@ type prog =
   ; mutable delay_max : int
   ; mutable mov_status : (int * expr * int * loc) option (** kind, n, param, location *)
   ; mutable mov_final : (int * int) option (** kind, final_n: set by finalize *)
+  ; mutable page : (loc * expr) option (** Polyglot .page *)
+  ; mutable lcu : (loc * string * string) list (** Polyglot .lcu keys, in source order *)
   }
 
 type st =
@@ -96,6 +99,8 @@ let new_prog ~name ~loc ~version =
   ; delay_max = 31
   ; mov_status = None
   ; mov_final = None
+  ; page = None
+  ; lcu = []
   }
 ;;
 
@@ -331,6 +336,14 @@ let process_dir st (d : dir) =
   | D_mov_status (l, ms) ->
     let p = current_prog st l ".mov_status" ~before:true ~disallow_global:true in
     p.mov_status <- Some (ms.ms_kind, ms.ms_n, ms.ms_param, l)
+  | D_page (l, e) ->
+    let p = current_prog st l ".page" ~before:true ~disallow_global:true in
+    (match p.page with
+     | Some (old, _) -> err l (sprintf ".page was already specified at %s" (loc_str old))
+     | None -> p.page <- Some (l, e))
+  | D_lcu (l, kvs) ->
+    let p = current_prog st l ".lcu" ~before:false ~disallow_global:true in
+    p.lcu <- p.lcu @ kvs
 ;;
 
 (* ---------- Source statements ---------- *)
@@ -349,7 +362,9 @@ let dir_loc = function
   | D_lang_opt (l, _, _, _)
   | D_clock_div (l, _)
   | D_fifo (l, _)
-  | D_mov_status (l, _) -> l
+  | D_mov_status (l, _)
+  | D_page (l, _)
+  | D_lcu (l, _) -> l
 ;;
 
 let process_line st (line : line) =
@@ -399,6 +414,11 @@ let finalize st (p : prog) =
     err
       (Option.value p.ploc ~default:{ file = "?"; line = 0; col = 0 })
       (sprintf "PIO version 1 is not supported by pgasm yet (program %s)" p.pname);
+  (match p.page with
+   | None -> ()
+   | Some (l, e) ->
+     let v = eval st p e in
+     if v < 0 || v > 1 then err l (sprintf ".page must be 0 or 1, not %d" v));
   (match p.in_io with
    | None -> ()
    | Some io ->
@@ -461,6 +481,7 @@ let in_src_code = function
   | I_status -> 5
   | I_isr -> 6
   | I_osr -> 7
+  | I_lcu -> 4
 ;;
 
 let out_dst_code = function
@@ -490,6 +511,7 @@ let mov_src_code = function
   | S_x -> 1
   | S_y -> 2
   | S_null -> 3
+  | S_crc -> 4
   | S_status -> 5
   | S_isr -> 6
   | S_osr -> 7
@@ -507,6 +529,7 @@ let set_dst_code = function
   | T_x -> 1
   | T_y -> 2
   | T_pindirs -> 4
+  | T_lcu -> 3
 ;;
 
 (* Raw (type, arg1, arg2) as pioasm's raw_encode produces it. *)
@@ -661,6 +684,8 @@ type out_prog =
   ; texts : string list
   ; code : (string * string list) list
   ; lang_opts : (string * (string * string) list) list
+  ; page : int option (** .page: the IMEM page the program is loaded into *)
+  ; lcu : Pio_lcu.regs option (** .lcu: the LCU register values *)
   }
 
 (* Groups (key, value) pairs by key, keys in ascending order, values in insertion order. *)
@@ -670,10 +695,34 @@ let group_sorted (pairs : (string * 'a) list) : (string * 'a list) list =
     k, List.filter_map pairs ~f:(fun (k', v) -> if String.equal k k' then Some v else None))
 ;;
 
+(* The three instruction forms that only the Polyglot LCU has. Their text is written by
+   Isa.to_string, which knows them. Everything else keeps pioasm's disassembly, so that a
+   .word of a reserved encoding still reads "reserved" as in pioasm. *)
+let is_extension_inst (i : inst) =
+  match i.kind with
+  | K_in (I_lcu, _) | K_mov (_, _, S_crc) | K_set (T_lcu, _) -> true
+  | _ -> false
+;;
+
 let compile_prog st (p : prog) : out_prog =
   finalize st p;
   let insts = List.rev p.insts in
   let words = List.map insts ~f:(fun i -> encode_inst st p i) in
+  let page =
+    match p.page with
+    | Some (_, e) -> Some (eval st p e)
+    | None -> None
+  in
+  let lcu =
+    match p.lcu with
+    | [] -> None
+    | kvs -> Some (Pio_lcu.compile kvs)
+  in
+  let side_cfg =
+    match p.sideset with
+    | None -> Polyglot_isa.Isa.Side.none
+    | Some _ -> { Polyglot_isa.Isa.Side.count = p.sideset_bits; enable = p.sideset_opt }
+  in
   let wrap =
     match p.wrap with
     | Some (_, e) -> eval st p e
@@ -693,6 +742,20 @@ let compile_prog st (p : prog) : out_prog =
     | Some e -> eval st p e
     | None -> -1
   in
+  (* With .page, the origin is an offset in the 32-word page (docs/isa.md 5). *)
+  (match p.page with
+   | Some (pl, _) when origin >= 0 ->
+     if origin >= 32
+     then err pl (sprintf ".page: .origin %d is outside the 32-word page (0 to 31)" origin);
+     if origin + p.ninst > 32
+     then
+       err
+         pl
+         (sprintf
+            ".page: a program of %d instructions at .origin %d runs past the end of its page"
+            p.ninst
+            origin)
+   | _ -> ());
   let io_out = function
     | None -> None
     | Some io -> Some (io.fcount, io.right, io.autop, io.fthr)
@@ -728,14 +791,19 @@ let compile_prog st (p : prog) : out_prog =
   ; words
   ; texts =
       (* pioasm's disassembler: side-set bits are 0 when no .side_set was given *)
-      List.map words ~f:(fun w ->
-        Pio_disasm.disassemble
-          w
-          ~sideset_bits:(if Option.is_none p.sideset then 0 else p.sideset_bits)
-          ~sideset_opt:p.sideset_opt)
+      List.map2_exn insts words ~f:(fun i w ->
+        if is_extension_inst i
+        then Polyglot_isa.Isa.to_string ~side:side_cfg (Polyglot_isa.Isa.decode w)
+        else
+          Pio_disasm.disassemble
+            w
+            ~sideset_bits:(if Option.is_none p.sideset then 0 else p.sideset_bits)
+            ~sideset_opt:p.sideset_opt)
   ; code = group_sorted code
   ; lang_opts =
       group_sorted lang_opts
+  ; page
+  ; lcu
   }
 ;;
 

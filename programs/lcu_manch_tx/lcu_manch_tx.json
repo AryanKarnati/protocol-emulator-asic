@@ -1,0 +1,58 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "lcu_manch_tx",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 22,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"lcu": {"LCU_CFG": 1040386, "LCU_POLY": 3988292384, "LCU_RXCFG": 245760},
+			"instructions": [
+				{"hex": "E081", "instruction": "set    pindirs, 1"},
+				{"hex": "80A0", "instruction": "pull   block"},
+				{"hex": "6030", "instruction": "out    x, 16"},
+				{"hex": "6050", "instruction": "out    y, 16"},
+				{"hex": "A0C2", "instruction": "mov    isr, y"},
+				{"hex": "E075", "instruction": "set    lcu, 21"},
+				{"hex": "A041", "instruction": "mov    y, x"},
+				{"hex": "80E0", "instruction": "pull   ifempty block"},
+				{"hex": "7D01", "instruction": "out    pins, 1                [29]"},
+				{"hex": "7B01", "instruction": "out    pins, 1                [27]"},
+				{"hex": "0087", "instruction": "jmp    y--, 7"},
+				{"hex": "E075", "instruction": "set    lcu, 21"},
+				{"hex": "A046", "instruction": "mov    y, isr"},
+				{"hex": "80E0", "instruction": "pull   ifempty block"},
+				{"hex": "7D01", "instruction": "out    pins, 1                [29]"},
+				{"hex": "7B01", "instruction": "out    pins, 1                [27]"},
+				{"hex": "008D", "instruction": "jmp    y--, 13"},
+				{"hex": "A0EC", "instruction": "mov    osr, ~crc"},
+				{"hex": "E05F", "instruction": "set    y, 31"},
+				{"hex": "7D01", "instruction": "out    pins, 1                [29]"},
+				{"hex": "7C01", "instruction": "out    pins, 1                [28]"},
+				{"hex": "0093", "instruction": "jmp    y--, 19"},
+				{"hex": "E000", "instruction": "set    pins, 0"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

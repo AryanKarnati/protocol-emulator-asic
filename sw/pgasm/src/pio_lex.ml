@@ -54,6 +54,7 @@ let directives =
   String.Set.of_list
     [ "program"; "wrap_target"; "wrap"; "word"; "define"; "side_set"; "origin"
     ; "lang_opt"; "pio_version"; "clock_div"; "fifo"; "mov_status"; "set"; "out"; "in"
+    ; "page"; "lcu" (* Polyglot extensions, DESIGN 9.2 and docs/isa.md *)
     ]
 ;;
 
@@ -128,6 +129,10 @@ let lex_line ~file ~lineno (text : string) : token array =
   let loc col = { file; line = lineno; col } in
   (* After .lang_opt, pioasm lexes in its own mode where ';' is part of a word. *)
   let lang_mode = ref false in
+  (* After .lcu, the rest of the line is key=value pairs: words, '=' and ',' separators.
+     Words are kept raw, so that 32-bit values such as 0xEDB88320 are not range-checked
+     as C ints. Pio_parse reads the values. ';' and '//' still start a comment. *)
+  let kv_mode = ref false in
   let i = ref 0 in
   let stop = ref false in
   while (not !stop) && !i < n do
@@ -135,6 +140,28 @@ let lex_line ~file ~lineno (text : string) : token array =
     let col = !i + 1 in
     if is_blank c
     then incr i
+    else if !kv_mode
+    then (
+      if Char.equal c ';' || (Char.equal c '/' && !i + 1 < n && Char.equal text.[!i + 1] '/')
+      then stop := true
+      else if Char.equal c ','
+      then incr i
+      else if Char.equal c '='
+      then (
+        push (Op "=") col;
+        incr i)
+      else (
+        let j = ref !i in
+        while
+          !j < n
+          && (not (is_blank text.[!j]))
+          && not (List.mem [ ','; '='; ';' ] text.[!j] ~equal:Char.equal)
+          && not (Char.equal text.[!j] '/' && !j + 1 < n && Char.equal text.[!j + 1] '/')
+        do
+          incr j
+        done;
+        push (Raw (String.sub text ~pos:!i ~len:(!j - !i))) col;
+        i := !j))
     else if !lang_mode
     then (
       if Char.equal c '"'
@@ -213,6 +240,7 @@ let lex_line ~file ~lineno (text : string) : token array =
       then raise (Error (loc col, "unknown directive ." ^ w));
       push (Dir w) col;
       if String.equal w "lang_opt" then lang_mode := true;
+      if String.equal w "lcu" then kv_mode := true;
       i := !j)
     else if is_digit c
     then (

@@ -25,4 +25,20 @@
   pgsim_mut_b3_page_ignored
   pgsim_mut_b3_set_ignores_illegal
   pgsim_mut_b3_set_loses_to_clear
-  pgsim_mut_b3_set_loses_txover))
+  pgsim_mut_b3_set_loses_txover
+  pgsim_mut_lcu_crc_tap
+  pgsim_mut_lcu_crc_dir
+  pgsim_mut_lcu_in_thresh
+  pgsim_mut_lcu_stuff_thresh
+  pgsim_mut_lcu_nrzi_rx_polarity
+  pgsim_mut_lcu_nrzi_tx_polarity
+  pgsim_mut_lcu_manch_accept
+  pgsim_mut_lcu_manch_viol
+  pgsim_mut_lcu_idle_x3
+  pgsim_mut_lcu_overrun_early
+  pgsim_mut_lcu_clr_vs_set
+  pgsim_mut_lcu_stuff_due_half
+  pgsim_mut_lcu_dbg_field_shift
+  pgsim_mut_lcu_can_stuff_value
+  pgsim_mut_lcu_tx_run_gate
+  pgsim_mut_lcu_stuff_out_shifts_osr))

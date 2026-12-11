@@ -75,6 +75,7 @@ let cases ?(cycles = 3000) ?(seed = 7) ~dir () : (string * Case.t) list =
               ; imem
               ; initial = [| cfg; Case.default_cfg; Case.default_cfg; Case.default_cfg |]
               ; initial_sync = 0
+              ; lcu = false
               ; cycles
               ; events = stimulus ~seed:(seed + Hashtbl.hash name) ~cycles
               }

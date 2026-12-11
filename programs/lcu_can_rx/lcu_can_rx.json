@@ -1,0 +1,51 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "lcu_can_rx",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 15,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"lcu": {"LCU_CFG": 15847840, "LCU_POLY": 2335309824, "LCU_RXCFG": 491540},
+			"instructions": [
+				{"hex": "80A0", "instruction": "pull   block"},
+				{"hex": "A047", "instruction": "mov    y, osr"},
+				{"hex": "2034", "instruction": "wait   0 pin, 20"},
+				{"hex": "E07B", "instruction": "set    lcu, 27"},
+				{"hex": "0086", "instruction": "jmp    y--, 6"},
+				{"hex": "000A", "instruction": "jmp    10"},
+				{"hex": "4081", "instruction": "in     lcu, 1"},
+				{"hex": "A024", "instruction": "mov    x, crc"},
+				{"hex": "A0E0", "instruction": "mov    osr, pins"},
+				{"hex": "0004", "instruction": "jmp    4"},
+				{"hex": "E060", "instruction": "set    lcu, 0"},
+				{"hex": "8020", "instruction": "push   block"},
+				{"hex": "A0C1", "instruction": "mov    isr, x"},
+				{"hex": "8020", "instruction": "push   block"},
+				{"hex": "A0C7", "instruction": "mov    isr, osr"},
+				{"hex": "8020", "instruction": "push   block"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

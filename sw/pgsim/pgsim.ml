@@ -5,7 +5,8 @@
    Section numbers are cited next to every rule that is not obvious. Where the datasheet
    is silent or ambiguous, the choice is marked AMBIGUITY and listed in sw/pgsim/README.md.
 
-   Not modelled in this block: LCU (in lcu, mov ..., crc, set lcu raise), the host link,
+   The LCU (block 5, lcu.md) is modelled when the block is created with ~lcu:true; without it
+   its words (in lcu, mov ..., crc, set lcu) are illegal. Not modelled: the host link,
    IO direction and output-only pad rules (DESIGN.md 5), INLINE_OUT_EN / OUT_EN_SEL, EXT
    and PAGE, the pad-level FSTAT/FDEBUG pin-direction details. *)
 
@@ -218,14 +219,52 @@ type stall =
   | Stall_wait_pin (* WAIT PIN *)
   | Stall_wait_irq (* WAIT IRQ, datasheet 3.4.3.2 *)
   | Stall_irq_wait (* IRQ wait: flag raised, waiting for the host to clear it, 3.4.9.2 *)
+  | Stall_lcu (* IN LCU with fewer staged bits than its count (lcu.md 4.3), reason 8 *)
 
 type latch =
   | No_latch
   | Exec_latch of int (* from OUT EXEC / MOV EXEC (datasheet 3.5.7) *)
   | Host_latch of int (* written to SMx_INSTR *)
 
+(* The Line Coding Unit of one SM (lcu.md 4.0). Fields are grouped as the contract groups
+   them. [cfg] is LCU_CFG[23:0]; [en] holds CRC_EN (bit 0), STUFF_EN (1), TXCODE_EN (2) and
+   RX_EN (3). *)
+type lcu =
+  { mutable lcfg : int
+  ; mutable en : int
+  ; mutable poly : int
+  ; mutable rxcfg : int
+  ; mutable cut1 : bool (* cut 1 (lcu.md 9): PERIOD 12.4, 17-bit P *)
+  ; mutable cut2 : bool (* cut 2 (lcu.md 9): no Manchester receiver *)
+  ; mutable crc : int
+  ; mutable tx_run_v : int
+  ; mutable tx_run_len : int
+  ; mutable tx_level : int
+  ; mutable tx_half : int (* 0 = first half, 1 = second *)
+  ; mutable tx_bit : int
+  ; mutable tx_bit_stuff : int
+  ; mutable stuff_out : bool (* the instruction in progress is a stuff-bit OUT (R5, lcu.md 4.4) *)
+  ; mutable rx_prev_in : int
+  ; mutable p : int (* DPLL phase, 21 bits, 1/16 cycle *)
+  ; mutable sampled : int
+  ; mutable rx_level : int
+  ; mutable rx_run_v : int
+  ; mutable rx_run_len : int
+  ; mutable t_cnt : int (* Manchester: cycles since the last accepted edge, 17 bits *)
+  ; mutable armed : int
+  ; mutable viol : int
+  ; mutable idle : int (* DPLL wraps since the last edge, saturating at 31 (lcu.md ruling 13) *)
+  ; mutable stage : int
+  ; mutable stage_n : int
+  ; mutable err : int
+  ; mutable pend_en : int (* enable bits written by a SET LCU this cycle, -1 for none *)
+  ; mutable pend_clr : bool (* a SET LCU with CLR this cycle *)
+  }
+
 type sm =
   { index : int
+  ; lcu_on : bool (* the [lcu] parameter (lcu.md 1) *)
+  ; lc : lcu
   ; mutable cfg : Config.t
   ; mutable enabled : bool
   ; mutable pc : int
@@ -272,6 +311,9 @@ type t =
     (* true: [ext] is the pad value the engines see, with no override by the pin's own
        output (chip.md 9.1). false: the block 2 pad rule (engine.md R1). *)
   ; hist : int array (* hist.(k) = pad level k cycles ago *)
+  ; virtual_pins : bool
+    (* true (the chip): pins 24 to 31 are the LCU's virtual pins, or 0 with lcu false.
+       false (an RP2040 or RP2350 PIO block): pins 24 to 31 are real GPIOs and pass through. *)
   }
 
 (* (tx depth, rx depth). Joining one direction gives it 8 entries and the other 0
@@ -280,12 +322,65 @@ let fifo_depths (c : Config.t) =
   if c.fjoin_tx then 8, 0 else if c.fjoin_rx then 0, 8 else 4, 4
 ;;
 
-let create () =
+let lcu_fresh ~init_ones =
+  ignore init_ones;
+  { lcfg = 0
+  ; en = 0
+  ; poly = 0
+  ; rxcfg = 0
+  ; cut1 = false
+  ; cut2 = false
+  ; crc = 0
+  ; tx_run_v = 0
+  ; tx_run_len = 0
+  ; tx_level = 1
+  ; tx_half = 0
+  ; tx_bit = 0
+  ; tx_bit_stuff = 0
+  ; stuff_out = false
+  ; rx_prev_in = 0
+  ; p = 0
+  ; sampled = 0
+  ; rx_level = 1
+  ; rx_run_v = 0
+  ; rx_run_len = 0
+  ; t_cnt = 0
+  ; armed = 1
+  ; viol = 0
+  ; idle = 0
+  ; stage = 0
+  ; stage_n = 0
+  ; err = 0
+  ; pend_en = -1
+  ; pend_clr = false
+  }
+;;
+
+(* Coverage counters (lcu.md 4, block 5 lockstep): how often each LCU behaviour is reached in this
+   model, read by the lockstep tests through [cov]. Indices follow [cov_names]. *)
+let cov_names =
+  [| "tx_outs_code0"; "tx_outs_code1"; "tx_outs_code2"; "tx_outs_code3"
+   ; "rx_bits_code0"; "rx_bits_code1"; "rx_bits_code2"; "rx_bits_code3"
+   ; "stuff_sent"; "stuff_removed"; "stuff_error"; "overrun"; "violation"; "idle_rise"; "se0_rise"
+   ; "in_lcu_1_8"; "in_lcu_9_16"; "in_lcu_17_31"; "in_lcu_32"; "in_lcu_autopush"; "clr"
+   ; "dbg_sel_7"; "dbg_sel_8"; "dbg_sel_9"; "dbg_sel_10" |]
+;;
+
+let cov = Array.make (Array.length cov_names) 0
+let cov_incr i = cov.(i) <- cov.(i) + 1
+let cov_prev_idle = Array.make 4 0
+let cov_prev_se0 = Array.make 4 0
+
+let create ?(lcu = false) ?(virtual_pins = true) ?(lcu_cut1 = false) ?(lcu_cut2 = false) () =
+  Array.fill cov_prev_idle 0 4 0;
+  Array.fill cov_prev_se0 0 4 0;
   let cfg = Config.reset in
   let tx_d, rx_d = fifo_depths cfg in
   let sms =
     Array.init 4 (fun index ->
       { index
+      ; lcu_on = lcu
+      ; lc = { (lcu_fresh ~init_ones:false) with cut1 = lcu_cut1; cut2 = lcu_cut2 }
       ; cfg
       ; enabled = false
       ; pc = 0
@@ -328,6 +423,7 @@ let create () =
   ; sync_bypass = 0
   ; pads_given = false
   ; hist = Array.make 4 0
+  ; virtual_pins
   }
 ;;
 
@@ -409,6 +505,375 @@ type outcome =
       }
 
 let done_ ?jump ?(delay_applies = true) ?exec () = Done { jump; delay_applies; exec }
+(* The Line Coding Unit (lcu.md). Field accessors read the start-of-cycle configuration; the
+   state updates of a cycle are applied in the order lcu.md 4 gives. *)
+
+let fld v lo n = (v lsr lo) land ((1 lsl n) - 1)
+let lc_tx_code lc = fld lc.lcfg 0 2
+let lc_nrzi_ones lc = fld lc.lcfg 2 1
+let lc_manch_inv lc = fld lc.lcfg 3 1
+let lc_tx_diff lc = fld lc.lcfg 4 1
+let lc_stuff_n lc = fld lc.lcfg 5 3
+let lc_stuff_same lc = fld lc.lcfg 8 1
+let lc_rx_code lc = fld lc.lcfg 9 2
+let lc_se0_en lc = fld lc.lcfg 11 1
+let lc_crc_dir lc = fld lc.lcfg 12 1
+let lc_crc_width lc = fld lc.lcfg 13 5 + 1
+let lc_crc_reflect lc = fld lc.lcfg 18 1
+let lc_init_ones lc = fld lc.lcfg 19 1
+let lc_resync lc = fld lc.lcfg 20 1
+let lc_idle_bits lc = fld lc.lcfg 21 3
+let lc_rx_pin lc = fld lc.rxcfg 0 5
+let lc_period lc = fld lc.rxcfg 8 20
+
+(* Enable bits: 0 CRC_EN, 1 STUFF_EN, 2 TXCODE_EN, 3 RX_EN. *)
+let lc_en lc k = (lc.en lsr k) land 1
+
+let sat7 n = if n > 7 then 7 else n
+let sat17 n = if n > 0x1FFFF then 0x1FFFF else n
+
+(* The bits of the CRC register in use (lcu.md 5). *)
+let lc_window lc =
+  let w = lc_crc_width lc in
+  if lc_crc_reflect lc = 1 then mask w else m32 land lnot (mask (32 - w))
+;;
+
+let lc_init lc = if lc_init_ones lc = 1 then lc_window lc else 0
+
+(* The low [n] bits of [x] in reverse order (lcu.md 4.3, left IN_SHIFTDIR). *)
+let rev_low n x =
+  let r = ref 0 in
+  for i = 0 to n - 1 do
+    r := !r lor (((x lsr i) land 1) lsl (n - 1 - i))
+  done;
+  !r
+;;
+
+
+(* One CRC step with data bit [d] (lcu.md 5). *)
+let crc_step lc d =
+  let win = lc_window lc in
+  if lc_crc_reflect lc = 1
+  then (
+    let fb = d lxor (lc.crc land 1) in
+    lc.crc <- (lc.crc lsr 1) lxor (if fb = 1 then lc.poly else 0) land win)
+  else (
+    let fb = d lxor ((lc.crc lsr 31) land 1) in
+    lc.crc <- ((lc.crc lsl 1) land m32) lxor (if fb = 1 then lc.poly else 0) land win)
+;;
+
+(* A stuffing run after a data bit [d] (lcu.md 4.5). *)
+let run_data ~same (v, len) d =
+  if same = 0
+  then if d = 1 then 1, sat7 (len + 1) else 0, 0
+  else if len > 0 && d = v
+  then v, sat7 (len + 1)
+  else d, 1
+;;
+
+(* The run after a stuff bit [d] (lcu.md 4.5). *)
+let run_stuff ~same d = if same = 0 then 0, 0 else d, 1
+
+(* Stuffing is active: STUFF_EN and N > 0 (lcu.md 4.5). *)
+let stuff_active lc = lc_en lc 1 = 1 && lc_stuff_n lc > 0
+let tx_stuff_due lc = stuff_active lc && lc.tx_run_len >= lc_stuff_n lc
+
+(* The stuff bit that a TX run takes (lcu.md 4.5). *)
+let stuff_value lc = if lc_stuff_same lc = 1 then 1 - lc.tx_run_v else 0
+
+(* A coded line level, written as a raw OUT writes its data (lcu.md 4.4). With TX_DIFF, the
+   pin above OUT_BASE gets the complement, replacing what the OUT wrote to it. *)
+let write_coded (c : Config.t) lc (bodyw : pinw) level =
+  if lc.stuff_out && (lc_tx_code lc <> 2 || lc.tx_half = 1) then cov_incr 8;
+  add_lvl bodyw (group_mask c.out_base c.out_count) (place c.out_base c.out_count level);
+  if lc_tx_diff lc = 1
+  then (
+    let p = (c.out_base + 1) land 31 in
+    add_lvl bodyw (1 lsl p) (if level = 0 then 1 lsl p else 0))
+;;
+
+(* R5 for a consuming OUT (datasheet 3.5.4.2): [Some outcome] if the OUT stalls, after a
+   refill if one was possible. [None] if it may shift. *)
+let osr_gate sm =
+  let c = sm.cfg in
+  if c.autopull && sm.osr_count >= c.pull_thresh
+  then (
+    (if Fifo.empty sm.tx
+     then sm.txstall <- true
+     else (
+       match Fifo.pop sm.tx with
+       | Some w ->
+         sm.osr <- w;
+         sm.osr_count <- 0
+       | None -> ()));
+    Some (Stalled Stall_autopull))
+  else None
+;;
+
+(* The bit the next shift takes: bit 0 for a right shift, bit 31 for a left shift. *)
+let osr_peek sm =
+  let c = sm.cfg in
+  if c.out_right then sm.osr land 1 else (sm.osr lsr 31) land 1
+;;
+
+(* Shift one bit out of the OSR, with R5's refill at the threshold, and return it. *)
+let osr_take sm =
+  let c = sm.cfg in
+  let value = osr_peek sm in
+  let osr' = if c.out_right then sm.osr lsr 1 else (sm.osr lsl 1) land m32 in
+  let count' = min 32 (sm.osr_count + 1) in
+  if c.autopull && count' >= c.pull_thresh && not (Fifo.empty sm.tx)
+  then (
+    match Fifo.pop sm.tx with
+    | Some w ->
+      sm.osr <- w;
+      sm.osr_count <- 0
+    | None -> ())
+  else (
+    sm.osr <- osr';
+    sm.osr_count <- count');
+  value
+;;
+
+(* A coded OUT PINS, 1 (lcu.md 4.4). The line, the TX run and the TX CRC follow the code in
+   force; a stuff-bit OUT never stalls and never shifts the OSR (ruling 3). *)
+let coded_out sm ~(bodyw : pinw) : outcome =
+  let c = sm.cfg in
+  let lc = sm.lc in
+  let same = lc_stuff_same lc in
+  let inv = lc_manch_inv lc in
+  let due = tx_stuff_due lc in
+  let txcrc_on = lc_en lc 0 = 1 && lc_crc_dir lc = 0 in
+  let tx_run_update ~stuff b =
+    if stuff_active lc
+    then (
+      let v, l =
+        if stuff then run_stuff ~same b else run_data ~same (lc.tx_run_v, lc.tx_run_len) b
+      in
+      lc.tx_run_v <- v;
+      lc.tx_run_len <- l)
+  in
+  (* NRZI: a 0 toggles with NRZI_ONES = 0 (USB), a 1 with NRZI_ONES = 1. *)
+  let nrzi_level b =
+    if b = lc_nrzi_ones lc then lc.tx_level <- 1 - lc.tx_level;
+    lc.tx_level
+  in
+  match lc_tx_code lc with
+  | 2 ->
+    if lc.tx_half = 0
+    then
+      if due
+      then (
+        (* First half of a stuff bit. *)
+        let b = stuff_value lc in
+        lc.tx_bit <- b;
+        lc.tx_bit_stuff <- 1;
+        lc.tx_half <- 1;
+        lc.stuff_out <- true;
+        write_coded c lc bodyw (1 - (b lxor inv));
+        done_ ())
+      else (
+        match osr_gate sm with
+        | Some o -> o
+        | None ->
+          (* First half of a data bit: the bit is peeked, not shifted. *)
+          let b = osr_peek sm in
+          lc.tx_bit <- b;
+          lc.tx_bit_stuff <- 0;
+          lc.tx_half <- 1;
+          lc.stuff_out <- false;
+          write_coded c lc bodyw (1 - (b lxor inv));
+          done_ ())
+    else (
+      (* Second half: the bit of the first half. *)
+      let b = lc.tx_bit in
+      if lc.tx_bit_stuff = 1
+      then (
+        lc.tx_half <- 0;
+        lc.stuff_out <- true;
+        write_coded c lc bodyw (b lxor inv);
+        tx_run_update ~stuff:true b;
+        done_ ())
+      else (
+        match osr_gate sm with
+        | Some o -> o
+        | None ->
+          ignore (osr_take sm);
+          lc.tx_half <- 0;
+          lc.stuff_out <- false;
+          write_coded c lc bodyw (b lxor inv);
+          tx_run_update ~stuff:false b;
+          if txcrc_on then crc_step lc b;
+          done_ ()))
+  | code ->
+    (* NRZ (0 and 3) and NRZI (1). *)
+    let stuff_out_b b =
+      let level = if code = 1 then nrzi_level b else b in
+      lc.stuff_out <- true;
+      write_coded c lc bodyw level;
+      tx_run_update ~stuff:true b;
+      done_ ()
+    in
+    if due
+    then stuff_out_b (stuff_value lc)
+    else (
+      match osr_gate sm with
+      | Some o -> o
+      | None ->
+        let b = osr_take sm in
+        let level = if code = 1 then nrzi_level b else b in
+        lc.stuff_out <- false;
+        write_coded c lc bodyw level;
+        tx_run_update ~stuff:false b;
+        if txcrc_on then crc_step lc b;
+        done_ ())
+;;
+
+(* A raw OUT PINS, 1 that proceeds also feeds the TX CRC (lcu.md 4.4, ruling 9). *)
+let raw_crc_out lc value =
+  if lc_en lc 0 = 1 && lc_crc_dir lc = 0 then crc_step lc value
+;;
+
+(* Delivery of a decoded RX bit [d] (lcu.md 4.6): unstuff, then CRC, then staging. *)
+let rx_deliver lc d =
+  cov_incr (4 + lc_rx_code lc);
+  let stuffing = stuff_active lc in
+  let n = lc_stuff_n lc in
+  if stuffing && lc.rx_run_len >= n
+  then (
+    (* A stuff bit: dropped. It must be the complement (STUFF_SAME 0) or the NOT of the run
+       value (STUFF_SAME 1). *)
+    let expected = if lc_stuff_same lc = 0 then 0 else 1 - lc.rx_run_v in
+    cov_incr 9;
+    if d <> expected then (lc.err <- 1; cov_incr 10);
+    let v, l = run_stuff ~same:(lc_stuff_same lc) d in
+    lc.rx_run_v <- v;
+    lc.rx_run_len <- l)
+  else (
+    if stuffing
+    then (
+      let v, l = run_data ~same:(lc_stuff_same lc) (lc.rx_run_v, lc.rx_run_len) d in
+      lc.rx_run_v <- v;
+      lc.rx_run_len <- l);
+    if lc_en lc 0 = 1 && lc_crc_dir lc = 1 then crc_step lc d;
+    if lc.stage_n >= 32
+    then (lc.err <- 1; cov_incr 11)
+    else (
+      lc.stage <- lc.stage lor (d lsl lc.stage_n);
+      lc.stage_n <- lc.stage_n + 1))
+;;
+
+(* The RX chain of one cycle (lcu.md 4.6). [s] is the input level s(k) of RX_PIN. It runs
+   only while RX_EN is set, but [rx_prev_in] always follows the input. *)
+let rx_chain lc ~s =
+  let edge = s <> lc.rx_prev_in in
+  if lc_en lc 3 = 1
+  then (
+    (* The DPLL runs in every RX mode (lcu.md 4.6). NRZ and NRZI decode its samples;
+       Manchester discards them and uses its wraps for the idle count. *)
+    let per = lc_period lc in
+    (* P is 21 bits, 17 under cut 1 (lcu.md 4.6, 9). *)
+    let pmask = if lc.cut1 then (1 lsl 17) - 1 else (1 lsl 21) - 1 in
+    let h = per lsr 1 in
+    let pe, se = if lc_resync lc = 1 && edge then 0, 0 else lc.p, lc.sampled in
+    let sample = se = 0 && pe >= h in
+    let se = if sample then 1 else se in
+    let pn = (pe + 16) land pmask in
+    let wrap = pn >= per in
+    let pn, se = if wrap then pn - per, 0 else pn, se in
+    lc.p <- pn land pmask;
+    lc.sampled <- se;
+    let rc = lc_rx_code lc in
+    (* Cut 2 (lcu.md 9): RX_CODE 2 decodes exactly as NRZ, so no Manchester branch. *)
+    let rc = if rc = 2 && lc.cut2 then 0 else rc in
+    if rc = 2
+    then (
+      (* Manchester: an accepted edge is a mid-bit edge. *)
+      let inv = lc_manch_inv lc in
+      let accepted = lc.armed = 1 || 64 * lc.t_cnt > 3 * per in
+      if edge && accepted
+      then (
+        rx_deliver lc (s lxor inv);
+        lc.t_cnt <- 1;
+        lc.armed <- 0;
+        lc.viol <- 0)
+      else if lc.armed = 0 && 64 * lc.t_cnt >= 5 * per
+      then (
+        lc.viol <- 1;
+        cov_incr 12;
+        lc.armed <- 1)
+      else lc.t_cnt <- sat17 (lc.t_cnt + 1))
+    else if sample
+    then (
+      (* NRZ and NRZI: the sample is decoded. *)
+      let r = s in
+      let d =
+        if rc <> 1
+        then r
+        else if lc_nrzi_ones lc = 0
+        then Bool.to_int (r = lc.rx_level)
+        else Bool.to_int (r <> lc.rx_level)
+      in
+      lc.rx_level <- r; (* lcu.md 4.6, ruling 16: every NRZ and NRZI sample *)
+      rx_deliver lc d);
+    (* Idle count (lcu.md 4.6): DPLL wraps since the last edge, saturating at 31. *)
+    lc.idle <- (if edge then 0 else if wrap then min 31 (lc.idle + 1) else lc.idle));
+  lc.rx_prev_in <- s
+;;
+
+
+(* CLR (lcu.md 4.0): resets the state the contract lists. The configuration, the enables
+   and [rx_prev_in] stay. *)
+let lcu_clear lc =
+  cov_incr 20;
+  lc.crc <- lc_init lc;
+  lc.tx_run_v <- 0;
+  lc.tx_run_len <- 0;
+  lc.rx_run_v <- 0;
+  lc.rx_run_len <- 0;
+  lc.tx_level <- 1;
+  lc.tx_half <- 0;
+  lc.tx_bit <- 0;
+  lc.tx_bit_stuff <- 0;
+  lc.rx_level <- 1;
+  lc.p <- 0;
+  lc.sampled <- 0;
+  lc.t_cnt <- 0;
+  lc.armed <- 1;
+  lc.viol <- 0;
+  lc.idle <- 0;
+  lc.stage <- 0;
+  lc.stage_n <- 0;
+  lc.err <- 0
+;;
+
+(* The virtual pins 24 to 28 of an LCU (lcu.md 4.7), bit j = pin 24+j, as seen at the start of
+   the cycle whose input vector is [synced]. Pins 29 to 31 are 0. *)
+let lcu_virtual_pins lc ~synced =
+  let inp p = if p >= 24 then 0 else bit synced p in
+  let rxp = lc_rx_pin lc in
+  let s = inp rxp
+  and s' = inp ((rxp + 1) land 31) in
+  let se0 = lc_se0_en lc = 1 && s = 0 && s' = 0 in
+  let bitrdy = lc.stage_n >= 1 in
+  let idle =
+    lc_en lc 3 = 1 && (lc.viol = 1 || lc.idle >= (lc_idle_bits lc + 1) * 2)
+  in
+  let stuffdue = lc_en lc 2 = 1 && tx_stuff_due lc && (lc_tx_code lc <> 2 || lc.tx_half = 0) in
+  Bool.to_int se0
+  lor (Bool.to_int bitrdy lsl 1)
+  lor (lc.err lsl 2)
+  lor (Bool.to_int idle lsl 3)
+  lor (Bool.to_int stuffdue lsl 4)
+;;
+
+(* LCU_CFG as read (lcu.md 2): the configuration, the enables, and pins 24 to 27. *)
+let lcu_cfg_read lc ~synced =
+  (lc.lcfg land 0xFFFFFF)
+  lor (lc.en lsl 24)
+  lor ((lcu_virtual_pins lc ~synced land 0xF) lsl 28)
+;;
+
 
 (* Writes made by one instruction: body (OUT/SET/MOV) and side-set are kept apart because
    side-set wins on the same pin (datasheet 3.5.6). *)
@@ -456,9 +921,10 @@ let body sm ins ~src ~synced ~irq_snap ~(bodyw : pinw) ~(setw : int ref) ~(clrw 
        else Stalled Stall_wait_irq)
   | Isa.In { source; bit_count = n; _ } ->
     (match (source : Isa.in_source) with
-     | In_lcu -> done_ () (* unreachable: [attempt] runs LCU words as Illegal (R12) *)
      | In_status -> done_ () (* not reached: is_legal is false, handled by the caller *)
+     | In_lcu when sm.lc.stage_n < n -> Stalled Stall_lcu (* lcu.md 4.3: reason 8, no flag *)
      | _ ->
+       let lc = sm.lc in
        let v =
          match source with
          | In_pins -> rotr32 synced c.in_base
@@ -467,7 +933,8 @@ let body sm ins ~src ~synced ~irq_snap ~(bodyw : pinw) ~(setw : int ref) ~(clrw 
          | In_null -> 0
          | In_isr -> sm.isr
          | In_osr -> sm.osr
-         | In_lcu | In_status -> assert false
+         | In_lcu -> if c.in_right then lc.stage else rev_low n lc.stage
+         | In_status -> assert false
        in
        let new_count = min 32 (sm.isr_count + n) in
        (* An autopush that would hit a full RX FIFO stalls before anything changes
@@ -486,13 +953,27 @@ let body sm ins ~src ~synced ~irq_snap ~(bodyw : pinw) ~(setw : int ref) ~(clrw 
          in
          if c.autopush && new_count >= thr_push
          then (
+           if source = In_lcu then cov_incr 19;
            Fifo.push sm.rx isr';
            sm.isr <- 0;
            sm.isr_count <- 0)
          else (
            sm.isr <- isr';
            sm.isr_count <- new_count);
+         (match source with
+          | In_lcu ->
+            cov_incr (if n <= 8 then 15 else if n <= 16 then 16 else if n <= 31 then 17 else 18);
+            (* The n bits leave the staging register (lcu.md 4.3). *)
+            lc.stage <- lc.stage lsr n;
+            lc.stage_n <- lc.stage_n - n
+          | _ -> ());
          done_ ()))
+  | Isa.Out { dest = Out_pins; bit_count = 1; _ } when sm.lcu_on && lc_en sm.lc 2 = 1 ->
+    (match coded_out sm ~bodyw with
+     | Done _ as o ->
+       cov_incr (lc_tx_code sm.lc);
+       o
+     | o -> o)
   | Isa.Out { dest; bit_count = n; _ } ->
     if c.autopull && sm.osr_count >= thr_pull
     then (
@@ -545,6 +1026,10 @@ let body sm ins ~src ~synced ~irq_snap ~(bodyw : pinw) ~(setw : int ref) ~(clrw 
       else (
         sm.osr <- osr';
         sm.osr_count <- count');
+      (* A raw OUT PINS, 1 that proceeds feeds the TX CRC too (lcu.md 4.4, ruling 9). *)
+      (match dest with
+       | Out_pins when n = 1 && sm.lcu_on -> raw_crc_out sm.lc value
+       | _ -> ());
       Done { jump = !jump; delay_applies = !delay_applies; exec = !exec })
   | Isa.Push { if_full; block; _ } ->
     if if_full && sm.isr_count < thr_push
@@ -602,7 +1087,7 @@ let body sm ins ~src ~synced ~irq_snap ~(bodyw : pinw) ~(setw : int ref) ~(clrw 
       | Ms_x -> sm.x
       | Ms_y -> sm.y
       | Ms_null -> 0
-      | Ms_crc -> 0 (* unreachable: [attempt] runs LCU words as Illegal (R12) *)
+      | Ms_crc -> sm.lc.crc
       | Ms_status -> status_word
       | Ms_isr -> sm.isr
       | Ms_osr -> sm.osr
@@ -680,7 +1165,11 @@ let body sm ins ~src ~synced ~irq_snap ~(bodyw : pinw) ~(setw : int ref) ~(clrw 
      | Set_y ->
        sm.y <- data;
        done_ ()
-     | Set_lcu -> done_ () (* unreachable: [attempt] runs LCU words as Illegal (R12) *))
+     | Set_lcu ->
+       (* lcu.md 4.1: the enables and CLR take effect at the end of the cycle. *)
+       sm.lc.pend_en <- data land 0xF;
+       if data land 0x10 <> 0 then sm.lc.pend_clr <- true;
+       done_ ())
 ;;
 
 (* Execute [word] for one attempt. [src] says where it came from, which decides the PC and
@@ -703,9 +1192,10 @@ let lcu_word = function
 let attempt sm ~src ~word ~synced ~irq_snap ~bodyw ~sidew ~setw ~clrw =
   let c = sm.cfg in
   let ins = Isa.decode word in
-  (* The LCU extension words (in lcu, mov ..., crc, set lcu) are not modelled until block 5.
+  (* The LCU extension words (in lcu, mov ..., crc, set lcu) are modelled only with the LCU (block 5).
      They run as a NOP and set ILLEGAL, as reserved words do (R12). *)
-  let legal = Isa.is_legal ins && not (lcu_word ins) in
+  (* With lcu = false the three LCU words stay reserved (R12). *)
+  let legal = Isa.is_legal ins && (sm.lcu_on || not (lcu_word ins)) in
   if not legal then sm.illegal <- true;
   let ds = delay_side_of ins in
   let host = src = Host in
@@ -716,8 +1206,10 @@ let attempt sm ~src ~word ~synced ~irq_snap ~bodyw ~sidew ~setw ~clrw =
   let first = not (if latched then sm.host_side_done else sm.side_done) in
   let side, delay = split_side c ds in
   let ins_body = if legal then ins else Isa.Illegal word in
-  let is_out = match ins with Isa.Out _ -> true | _ -> false in
+  (* A stuff-bit OUT counts as a non-OUT tick for R5 (lcu.md 4.4, ruling 3). *)
+  sm.lc.stuff_out <- false;
   let outcome = body sm ins_body ~src ~synced ~irq_snap ~bodyw ~setw ~clrw in
+  let is_out = (match ins with Isa.Out _ -> true | _ -> false) && not sm.lc.stuff_out in
   (* Side-set is applied on the first attempt, even if the instruction stalls
      (datasheet 3.2.4 note, 3.5.1). It is written after the body, so it wins on a pin. *)
   (match side with
@@ -861,6 +1353,11 @@ module Host_op = struct
         ; data : int
         }
     | Step of int (* SM mask: one STEP pulse, engine.md R16 *)
+    | Lcu_write of
+        { mask : int (* SM mask, bit n for SM n *)
+        ; reg : int (* 0 LCU_CFG, 1 LCU_POLY, 2 LCU_RXCFG, 3 LCU_CRC *)
+        ; data : int
+        } (* lcu.md 3: one shared write port *)
 end
 
 type step_result =
@@ -961,6 +1458,15 @@ let step_ex ?(host = []) t =
   t.hist.(1) <- t.hist.(0);
   t.hist.(0) <- pad;
   let synced = synced t in
+  (* Virtual pins 24 to 28 of each LCU, at the start of the cycle (lcu.md 4.7). *)
+  let virt = Array.map (fun sm -> if sm.lcu_on then lcu_virtual_pins sm.lc ~synced else 0) t.sms in
+  Array.iteri
+    (fun i v ->
+      if v land 1 <> 0 && cov_prev_se0.(i) = 0 then cov_incr 14;
+      if v land 8 <> 0 && cov_prev_idle.(i) = 0 then cov_incr 13;
+      cov_prev_se0.(i) <- v land 1;
+      cov_prev_idle.(i) <- (v lsr 3) land 1)
+    virt;
   let irq_snap = t.irq in
   (* F7 compares the IMEM write address with the fetch address at the start of the cycle. *)
   let fetch0 = Array.map fetch_addr t.sms in
@@ -983,6 +1489,7 @@ let step_ex ?(host = []) t =
   let instrs = ref [] in
   let imem = ref [] in
   let step_now = ref 0 in
+  let lcu_w = ref None in
   let pushed = Array.make 4 false in
   let popped = Array.make 4 false in
   List.iter
@@ -1017,6 +1524,9 @@ let step_ex ?(host = []) t =
       | Fdebug_set m -> fd_set := !fd_set lor m
       | Fifo_flush m -> flush := !flush lor (m land 0xF)
       | Imem_write { addr; data } -> imem := (addr land 63, data land 0xFFFF) :: !imem
+    | Lcu_write { mask; reg; data } ->
+      if !lcu_w <> None then invalid_arg "pgsim: two LCU writes in one cycle";
+      lcu_w := Some (mask land 0xF, reg land 3, data land m32)
     | Step m -> step_now := !step_now lor (m land 0xF))
     host;
   (* F8: a change of PAGE since the previous cycle abandons the IMEM instruction in progress. Its
@@ -1041,7 +1551,22 @@ let step_ex ?(host = []) t =
       let tick = if sm.halted then sm.step_flop else tick in
       let bodyw = pinw_create () in
       let sidew = pinw_create () in
-      let kind = run_sm t sm ~tick ~synced ~irq_snap ~bodyw ~sidew ~setw ~clrw in
+      (* The input vector this SM sees: pins 24 to 31 are its LCU's virtual pins, or 0 with
+         lcu = false. *)
+      let synced_i =
+        if sm.lcu_on
+        then (synced land 0xFFFFFF) lor (virt.(i) lsl 24)
+        else if t.virtual_pins then synced land 0xFFFFFF
+        else synced
+      in
+      let kind = run_sm t sm ~tick ~synced:synced_i ~irq_snap ~bodyw ~sidew ~setw ~clrw in
+      (* The RX chain (lcu.md 4.6) runs after the instruction, which may have taken or
+         dropped staged bits this cycle. *)
+      if sm.lcu_on
+      then (
+        let rxp = lc_rx_pin sm.lc in
+        let s = if rxp >= 24 then 0 else bit synced rxp in
+        rx_chain sm.lc ~s);
       autopull_after_non_out sm kind;
       (* OUT_STICKY (datasheet 3.7): the last OUT, SET or MOV pin write is kept, forced
          writes included. It is asserted only while the SM is enabled, in the cycles that
@@ -1085,6 +1610,27 @@ let step_ex ?(host = []) t =
   (* SM_RESTART (H3) overrides what the SM did in this cycle, then an INSTR write is latched
      (H7). CLKDIV_RESTART (H4) sets the phase to 0 after this cycle's tick. *)
   restart_sms t !restart;
+  (* LCU end of cycle (lcu.md 2, 4.1, 4.0): CLR, then the enables of a SET LCU, then a host
+     register write, which wins over CLR for the CRC. Config and CRC writes use the
+     start-of-cycle configuration for everything above, which they only follow here. *)
+  Array.iteri
+    (fun i sm ->
+      if sm.lcu_on
+      then (
+        let lc = sm.lc in
+        if lc.pend_clr then lcu_clear lc;
+        if lc.pend_en >= 0 then lc.en <- lc.pend_en;
+        lc.pend_clr <- false;
+        lc.pend_en <- -1;
+        match !lcu_w with
+        | Some (mask, reg, data) when bit mask i = 1 ->
+          (match reg with
+           | 0 -> lc.lcfg <- data land 0xFFFFFF
+           | 1 -> lc.poly <- data
+           | 2 -> lc.rxcfg <- data land (if lc.cut1 then 0x00FFFF1F else 0x0FFFFF1F)
+           | _ -> lc.crc <- data land lc_window lc)
+        | _ -> ()))
+    t.sms;
   for i = 0 to 3 do
     if bit !clk_restart i = 1 then t.sms.(i).acc <- 0
   done;
@@ -1295,6 +1841,7 @@ let stall_code = function
   | Stall_wait_pin -> 5
   | Stall_wait_irq -> 6
   | Stall_irq_wait -> 7
+  | Stall_lcu -> 8
 ;;
 
 let stall_name = function
@@ -1306,6 +1853,7 @@ let stall_name = function
   | Stall_wait_pin -> "wait_pin"
   | Stall_wait_irq -> "wait_irq"
   | Stall_irq_wait -> "irq_wait"
+  | Stall_lcu -> "lcu"
 ;;
 
 let debug t i =
@@ -1358,3 +1906,57 @@ let dbg_cnt t i =
   lor ((d.delay land 31) lsl 16)
   lor (d.stall_code lsl 24)
 ;;
+
+(* The LCU registers as a bus read returns them (lcu.md 2), for SM [i] and register [reg]:
+   0 LCU_CFG, 1 LCU_POLY, 2 LCU_RXCFG, 3 LCU_CRC. The read is at the start of the cycle the
+   next {!step} runs, so the virtual pins are those of that cycle (lcu.md 4.7). 0 with
+   lcu = false. *)
+let lcu_reg t i reg =
+  let sm = host_sm t i in
+  if not sm.lcu_on
+  then 0
+  else (
+    let lc = sm.lc in
+    match reg with
+    | 0 ->
+      (* The input vector of the next step: the pads of two and four cycles ago (engine.md
+         R1); the virtual pins do not pass the synchroniser. *)
+      let synced_next = ((t.hist.(0) land t.sync_bypass) lor (t.hist.(2) land lnot t.sync_bypass)) land m32 in
+      lcu_cfg_read lc ~synced:synced_next
+    | 1 -> lc.poly
+    | 2 -> lc.rxcfg
+    | _ -> lc.crc)
+;;
+
+(* The dbg_lcu_* ports of SM [i] (lcu.md 3), at the start of the cycle: flags, stage, P, T and
+   the idle count. 0 with lcu = false. *)
+let lcu_dbg t i =
+  let sm = host_sm t i in
+  if not sm.lcu_on
+  then 0, 0, 0, 0, 0
+  else (
+    let lc = sm.lc in
+    let flags =
+      lc.stage_n land 63
+      lor (lc.rx_run_len lsl 6)
+      lor (lc.rx_run_v lsl 9)
+      lor (lc.tx_run_len lsl 10)
+      lor (lc.tx_run_v lsl 13)
+      lor (lc.tx_level lsl 14)
+      lor (lc.tx_half lsl 15)
+      lor (lc.tx_bit lsl 16)
+      lor (lc.tx_bit_stuff lsl 17)
+      lor (lc.rx_level lsl 18)
+      lor (lc.sampled lsl 19)
+      lor (lc.armed lsl 20)
+      lor (lc.viol lsl 21)
+      lor (lc.rx_prev_in lsl 22)
+      lor (lc.err lsl 23)
+    in
+    flags, lc.stage, lc.p, lc.t_cnt, lc.idle)
+;;
+
+(* dbg_word for dbg_sel 7 to 10 (engine.md 3, lcu.md 3): the LCU register words. *)
+let lcu_dbg_word t i sel =
+  if sel >= 7 && sel <= 10 then cov_incr (21 + sel - 7);
+  if sel >= 7 && sel <= 10 then lcu_reg t i (sel - 7) else 0

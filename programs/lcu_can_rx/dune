@@ -1,0 +1,17 @@
+; Checks for lcu_can_rx (see NOTES.md in lcu_can_tx/). `dune test --root .` runs them.
+; The loopback of the pair, and the trace, are in sw/pgsim/test (test_lcu_programs).
+
+; 1. pgasm assembles lcu_can_rx.pio to the committed lcu_can_rx.json.
+(rule
+ (target lcu_can_rx.actual.json)
+ (deps lcu_can_rx.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} lcu_can_rx.pio))))
+
+(rule
+ (alias runtest)
+ (deps lcu_can_rx.json lcu_can_rx.actual.json)
+ (action
+  (diff lcu_can_rx.json lcu_can_rx.actual.json)))

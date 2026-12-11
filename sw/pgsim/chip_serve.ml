@@ -9,26 +9,49 @@ type server =
   ; cs_gap : int
   ; mutable ext_ui : int (** ui_in[4:0], the external level *)
   ; mutable ext_uio : int (** the external level of each uio pad *)
+  ; loop : bool (** --loop: the pads loop back inside the chip, see [drive] *)
+  ; mutable last : Chip.outputs option (** the previous cycle's outputs *)
   }
 
 let usage =
-  "pgsim chip-serve [--num-sms N] [--imem-depth D] [--sck-half H] [--cs-setup S] [--cs-gap G]\n\
-   commands: xfer HEX | run N | ext UI UIO | pads | cycle | quit"
+  "pgsim chip-serve [--num-sms N] [--imem-depth D] [--lcu] [--loop] [--sck-half H] [--cs-setup S] [--cs-gap G]\n\
+   commands: xfer HEX | run N | ext UI UIO | pads | cycle | quit\n\
+   --loop: uo_out[3] (pin 11) drives ui_in[4] (pin 20), and uio_out[5:4] (pins 5:4) drive\n\
+   uio_in[5:4] while uio_oe is set, every cycle, so a register read cannot freeze the bus"
 
-let create ~num_sms ~imem_depth ~sck_half ~cs_setup ~cs_gap =
-  { chip = Chip.create ~num_sms ~imem_depth ()
+let create ?(lcu = false) ?(loop = false) ~num_sms ~imem_depth ~sck_half ~cs_setup ~cs_gap () =
+  { chip = Chip.create ~num_sms ~imem_depth ~lcu ()
   ; sck_half
   ; cs_setup
   ; cs_gap
   ; ext_ui = 0
   ; ext_uio = 0
+  ; loop
+  ; last = None
   }
 ;;
 
 (* One cycle with the given SCK, MOSI and CS_N pins. Returns the chip's outputs of the cycle. *)
 let drive s ~sck ~mosi ~csn =
-  let ui_in = (csn lsl 7) lor (mosi lsl 6) lor (sck lsl 5) lor (s.ext_ui land 0x1F) in
-  Chip.step s.chip ~ui_in ~uio_ext:s.ext_uio
+  (* With --loop the pads read the chip's own outputs of the previous cycle: a driven pin reads
+     its output, as a wire to itself would. Pin 20 (ui_in[4]) reads pin 11 (uo_out[3]); pins 4
+     and 5 (uio_in[4:5]) read their uio_out where uio_oe is set. A pin nobody drives reads the
+     pull-up of a low-speed USB bus: D+ (pin 4) low, D- (pin 5) high, so a released bus is J.
+     The external level is not used for those pins in loop mode. *)
+  let ui_ext, uio_ext =
+    match s.last with
+    | Some o when s.loop ->
+      let ui = (s.ext_ui land 0x0F) lor (((o.Chip.uo_out lsr 3) land 1) lsl 4) in
+      let driven = o.Chip.uio_oe land 0x30 in
+      let pullup = 0x20 in (* D- high, D+ low *)
+      let uio = (s.ext_uio land lnot 0x30) lor (o.Chip.uio_out land driven) lor (pullup land 0x30 land lnot driven) in
+      ui, uio
+    | _ -> s.ext_ui land 0x1F, s.ext_uio
+  in
+  let ui_in = (csn lsl 7) lor (mosi lsl 6) lor (sck lsl 5) lor (ui_ext land 0x1F) in
+  let o = Chip.step s.chip ~ui_in ~uio_ext:uio_ext in
+  s.last <- Some o;
+  o
 ;;
 
 let idle_cycles s n =
@@ -134,6 +157,7 @@ let main ?(input = stdin) ?(output = stdout) (argv : string array) : int =
   (* The shipped chip (chip.md 3 and 8.1): 3 SMs and a 64-word IMEM in two pages. The 32-word
      build is --imem-depth 32, and 4 SMs is --num-sms 4. *)
   let num_sms = ref 3 and imem_depth = ref 64 and sck_half = ref 3 and cs_setup = ref 4 and cs_gap = ref 4 in
+  let lcu = ref false and loop = ref false in
   let rec opts = function
     | [] -> Ok ()
     | "--num-sms" :: v :: rest ->
@@ -148,6 +172,12 @@ let main ?(input = stdin) ?(output = stdout) (argv : string array) : int =
          imem_depth := d;
          opts rest
        | _ -> Error "--imem-depth takes 32 or 64")
+    | "--lcu" :: rest ->
+      lcu := true;
+      opts rest
+    | "--loop" :: rest ->
+      loop := true;
+      opts rest
     | "--sck-half" :: v :: rest ->
       (match int_of_string_opt v with
        | Some n when n >= 1 ->
@@ -175,8 +205,8 @@ let main ?(input = stdin) ?(output = stdout) (argv : string array) : int =
     2
   | Ok () ->
     let s =
-      create ~num_sms:!num_sms ~imem_depth:!imem_depth ~sck_half:!sck_half ~cs_setup:!cs_setup
-        ~cs_gap:!cs_gap
+      create ~lcu:!lcu ~loop:!loop ~num_sms:!num_sms ~imem_depth:!imem_depth ~sck_half:!sck_half ~cs_setup:!cs_setup
+        ~cs_gap:!cs_gap ()
     in
     let rec loop () =
       match In_channel.input_line input with

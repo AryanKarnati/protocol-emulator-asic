@@ -47,6 +47,10 @@ let program_block b (p : out_prog) =
   Buffer.add_string b (sprintf "%s\"wrapTarget\": %d,\n" t p.wrap_target);
   Buffer.add_string b (sprintf "%s\"wrap\": %d,\n" t p.wrap);
   Buffer.add_string b (sprintf "%s\"origin\": %d,\n" t p.origin);
+  (* Polyglot .page: only when given, so pioasm programs keep pioasm's keys. *)
+  (match p.page with
+   | Some n -> Buffer.add_string b (sprintf "%s\"page\": %d,\n" t n)
+   | None -> ());
   Buffer.add_string b (sprintf "%s\"usedGPIORanges\": %d,\n" t p.used_gpio);
   symbols_block b ~prefix:t ~key:"publicSymbols" p.public_syms;
   symbols_block b ~prefix:t ~key:"publicLabels" p.public_labels;
@@ -114,6 +118,18 @@ let program_block b (p : out_prog) =
   (match p.clock with
    | Some (i, f) -> Buffer.add_string b (sprintf "%s\"clockDiv\": {\"int\": %d, \"frac\": %d},\n" t i f)
    | None -> Buffer.add_string b (sprintf "%s\"clockDiv\": null,\n" t));
+  (* Polyglot .lcu: the register values for the LCU of this SM (docs/lcu.md 2). *)
+  (match p.lcu with
+   | Some r ->
+     Buffer.add_string
+       b
+       (sprintf
+          "%s\"lcu\": {\"LCU_CFG\": %d, \"LCU_POLY\": %d, \"LCU_RXCFG\": %d},\n"
+          t
+          r.cfg
+          r.poly
+          r.rxcfg)
+   | None -> ());
   Buffer.add_string b (sprintf "%s\"instructions\": [\n" t);
   Buffer.add_string
     b

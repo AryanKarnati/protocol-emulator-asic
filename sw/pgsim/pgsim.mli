@@ -84,6 +84,7 @@ type stall =
   | Stall_wait_pin (** WAIT PIN *)
   | Stall_wait_irq (** WAIT IRQ *)
   | Stall_irq_wait (** IRQ instruction waiting for the host to clear its flag *)
+  | Stall_lcu (** IN LCU with fewer staged bits than its count (lcu.md 4.3), reason 8 *)
 
 (** The pending instruction slot. *)
 type latch =
@@ -91,8 +92,41 @@ type latch =
   | Exec_latch of int (** from OUT EXEC or MOV EXEC *)
   | Host_latch of int (** written to SMx_INSTR *)
 
+type lcu =
+  { mutable lcfg : int
+  ; mutable en : int
+  ; mutable poly : int
+  ; mutable rxcfg : int
+  ; mutable cut1 : bool
+  ; mutable cut2 : bool
+  ; mutable crc : int
+  ; mutable tx_run_v : int
+  ; mutable tx_run_len : int
+  ; mutable tx_level : int
+  ; mutable tx_half : int (* 0 = first half, 1 = second *)
+  ; mutable tx_bit : int
+  ; mutable tx_bit_stuff : int
+  ; mutable stuff_out : bool (* the instruction in progress is a stuff-bit OUT (R5, lcu.md 4.4) *)
+  ; mutable rx_prev_in : int
+  ; mutable p : int (* DPLL phase, 21 bits, 1/16 cycle *)
+  ; mutable sampled : int
+  ; mutable rx_level : int
+  ; mutable rx_run_v : int
+  ; mutable rx_run_len : int
+  ; mutable t_cnt : int (* Manchester: cycles since the last accepted edge, 17 bits *)
+  ; mutable armed : int
+  ; mutable viol : int
+  ; mutable idle : int (* DPLL wraps since the last edge, saturating at 31 (lcu.md ruling 13) *)
+  ; mutable stage : int
+  ; mutable stage_n : int
+  ; mutable err : int
+  ; mutable pend_en : int (* enable bits written by a SET LCU this cycle, -1 for none *)
+  ; mutable pend_clr : bool (* a SET LCU with CLR this cycle *)
+  }
 type sm =
   { index : int
+  ; lcu_on : bool
+  ; lc : lcu
   ; mutable cfg : Config.t
   ; mutable enabled : bool
   ; mutable pc : int
@@ -138,10 +172,31 @@ type t =
     (** true: [ext] is the pad value the engines see, with no override by the pin's own output
         (chip.md 9.1). false: the block 2 pad rule. *)
   ; hist : int array
+  ; virtual_pins : bool
+    (** true (the chip, the default): pins 24 to 31 are the LCU's virtual pins, or 0 with lcu
+        false. false (an RP2040 or RP2350 PIO block, for the host co-simulation): pins 24 to 31
+        are real GPIOs and pass through. *)
   }
 
 (** A fresh block: reset state, empty IMEM, all SMs disabled. *)
-val create : unit -> t
+val create :
+  ?lcu:bool -> ?virtual_pins:bool -> ?lcu_cut1:bool -> ?lcu_cut2:bool -> unit -> t
+
+(** The LCU registers of SM [i] as a bus read gives them (lcu.md 2): reg 0 LCU_CFG (with the
+    enables and virtual pins 24 to 27), 1 LCU_POLY, 2 LCU_RXCFG, 3 LCU_CRC. 0 with lcu false. *)
+val lcu_reg : t -> int -> int -> int
+
+(** dbg_word of SM [i] for dbg_sel 7 to 10 (engine.md 3): the LCU register words. *)
+val lcu_dbg_word : t -> int -> int -> int
+
+(** Coverage counters of the model (block 5 lockstep): [cov.(i)] counts the events named by
+    [cov_names.(i)]. TX and RX codes count coded OUTs and RX-enabled cycles. Process-wide. *)
+val cov_names : string array
+
+val cov : int array
+
+(** dbg_lcu_flags, dbg_lcu_stage, dbg_lcu_p, dbg_lcu_t and dbg_lcu_i of SM [i] (lcu.md 3). *)
+val lcu_dbg : t -> int -> int * int * int * int * int
 
 (** Write words to IMEM from address 0. Words are masked to 16 bits. *)
 val load_program : t -> int list -> unit
@@ -176,6 +231,11 @@ module Host_op : sig
         ; data : int
         } (** H9, usable from the next cycle. The address is 6 bits (engine.md 9). *)
     | Step of int
+    | Lcu_write of
+        { mask : int
+        ; reg : int
+        ; data : int
+        } (** lcu.md 3: LCU register write, one per cycle, to the SMs in [mask] *)
       (** R16: one STEP pulse for the SMs in the mask (engine.md 10). It ticks a halted SM in the
           next cycle, if that SM is halted and enabled then, and is otherwise ignored. *)
 end

@@ -1,6 +1,6 @@
 (library
  (name pgsim_tests)
- (modules test_pgsim test_cli_irq test_cli_paths test_host test_directed test_block3 test_block4 test_chip)
+ (modules test_pgsim test_cli_irq test_cli_paths test_host test_directed test_block3 test_block4 test_chip test_lcu)
  (inline_tests
   (deps
    (source_tree ../../pgasm/test/corpus)
@@ -8,3 +8,91 @@
  (libraries polyglot_pgsim polyglot_isa yojson)
  (preprocess
   (pps ppx_expect)))
+
+; Loopback tests of the LCU protocol programs in programs/ (docs/protocols.md 3). The test
+; reads each program's JSON and config.json from programs/, so they are deps here.
+(executable
+ (name test_lcu_programs)
+ (modules test_lcu_programs)
+ (libraries polyglot_pgsim polyglot_isa yojson))
+
+(rule
+ (alias runtest)
+ (deps
+  ../../../programs/lcu_manch_tx/lcu_manch_tx.json
+  ../../../programs/lcu_manch_tx/lcu_manch_tx.config.json
+  ../../../programs/lcu_manch_rx/lcu_manch_rx.json
+  ../../../programs/lcu_manch_rx/lcu_manch_rx.config.json
+  ../../../programs/lcu_usb_tx/lcu_usb_tx.json
+  ../../../programs/lcu_usb_tx/lcu_usb_tx.config.json
+  ../../../programs/lcu_usb_rx/lcu_usb_rx.json
+  ../../../programs/lcu_usb_rx/lcu_usb_rx.config.json
+  ../../../programs/lcu_can_tx/lcu_can_tx.json
+  ../../../programs/lcu_can_tx/lcu_can_tx.config.json
+  ../../../programs/lcu_can_rx/lcu_can_rx.json
+  ../../../programs/lcu_can_rx/lcu_can_rx.config.json)
+ (action
+  (run ./test_lcu_programs.exe)))
+
+; The TX wire of the one-byte Manchester frame, against the committed trace.
+(rule
+ (target lcu_manch.actual.trace)
+ (deps
+  ../../../programs/lcu_manch_tx/lcu_manch_tx.json
+  ../../../programs/lcu_manch_tx/lcu_manch_tx.config.json
+  ../../../programs/lcu_manch_rx/lcu_manch_rx.json
+  ../../../programs/lcu_manch_rx/lcu_manch_rx.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run ./test_lcu_programs.exe --trace manch))))
+
+(rule
+ (alias runtest)
+ (deps
+  ../../../programs/lcu_manch_tx/lcu_manch_tx.trace
+  lcu_manch.actual.trace)
+ (action
+  (diff ../../../programs/lcu_manch_tx/lcu_manch_tx.trace lcu_manch.actual.trace)))
+
+; The USB TX and RX of a one-byte DATA0 packet on the bus, against the committed trace.
+(rule
+ (target lcu_usb.actual.trace)
+ (deps
+  ../../../programs/lcu_usb_tx/lcu_usb_tx.json
+  ../../../programs/lcu_usb_tx/lcu_usb_tx.config.json
+  ../../../programs/lcu_usb_rx/lcu_usb_rx.json
+  ../../../programs/lcu_usb_rx/lcu_usb_rx.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run ./test_lcu_programs.exe --trace usb))))
+
+(rule
+ (alias runtest)
+ (deps
+  ../../../programs/lcu_usb_tx/lcu_usb_tx.trace
+  lcu_usb.actual.trace)
+ (action
+  (diff ../../../programs/lcu_usb_tx/lcu_usb_tx.trace lcu_usb.actual.trace)))
+
+; The CAN TX and RX of a one-byte frame on the wire, against the committed trace.
+(rule
+ (target lcu_can.actual.trace)
+ (deps
+  ../../../programs/lcu_can_tx/lcu_can_tx.json
+  ../../../programs/lcu_can_tx/lcu_can_tx.config.json
+  ../../../programs/lcu_can_rx/lcu_can_rx.json
+  ../../../programs/lcu_can_rx/lcu_can_rx.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run ./test_lcu_programs.exe --trace can))))
+
+(rule
+ (alias runtest)
+ (deps
+  ../../../programs/lcu_can_tx/lcu_can_tx.trace
+  lcu_can.actual.trace)
+ (action
+  (diff ../../../programs/lcu_can_tx/lcu_can_tx.trace lcu_can.actual.trace)))

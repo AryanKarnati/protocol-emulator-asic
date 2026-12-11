@@ -75,6 +75,9 @@ end
     [imem_depth] 32 or 64. Used by the top. *)
 val create
   :  ?lcu:bool
+  -> ?lcu_period_bits:int
+  -> ?lcu_manch_rx:bool
+  -> ?lcu_sms:int
   -> num_sms:int
   -> imem_depth:int
   -> sram:bool
@@ -102,3 +105,25 @@ val circuit_with_database_lcu
 val circuit : num_sms:int -> imem_depth:int -> sram:bool -> Circuit.t
 
 val circuit_lcu : lcu:bool -> num_sms:int -> imem_depth:int -> sram:bool -> Circuit.t
+
+(** The block 5 cuts (lcu.md 9) on the chip: [lcu_period_bits] 20 or 16, [lcu_manch_rx], and
+    [lcu_sms] (the LCUs are in SMs 0 to lcu_sms-1). The defaults are the full LCU. *)
+val circuit_cut
+  :  lcu:bool
+  -> lcu_period_bits:int
+  -> lcu_manch_rx:bool
+  -> lcu_sms:int
+  -> num_sms:int
+  -> imem_depth:int
+  -> sram:bool
+  -> Circuit.t
+
+val circuit_with_database_cut
+  :  lcu:bool
+  -> lcu_period_bits:int
+  -> lcu_manch_rx:bool
+  -> lcu_sms:int
+  -> num_sms:int
+  -> imem_depth:int
+  -> sram:bool
+  -> Circuit.t * Circuit_database.t

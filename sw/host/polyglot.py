@@ -54,6 +54,10 @@ SM_ADDR = 0x0C
 SM_INSTR = 0x10
 SM_PINCTRL = 0x14
 SM_EXT = 0x18
+SM_LCU_CFG = 0x1C  # block 5 (docs/lcu.md 2; chip.md 8.1 offsets +0x1C to +0x28)
+SM_LCU_POLY = 0x20
+SM_LCU_RXCFG = 0x24
+SM_LCU_CRC = 0x28
 SM_DBG_X = 0x2C
 SM_DBG_Y = 0x30
 SM_DBG_ISR = 0x34
@@ -63,9 +67,14 @@ SM_DBG_CNT = 0x3C
 # The read-write registers that config replay restores (chip.md 8.1). SCRATCH is handled
 # separately (reload writes its nonce).
 RW_SHADOW = (REG_HOSTIRQ_EN, REG_PAD_OD, REG_INPUT_SYNC_BYPASS, REG_PAD_INV, REG_DBG_CTRL)
-HWCFG_VERSIONS = (1, 2)  # 1: block 3 chip, no DBG_CTRL or PAD_INV. 2: block 4 (chip.md 8.1)
+HWCFG_VERSIONS = (1, 2, 3)  # 1: block 3 chip, no DBG_CTRL or PAD_INV. 2: block 4. 3: block 5, LCU (lcu.md 1)
+LCU_CFG_WRITE_MASK = 0x00FFFFFF  # bits 27:24 (enables) and 31:28 (virtual pins) are read-only
+LCU_RXCFG_WRITE_MASK = 0x0FFFFF1F  # RX_PIN [4:0], PERIOD [27:8]
+LCU_SET_BASE = 0xE060  # SET lcu, 0 (destination 011): the enable bits come from data[3:0], CLR is data[4]
+LCU_CLR = 0x10
 HWCFG_V2 = 2  # the first version with DBG_CTRL (HALT, STEP) and PAD_INV
-SM_RW_SHADOW = (SM_CLKDIV, SM_EXECCTRL, SM_SHIFTCTRL, SM_PINCTRL, SM_EXT)
+# LCU_CFG and LCU_RXCFG are replayed by reload(); LCU_CRC is run-time state and is not.
+SM_RW_SHADOW = (SM_CLKDIV, SM_EXECCTRL, SM_SHIFTCTRL, SM_PINCTRL, SM_EXT, SM_LCU_CFG, SM_LCU_POLY, SM_LCU_RXCFG)
 
 # Field layouts, RP2040 PIO layout (chip.md section 8.1, and the same on RP2350 for these
 # fields). name: (lsb, width). The STATUS fields are the RP2040 ones: a single select bit
@@ -113,6 +122,16 @@ PIO_SHIFT_RIGHT = 1
 PIO_JOIN_NONE = 0
 PIO_JOIN_TX = 1
 PIO_JOIN_RX = 2
+
+
+def wait_for(cond, idle, what, polls=20000):
+    """Poll cond() until it is true, calling idle() between polls. Raises ChipError after `polls`
+    polls: a host loop never waits forever (a FIFO that never fills is a bug, not a wait)."""
+    for _ in range(polls):
+        if cond():
+            return
+        idle()
+    raise ChipError("%s: not ready after %d polls" % (what, polls))
 
 
 class ChipError(Exception):
@@ -257,6 +276,8 @@ class Program(object):
         status_sel=0,
         status_n=0,
         clkdiv=None,
+        page=None,
+        lcu=None,
     ):
         if not words:
             raise ValueError("a program needs at least one instruction")
@@ -281,6 +302,14 @@ class Program(object):
         self.status_sel = status_sel
         self.status_n = status_n
         self.clkdiv = clkdiv
+        # page: the IMEM page (0 or 1) a .page program must be loaded into, or None.
+        # lcu: {"LCU_CFG", "LCU_POLY", "LCU_RXCFG"} from a .lcu program, or None (docs/isa.md 5, 8).
+        if page is not None and page not in (0, 1):
+            raise ValueError("page must be 0 or 1")
+        if lcu is not None and sorted(lcu) != ["LCU_CFG", "LCU_POLY", "LCU_RXCFG"]:
+            raise ValueError("lcu needs LCU_CFG, LCU_POLY and LCU_RXCFG")
+        self.page = page
+        self.lcu = lcu
 
     def __len__(self):
         return len(self.words)
@@ -402,6 +431,8 @@ def program_from_pgasm_json(prog):
         status_sel=status_sel,
         status_n=status_n,
         clkdiv=clkdiv,
+        page=prog.get("page"),
+        lcu=prog.get("lcu"),
     )
 
 
@@ -528,6 +559,7 @@ class Chip(object):
         self._loaded = []
         self._used = [0, 0]
         self._sm_force = {}  # SM index -> replay items for forced instructions, in order
+        self._lcu_clr = {}  # SM index -> True once a set lcu with CLR has been forced (ruling 14a)
         self._sms = {}
         self._ctrl_enable = 0
         self._halt_bits = 0  # DBG_CTRL HALT, bit n for SM n (replayed by reload() through the shadow)
@@ -604,7 +636,7 @@ class Chip(object):
             raise ChipError("no chip on the bus: HWCFG reads 0x%08x" % raw)
         # LCU (bit 24) and SRAM (bit 25) may be present (block 5 chips); version and FIFO depth must match.
         if hw["version"] not in HWCFG_VERSIONS or hw["fifo_depth"] != FIFO_DEPTH:
-            raise ChipError("unexpected HWCFG 0x%08x (chip.md 8.1: version 1 or 2, FIFO depth 4)" % raw)
+            raise ChipError("unexpected HWCFG 0x%08x (chip.md 8.1: version 1, 2 or 3, FIFO depth 4)" % raw)
         if not (1 <= hw["num_sms"] <= SM_SLOTS) or hw["imem_depth"] not in (32, 64):
             raise ChipError("unexpected HWCFG 0x%08x: %d SMs, IMEM %d" % (raw, hw["num_sms"], hw["imem_depth"]))
         return hw
@@ -838,6 +870,8 @@ class Chip(object):
             return source
         prog = program(source, name=name)
         n = len(prog.words)
+        if page is None:
+            page = prog.page  # a .page program goes to its page (docs/isa.md 5)
         if offset is None and prog.origin >= 0:
             offset = prog.origin
         depth = self._imem_depth()
@@ -912,6 +946,8 @@ class Chip(object):
             self._force_masked(n, SET_PINS, item[1], item[2])
         elif kind == "pindirs":
             self._force_masked(n, SET_PINDIRS, item[1], item[2])
+        elif kind == "lcu":
+            self._reg_force(n, LCU_SET_BASE | item[1])
 
     def _remember(self, n, item):
         self._sm_force.setdefault(n, []).append(item)
@@ -931,6 +967,111 @@ class Chip(object):
                 self._reg_force(n, dest_instr | ((values >> pin) & 1))
         self.write(base + SM_PINCTRL, [pinctrl])
         self.write(base + SM_EXECCTRL, [execctrl])
+
+
+    # -- LCU (block 5; docs/lcu.md 2 and 6) ----------------------------------------
+
+    def _lcu_base(self, n):
+        """The SM block of SM n, on a chip that has the LCU (HWCFG bit 24)."""
+        if n < 0 or n >= self.num_sms:
+            raise ValueError("SM index must be 0 to %d" % (self.num_sms - 1))
+        if not self._config()["lcu"]:
+            raise ChipError("this chip has no LCU (HWCFG bit 24 is 0)")
+        return REG_SM + SM_STRIDE * n
+
+    def lcu_write_cfg(self, n, value):
+        """LCU_CFG [23:0]. Enable bits [27:24] and virtual pins [31:28] are read-only.
+
+        This raises ValueError for a value with any of bits 31:24 set. The hardware itself
+        masks them and ignores them on a write, so the library is stricter than the chip on
+        purpose: a stray bit is a bug in the caller. Set the enables with lcu_set_enables()."""
+        base = self._lcu_base(n)
+        if value < 0 or value & ~LCU_CFG_WRITE_MASK:
+            raise ValueError("LCU_CFG takes bits 23:0 (27:24 and 31:28 are read-only): 0x%X" % value)
+        self._reg_write(base + SM_LCU_CFG, value)
+
+    def lcu_write_poly(self, n, value):
+        """LCU_POLY: the CRC polynomial in hardware form (docs/lcu.md 5)."""
+        base = self._lcu_base(n)
+        if value < 0 or value > 0xFFFF_FFFF:
+            raise ValueError("LCU_POLY is 32 bits: 0x%X" % value)
+        self._reg_write(base + SM_LCU_POLY, value)
+
+    def lcu_write_rxcfg(self, n, value):
+        """LCU_RXCFG: RX_PIN [4:0] and PERIOD [27:8], in 16.4 (docs/lcu.md 2)."""
+        base = self._lcu_base(n)
+        if value < 0 or value & ~LCU_RXCFG_WRITE_MASK:
+            raise ValueError("LCU_RXCFG takes bits 27:8 and 4:0: 0x%X" % value)
+        self._reg_write(base + SM_LCU_RXCFG, value)
+
+    def lcu_write_crc(self, n, value):
+        """LCU_CRC: the CRC register. The hardware ANDs it with the CRC window at the write."""
+        base = self._lcu_base(n)
+        if value < 0 or value > 0xFFFF_FFFF:
+            raise ValueError("LCU_CRC is 32 bits: 0x%X" % value)
+        self._reg_write(base + SM_LCU_CRC, value)
+
+    def lcu_write_regs(self, n, regs):
+        """Write LCU_CFG, LCU_POLY and LCU_RXCFG from a dict of the pgasm JSON "lcu" object,
+        or from a Program that has one. The enable bits are not written (lcu_set_enables)."""
+        if isinstance(regs, Program):
+            if regs.lcu is None:
+                raise ValueError("program %s has no .lcu configuration" % regs.name)
+            regs = regs.lcu
+        self._lcu_base(n)
+        self.lcu_write_poly(n, regs["LCU_POLY"])
+        self.lcu_write_rxcfg(n, regs["LCU_RXCFG"])
+        self.lcu_write_cfg(n, regs["LCU_CFG"] & LCU_CFG_WRITE_MASK)
+
+    def lcu_set_enables(self, n, crc=False, stuff=False, txcode=False, rx=False, clr=False):
+        """Set CRC_EN, STUFF_EN, TXCODE_EN and RX_EN, and CLR, with a forced SET lcu on SMn_INSTR
+        (docs/lcu.md 2 and 4.1). Forced instructions run while the SM is disabled. The
+        enables are replayed by reload(). Bits not given become 0."""
+        self._lcu_base(n)
+        value = (
+            (1 if crc else 0)
+            | (2 if stuff else 0)
+            | (4 if txcode else 0)
+            | (8 if rx else 0)
+            | (LCU_CLR if clr else 0)
+        )
+        self._reg_force(n, LCU_SET_BASE | value)
+        # Replay keeps only the last set lcu, in its place in the list, with CLR (ruling 14a). The
+        # replay runs after the shadowed LCU registers are restored, so a CLR loads the CRC
+        # from CRC_INIT_ONES as it did after the original setup. The chip's reset CRC is 0,
+        # not CRC_INIT, so dropping CLR would leave the CRC wrong after reload().
+        # Ruling 14a: the replay sets CLR if ANY set lcu on this SM since the reset had CLR,
+        # at the position of the last call.
+        if clr:
+            self._lcu_clr[n] = True
+        replay = value | (LCU_CLR if self._lcu_clr.get(n) else 0)
+        items = self._sm_force.get(n, [])
+        last = max((i for i, it in enumerate(items) if it[0] == "lcu"), default=None)
+        if last is None:
+            self._remember(n, ("lcu", replay))
+        else:
+            items[last] = ("lcu", replay)
+            self._sm_force[n] = [it for i, it in enumerate(items) if it[0] != "lcu" or i == last]
+
+    def lcu_read(self, n):
+        """Read the LCU of SM n back: LCU_CFG as [23:0] and its enable bits [27:24] and
+        virtual pins [31:28] (docs/lcu.md 2), and LCU_POLY, LCU_RXCFG and LCU_CRC."""
+        base = self._lcu_base(n)
+        raw = self._reg_read(base + SM_LCU_CFG)
+        return {
+            "cfg": raw & LCU_CFG_WRITE_MASK,
+            "crc_en": (raw >> 24) & 1,
+            "stuff_en": (raw >> 25) & 1,
+            "txcode_en": (raw >> 26) & 1,
+            "rx_en": (raw >> 27) & 1,
+            "se0": (raw >> 28) & 1,
+            "bitrdy": (raw >> 29) & 1,
+            "err": (raw >> 30) & 1,
+            "idle": (raw >> 31) & 1,
+            "poly": self._reg_read(base + SM_LCU_POLY),
+            "rxcfg": self._reg_read(base + SM_LCU_RXCFG),
+            "crc": self._reg_read(base + SM_LCU_CRC),
+        }
 
 
 def _is_sm_rw(addr):
@@ -1054,6 +1195,7 @@ class StateMachine(object):
         c._reg_write(base + SM_EXT, h.page)
         c._reg_write(REG_FDEBUG, FDEBUG_SM_FLAGS << n)
         c._sm_force[n] = []
+        c._lcu_clr.pop(n, None)
         start = off + (entry or 0)  # the PC the SM starts at: the program's entry point (pio_sm_init)
         c._reg_force(n, JMP_ALWAYS | start)
         c._remember(n, ("jmp", start))
@@ -1112,6 +1254,14 @@ class StateMachine(object):
 
     def tx_fifo(self):
         return self._c.fifo_levels(self.n)[0]
+
+    def txstall(self):
+        """True if this SM has stalled on an empty TX FIFO since the flag was last cleared (FDEBUG
+        TXSTALL, sticky until written 1)."""
+        return bool((self._c._reg_read(REG_FDEBUG) >> (24 + self.n)) & 1)
+
+    def clear_txstall(self):
+        self._c._reg_write(REG_FDEBUG, 1 << (24 + self.n))
 
     def regs(self):
         b = self._base
@@ -1472,9 +1622,19 @@ class PioSpiTransport(object):
 
 
 class SimTransport(object):
-    """Speaks chip.md section 12 to `pgsim chip-serve` (CPython only)."""
+    """Speaks chip.md section 12 to `pgsim chip-serve` (CPython only).
 
-    def __init__(self, pgsim="pgsim", num_sms=3, imem_depth=64, sck_half=3, cs_setup=4, cs_gap=4):
+    The link timing is in chip-serve clock cycles: sck_half (half the SCK period), cs_setup and
+    cs_gap (the chip-select setup and gap). The minimum supported timing is sck_half 2 with
+    cs_setup 2 and cs_gap 2. Measured: at sck_half 1, cs_setup 1 and cs_gap 1 the chip-ID read
+    fails (it returns 0x282623aa, not 0x504c4754). `pgsim chip-serve` accepts that timing and
+    this class does not check it, so keep the timing at or above the minimum. The defaults
+    (3, 4, 4) are the shipped-chip timing.
+    """
+
+    def __init__(
+        self, pgsim="pgsim", num_sms=3, imem_depth=64, sck_half=3, cs_setup=4, cs_gap=4, lcu=False, loop=False
+    ):
         import subprocess
 
         # The defaults are the shipped chip: 3 SMs and a 64-word IMEM in two pages (HWCFG 0x20400304).
@@ -1487,6 +1647,7 @@ class SimTransport(object):
             str(num_sms),
             "--imem-depth",
             str(imem_depth),
+        ] + (["--lcu"] if lcu else []) + (["--loop"] if loop else []) + [
             "--sck-half",
             str(sck_half),
             "--cs-setup",

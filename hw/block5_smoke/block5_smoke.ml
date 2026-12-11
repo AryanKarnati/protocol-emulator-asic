@@ -76,10 +76,16 @@ let pulse_names =
 ;;
 
 (* One SM with its LCU, and the register levels of a running SM. *)
-let make ?(lcu = true) () =
+let make ?(lcu = true) ?(period_bits = 20) ?(manch_rx = true) () =
   let b =
     make_box
-      (Polyglot_hw.Pio_block.circuit_with_lcu ~lcu ~num_sms:1 ~imem_depth:32)
+      (Polyglot_hw.Pio_block.circuit_with_cut
+         ~lcu
+         ~lcu_period_bits:period_bits
+         ~lcu_manch_rx:manch_rx
+         ~lcu_sms:1
+         ~num_sms:1
+         ~imem_depth:32)
       ~pulses:pulse_names
   in
   level b "clkdiv0" 0x00010000;
@@ -507,15 +513,80 @@ let test_priority () =
   expect_int "CLR alone loads the initial value" (lcu_rd b 10) 0xFFFFFFFF
 ;;
 
-(* HWCFG (lcu.md 1, chip.md 8.1): version 3 in every build; bit 24 is lcu. *)
+(* HWCFG (lcu.md 1 and 9, chip.md 8.1): version 3 in every build; bit 24 is lcu, bit 26 is
+   cut 1 (PERIOD 12.4) and bit 27 is cut 2 (no Manchester RX). The shipped chip (3 SMs,
+   64 words, cuts 1 and 2) reads 0x3D400304; the full LCU 0x31400304; lcu = false 0x30400304. *)
 let test_hwcfg () =
-  Printf.printf "HWCFG: version 3 in every build, bit 24 is lcu\n%!";
-  let hw ~num_sms ~imem_depth ~lcu =
-    Polyglot_hw.Regs.hwcfg_value ~num_sms ~imem_depth ~sram:false ~lcu
+  Printf.printf "HWCFG: the shipped, full-LCU and lcu = false values, and the cut bits\n%!";
+  let hw ~lcu ~lcu_period_bits ~lcu_manch_rx ~num_sms ~imem_depth =
+    Polyglot_hw.Regs.hwcfg_value
+      ~num_sms
+      ~imem_depth
+      ~sram:false
+      ~lcu
+      ~lcu_period_bits
+      ~lcu_manch_rx
   in
-  expect_int "H1 lcu=false, 3 SMs, 32 words reads version 3" (hw ~num_sms:3 ~imem_depth:32 ~lcu:false) 0x30200304;
-  expect_int "H2 lcu=true, 3 SMs, 32 words" (hw ~num_sms:3 ~imem_depth:32 ~lcu:true) 0x31200304;
-  expect_int "H3 lcu=true, 4 SMs, 64 words" (hw ~num_sms:4 ~imem_depth:64 ~lcu:true) 0x31400404
+  let shipped = hw ~lcu:true ~lcu_period_bits:16 ~lcu_manch_rx:false ~num_sms:3 ~imem_depth:64 in
+  let full = hw ~lcu:true ~lcu_period_bits:20 ~lcu_manch_rx:true ~num_sms:3 ~imem_depth:64 in
+  let off = hw ~lcu:false ~lcu_period_bits:20 ~lcu_manch_rx:true ~num_sms:3 ~imem_depth:64 in
+  expect_int "H1 the shipped chip reads 0x3D400304" shipped 0x3D400304;
+  expect_int "H2 the full LCU reads 0x31400304" full 0x31400304;
+  expect_int "H3 lcu = false reads 0x30400304" off 0x30400304;
+  (* The cut bits are 0 without an LCU, whatever the cut parameters say. *)
+  expect_int
+    "H4 lcu = false ignores the cut parameters"
+    (hw ~lcu:false ~lcu_period_bits:16 ~lcu_manch_rx:false ~num_sms:3 ~imem_depth:64)
+    0x30400304;
+  (* Other fields are unchanged by the cuts: 4 SMs, 64 words, the full LCU. *)
+  expect_int
+    "H5 lcu = true, 4 SMs, 64 words, full LCU"
+    (hw ~lcu:true ~lcu_period_bits:20 ~lcu_manch_rx:true ~num_sms:4 ~imem_depth:64)
+    0x31400404
+;;
+
+(* Cut 1 (lcu.md 9): LCU_RXCFG writes mask 0x00FFFF1F, so PERIOD is 12.4 in [23:8] and
+   [27:24] read 0. Checked on the shipped circuit. *)
+let test_cut1_rxcfg () =
+  Printf.printf "cut 1: LCU_RXCFG mask 0x00FFFF1F, [27:24] read 0\n%!";
+  let b = make ~period_bits:16 ~manch_rx:false () in
+  ignore (cycle b);
+  lcu_wr b 2 0xFFFFFFFF;
+  expect_int "C1 LCU_RXCFG reads back 0x00FFFF1F with every bit written" (lcu_rd b 9) 0x00FFFF1F
+;;
+
+(* Cut 2 (lcu.md 9): RX_CODE 2 decodes exactly as NRZ, with rx_level following the sample,
+   and the Manchester state stays at reset (T = 0, armed = 1, viol = 0). *)
+let test_cut2_rx () =
+  Printf.printf "cut 2: RX_CODE 2 decodes as NRZ; the Manchester state stays at reset\n%!";
+  let data = [ 1; 1; 1; 1; 1; 1; 1; 0; 1; 0; 0; 1; 1; 1; 1; 1; 1; 1; 1; 1; 0; 0 ] in
+  let frame code =
+    let b = make ~period_bits:16 ~manch_rx:false () in
+    ignore (cycle b);
+    lcu_wr b 2 ((8 * 16) lsl 8);
+    lcu_wr b 0 (cfg ~rx:code ~stuff_n:6 ~resync:1 ());
+    force b (set_lcu (clr lor en_stuff lor en_rx));
+    level b "pins_in" 1;
+    (* NRZ: the line level is the bit. The sync 0 comes first, then the stuffed data. *)
+    drive b (stuff6 (0 :: data)) ~period:8 ~jitter:false;
+    for _ = 1 to 3 * 8 do ignore (cycle b) done;
+    let outs = cycle b in
+    let stg, cnt = staged outs in
+    let n = List.length data + 1 in
+    let got = List.init (min cnt n) (fun k -> (stg lsr k) land 1) in
+    outs, cnt >= n && got = 0 :: data, stg, cnt
+  in
+  let _, nrz_ok, nrz_stg, nrz_cnt = frame 0 in
+  let outs, code2_ok, code2_stg, code2_cnt = frame 2 in
+  expect_bool "C2 RX_CODE 0 (NRZ) stages the frame" nrz_ok true;
+  expect_bool "C2 RX_CODE 2 decodes as NRZ: the frame is staged" code2_ok true;
+  expect_int "C2 RX_CODE 2 stages exactly the bits RX_CODE 0 stages" code2_stg nrz_stg;
+  expect_int "C2 RX_CODE 2 stages the same count as RX_CODE 0" code2_cnt nrz_cnt;
+  let flags = out_of outs "dbg_lcu_flags0" in
+  expect_int "C3 rx_level follows the last sample (the frame ends in 0)" ((flags lsr 18) land 1) 0;
+  expect_int "C3 T stays 0" (out_of outs "dbg_lcu_t0") 0;
+  expect_int "C3 armed stays 1" ((flags lsr 20) land 1) 1;
+  expect_int "C3 viol stays 0" ((flags lsr 21) land 1) 0
 ;;
 
 (* Virtual pins 24 to 31 read 0 with lcu = false, for every pin read (lcu.md 1, 4.7). *)
@@ -532,8 +603,284 @@ let test_pins_lcu_off () =
   expect_int "P2 pin 0 still reads its level" (out_of outs "dbg_isr0" land 1) 1
 ;;
 
+let expect_ints what got want =
+  incr checks;
+  if got <> want
+  then
+    fail
+      what
+      "got [%s], want [%s]"
+      (String.concat "; " (List.map string_of_int got))
+      (String.concat "; " (List.map string_of_int want))
+;;
+
+(* ---------- Directed tests for the checker's mutants (each one fails a check here) ---------- *)
+
+let flags_of o = out_of o "dbg_lcu_flags0"
+let count_of o = flags_of o land 0x3F
+let tx_len_of o = (flags_of o lsr 10) land 7
+let viol_of o = (flags_of o lsr 21) land 1
+let err_of o = (flags_of o lsr 23) land 1
+let lcu_cfg_word o = out_of o "dbg_word0"
+
+(* Every cycle of [n] with dbg_sel 7 (LCU_CFG), returned as outputs. *)
+let run_sel7 b n =
+  level b "dbg_sel" 7;
+  Array.init n (fun _ -> cycle b)
+
+(* A PERIOD of [cycles] cycles, in LCU_RXCFG units. *)
+let period_word cycles = (cycles * 16) lsl 8
+
+(* Stage [data] by NRZI RX: a sync 0 first (it resyncs the DPLL), then [data], at PERIOD 8.
+   RX is turned off right after the last bit, so no later sample is staged. *)
+let rx_stage data =
+  let b = make () in
+  ignore (cycle b);
+  lcu_wr b 2 (period_word 8);
+  lcu_wr b 0 (cfg ~rx:1 ~resync:1 ());
+  force b (set_lcu (clr lor en_rx));
+  level b "pins_in" 1;
+  drive b (nrzi_levels 1 (0 :: data)) ~period:8 ~jitter:false;
+  force b (set_lcu 0);
+  b
+;;
+
+let rx_data_31 = [ 1; 0; 1; 1; 0; 0; 1; 0; 1; 1; 1; 0; 0; 0; 1; 0; 1; 0; 0; 1; 1; 0; 1; 0; 0; 0; 1; 1; 0; 1; 0 ]
+
+(* IDLE (lcu.md 4.7 pin 27, 4.6 idle count): IDLE is 1 exactly when I >= (IDLE_BITS+1)*2,
+   for every IDLE_BITS from 0 to 7. With the line steady there are no edges, so I counts the
+   DPLL wraps (one per 8 cycles at PERIOD 8.0). *)
+let test_idle_threshold () =
+  Printf.printf "IDLE: pin 27 is 1 exactly when I >= 2*(IDLE_BITS+1), IDLE_BITS 0 to 7\n%!";
+  for bits = 0 to 7 do
+    let b = make () in
+    ignore (cycle b);
+    lcu_wr b 2 (period_word 8);
+    lcu_wr b 0 (cfg ~rx:1 ~idle:bits ());
+    force b (set_lcu (clr lor en_rx));
+    level b "pins_in" 1;
+    let want = 2 * (bits + 1) in
+    let outs = run_sel7 b (8 * (want + 3)) in
+    let bad = ref 0 and seen = ref false in
+    Array.iter
+      (fun o ->
+         let i = out_of o "dbg_lcu_i0" in
+         let idle_pin = (lcu_cfg_word o lsr 31) land 1 in
+         if i >= want then seen := true;
+         if idle_pin <> Bool.to_int (i >= want) then incr bad)
+      outs;
+    expect_int (Printf.sprintf "I1 IDLE pin = (I >= %d) at IDLE_BITS %d" want bits) !bad 0;
+    expect_bool (Printf.sprintf "I1 IDLE reached at IDLE_BITS %d" bits) !seen true
+  done
+;;
+
+(* The shared rotate: [in lcu, n] keeps the staged bits above n exactly (lcu.md 4.3), at every
+   n and in both shift directions. The staged word is W = sync 0 then 31 data bits. *)
+let test_consume_every_n () =
+  Printf.printf "staging: in lcu at every n, both directions, staged bits above n kept\n%!";
+  let w = List.fold_left (fun (acc, k) d -> acc lor (d lsl k), k + 1) (0, 1) rx_data_31 |> fst in
+  let bad = ref 0 in
+  for n = 1 to 31 do
+    List.iter
+      (fun shiftctrl ->
+         let b = rx_stage rx_data_31 in
+         ignore (cycle b);
+         level b "shiftctrl0" shiftctrl;
+         force b (0x4080 lor n);
+         ignore (cycle b);
+         let o = cycle b in
+         let stg = out_of o "dbg_lcu_stage0" and count = count_of o in
+         if stg <> w lsr n || count <> 32 - n then incr bad)
+      [ 0x000C0000 (* IN right *); 0x00080000 (* IN left *) ]
+  done;
+  expect_int "I2 in lcu, n keeps the staged bits above n, n = 1 to 31, both directions" !bad 0
+;;
+
+(* DPLL sample at PERIOD 40.0 (lcu.md 4.6): with RX_RESYNC an edge restarts the phase, and the
+   sample is the first cycle with phase >= PERIOD/2 = 20 cycles after the edge. The staged count
+   goes to 1 in cycle (edge seen) + 21, so it reads 1 from the cycle after. *)
+let test_dpll_sample_cycle () =
+  Printf.printf "DPLL: the sample is taken 20 cycles after an edge at PERIOD 40.0\n%!";
+  let b = make () in
+  ignore (cycle b);
+  lcu_wr b 2 (period_word 40);
+  lcu_wr b 0 (cfg ~rx:1 ~resync:1 ());
+  force b (set_lcu (clr lor en_rx));
+  (* The edge: the pin rises in cycle x, and the LCU sees it in cycle x+1 (one input register). *)
+  let x = 1 in
+  let counts = Array.make 30 0 in
+  let flips = Array.make 30 0 in
+  for k = 0 to 29 do
+    if k = x then level b "pins_in" 1;
+    let o = cycle b in
+    counts.(k) <- count_of o;
+    flips.(k) <- (flags_of o lsr 22) land 1
+  done;
+  let first_change = ref (-1) in
+  Array.iteri (fun k f -> if k > 0 && f = 1 && flips.(k - 1) = 0 && !first_change < 0 then first_change := k) flips;
+  expect_int "I3 the edge reaches rx_prev one cycle after it is presented" !first_change (x + 2);
+  let first_count = ref (-1) in
+  Array.iteri (fun k c -> if c = 1 && !first_count < 0 then first_count := k) counts;
+  (* Edge seen in x+1, so the sample is in x+1+20 = x+21 and the count reads 1 in x+22. *)
+  expect_int "I3 the first staged bit is visible 21 cycles after the edge is seen" !first_count (x + 22)
+;;
+
+(* The DPLL wrap at exactly PERIOD (lcu.md 4.6): with no edges a wrap comes every 8 cycles at
+   PERIOD 8.0, so I is 1 exactly 8 cycles after RX_EN is seen. *)
+let test_dpll_wrap_exact () =
+  Printf.printf "DPLL: a wrap happens at exactly PERIOD (8.0) cycles\n%!";
+  let b = make () in
+  ignore (cycle b);
+  lcu_wr b 2 (period_word 8);
+  lcu_wr b 0 (cfg ~rx:1 ~resync:0 ());
+  force b (set_lcu (clr lor en_rx));
+  let outs = run_sel7 b 20 in
+  let en_at =
+    let r = ref (-1) in
+    Array.iteri (fun k o -> if !r < 0 && (lcu_cfg_word o lsr 27) land 1 = 1 then r := k) outs;
+    !r
+  in
+  expect_bool "I4 RX_EN is visible in this run" (en_at >= 0) true;
+  if en_at >= 0 then begin
+    let i_at k = out_of outs.(k) "dbg_lcu_i0" in
+    expect_int "I4 I is still 0 seven cycles after RX_EN" (i_at (en_at + 7)) 0;
+    expect_int "I4 I is 1 eight cycles after RX_EN" (i_at (en_at + 8)) 1
+  end
+;;
+
+(* CAN stuffing (STUFF_SAME 1, lcu.md 4.5): the stuff bit is the complement of the run. With
+   N = 3 and eight 1s the line is 1 1 1 0 1 1 1 0. *)
+let test_can_stuff_value () =
+  Printf.printf "TX: CAN stuff bit is the complement of the run value\n%!";
+  let b = make () in
+  ignore (cycle b);
+  lcu_wr b 0 (cfg ~tx:0 ~stuff_n:3 ~stuff_same:1 ());
+  force b (set_lcu (clr lor en_stuff lor en_txcode));
+  ignore (cycle b);
+  level b "shiftctrl0" 0x000C0000;
+  load_osr b 0xFF;
+  let line = tx_bits b (List.init 8 (fun _ -> 1)) in
+  expect_ints "I5 CAN line 1 1 1 0 1 1 1 0 (stuff bit 0)" line [ 1; 1; 1; 0; 1; 1; 1; 0 ]
+;;
+
+(* A coded stuff OUT never shifts the OSR (lcu.md 4.4, ruling 3): OSR 0xFF, three data OUTs
+   give 0x1F, and the stuff OUT leaves it at 0x1F. *)
+let test_stuff_out_keeps_osr () =
+  Printf.printf "TX: a stuff-bit OUT does not shift the OSR\n%!";
+  let b = make () in
+  ignore (cycle b);
+  lcu_wr b 0 (cfg ~tx:0 ~stuff_n:3 ~stuff_same:1 ());
+  force b (set_lcu (clr lor en_stuff lor en_txcode));
+  ignore (cycle b);
+  level b "shiftctrl0" 0x000C0000;
+  load_osr b 0xFF;
+  let osr_after_out () =
+    force b out_pins1;
+    ignore (cycle b);
+    out_of (cycle b) "dbg_osr0"
+  in
+  let got = List.init 4 (fun _ -> osr_after_out ()) in
+  expect_ints "I6 OSR after three data OUTs and then the stuff OUT"
+    got [ 0x7F; 0x3F; 0x1F; 0x1F ]
+;;
+
+(* TX run advances on the second Manchester half only (lcu.md 4.4, 4.5). *)
+let test_tx_run_manchester () =
+  Printf.printf "TX: the stuffing run of a Manchester bit advances on its second half\n%!";
+  let b = make () in
+  ignore (cycle b);
+  lcu_wr b 0 (cfg ~tx:2 ~stuff_n:6 ~stuff_same:0 ());
+  force b (set_lcu (clr lor en_stuff lor en_txcode));
+  ignore (cycle b);
+  level b "shiftctrl0" 0x000C0000;
+  load_osr b 0x1;
+  force b out_pins1;
+  ignore (cycle b);
+  let after_first = tx_len_of (cycle b) in
+  force b out_pins1;
+  ignore (cycle b);
+  let after_second = tx_len_of (cycle b) in
+  expect_int "I7 run length 0 after the first half" after_first 0;
+  expect_int "I7 run length 1 after the second half" after_second 1
+;;
+
+(* Manchester accept at 64T > 3P (lcu.md 4.6). PERIOD 4.0 cycles is 64 in LCU_RXCFG units, so
+   3P/64 = 3 cycles and 5P/64 = 5 cycles exactly. An edge
+   3 cycles after an accepted edge is a boundary edge and is ignored, so the staged count
+   stays 1. Exactly 4 would accept it. *)
+let test_manchester_accept_boundary () =
+  Printf.printf "Manchester: an edge at T = 3 is ignored at PERIOD 4.0 (64T > 3P is strict)\n%!";
+  let b = make () in
+  ignore (cycle b);
+  lcu_wr b 2 (period_word 4);
+  lcu_wr b 0 (cfg ~rx:2 ~manch_inv:0 ());
+  force b (set_lcu (clr lor en_rx));
+  for _ = 1 to 130 do ignore (cycle b) done;
+  (* First edge (armed, so accepted). The pin rises in cycle x. *)
+  level b "pins_in" 1;
+  let counts = Array.make 12 0 in
+  for k = 0 to 11 do
+    if k = 3 then level b "pins_in" 0; (* edge at T = 3 after the accepted one *)
+    let o = cycle b in
+    counts.(k) <- count_of o
+  done;
+  expect_int "I8 one bit staged by the accepted edge" counts.(11) 1
+;;
+
+(* Manchester violation at 64T >= 5P (lcu.md 4.6): with PERIOD 4.0 and no edge after an
+   accepted one, the violation is declared 5 cycles after it (T = 5). VIOL is visible one
+   cycle later. *)
+let test_manchester_violation_boundary () =
+  Printf.printf "Manchester: the violation is declared at T = 5 (PERIOD 4.0)\n%!";
+  let b = make () in
+  ignore (cycle b);
+  lcu_wr b 2 (period_word 4);
+  lcu_wr b 0 (cfg ~rx:2 ~manch_inv:0 ());
+  force b (set_lcu (clr lor en_rx));
+  for _ = 1 to 130 do ignore (cycle b) done;
+  level b "pins_in" 1;
+  let v = Array.make 12 0 in
+  for k = 0 to 11 do
+    let o = cycle b in
+    v.(k) <- viol_of o
+  done;
+  (* The edge is seen in cycle 1 (x = 0 presented, one cycle of input latency), so T = 5 is
+     cycle 6 and VIOL is visible in cycle 7. *)
+  let first = ref (-1) in
+  Array.iteri (fun k f -> if f = 1 && !first < 0 then first := k) v;
+  expect_int "I9 VIOL first visible 7 cycles after the accepted edge is presented" !first 7
+;;
+
+(* Overrun (lcu.md 4.6 step 3): exactly 32 staged bits give no ERR; the 33rd sets it. *)
+let test_overrun_at_32 () =
+  Printf.printf "staging: 32 staged bits give no ERR, the 33rd sets it\n%!";
+  let d32 = rx_data_31 @ [ 1 ] in
+  let b = rx_stage rx_data_31 in
+  ignore (cycle b);
+  let o = cycle b in
+  expect_int "I10 32 staged bits: count 32" (count_of o) 32;
+  expect_int "I10 32 staged bits: no ERR" (err_of o) 0;
+  let b = rx_stage d32 in
+  ignore (cycle b);
+  let o = cycle b in
+  expect_int "I10 33 bits: the count stays 32" (count_of o) 32;
+  expect_int "I10 33 bits: ERR" (err_of o) 1
+;;
+
 let () =
   test_hwcfg ();
+  test_cut1_rxcfg ();
+  test_cut2_rx ();
+  test_idle_threshold ();
+  test_consume_every_n ();
+  test_dpll_sample_cycle ();
+  test_dpll_wrap_exact ();
+  test_can_stuff_value ();
+  test_stuff_out_keeps_osr ();
+  test_tx_run_manchester ();
+  test_manchester_accept_boundary ();
+  test_manchester_violation_boundary ();
+  test_overrun_at_32 ();
   test_pins_lcu_off ();
   test_registers ();
   test_crc ();

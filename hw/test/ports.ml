@@ -27,6 +27,10 @@ type inputs =
   ; fdebug_set : int (** 32 bits, pulse, RP2040 FDEBUG layout (engine.md H8) *)
   ; halt : int (** 4 bits, level: DBG_CTRL.HALT (engine.md 10) *)
   ; step : int (** 4 bits, pulse: DBG_CTRL.STEP (engine.md 10) *)
+  ; dbg_sel : int (** 4 bits, level: the word dbg_word shows (engine.md 3, block 5: 0, 7 to 10) *)
+  ; lcu_write : int (** 4 bits, pulse: host write to the LCU registers of the SMs in the mask *)
+  ; lcu_reg : int (** 2 bits, level: 0 LCU_CFG, 1 LCU_POLY, 2 LCU_RXCFG, 3 LCU_CRC (lcu.md 3) *)
+  ; lcu_wdata : int (** 32 bits, level: the write data *)
   }
 
 type outputs =
@@ -46,6 +50,12 @@ type outputs =
   ; phase : int array (** 25 bits: the divider phase in 1/256 cycle *)
   ; instr : int array (** 16 bits each: dbg_instr, the IMEM word at the fetch address *)
   ; rxf_data : int (** combinational: the head of RX FIFO [rxf_sm], or 0 (engine.md 3) *)
+  ; dbg_word : int array (** combinational in dbg_sel (engine.md 3) *)
+  ; lcu_flags : int array (** block 5 debug outputs, lcu.md 3; 0 with lcu = false *)
+  ; lcu_stage : int array
+  ; lcu_p : int array
+  ; lcu_t : int array
+  ; lcu_i : int array
   }
 
 let idle ~rst_n =
@@ -73,6 +83,10 @@ let idle ~rst_n =
   ; fdebug_set = 0
   ; halt = 0
   ; step = 0
+  ; dbg_sel = 0
+  ; lcu_write = 0
+  ; lcu_reg = 0
+  ; lcu_wdata = 0
   }
 ;;
 
@@ -109,6 +123,12 @@ let fields (o : outputs) : (string * int) list =
   @ per "dbg_phase" o.phase
   @ per "dbg_instr" o.instr
   @ [ "rxf_data", o.rxf_data ]
+  @ per "dbg_word" o.dbg_word
+  @ per "dbg_lcu_flags" o.lcu_flags
+  @ per "dbg_lcu_stage" o.lcu_stage
+  @ per "dbg_lcu_p" o.lcu_p
+  @ per "dbg_lcu_t" o.lcu_t
+  @ per "dbg_lcu_i" o.lcu_i
 ;;
 
 let zero_outputs =
@@ -128,5 +148,11 @@ let zero_outputs =
   ; phase = Array.make 4 0
   ; instr = Array.make 4 0
   ; rxf_data = 0
+  ; dbg_word = Array.make 4 0
+  ; lcu_flags = Array.make 4 0
+  ; lcu_stage = Array.make 4 0
+  ; lcu_p = Array.make 4 0
+  ; lcu_t = Array.make 4 0
+  ; lcu_i = Array.make 4 0
   }
 ;;

@@ -2,3 +2,8 @@
  (name test_chip_lockstep)
  (modules test_chip_lockstep)
  (libraries polyglot_chiplock polyglot_chip_mutants))
+
+(test
+ (name test_chip_lcu)
+ (modules test_chip_lcu)
+ (libraries polyglot_chiplock))
