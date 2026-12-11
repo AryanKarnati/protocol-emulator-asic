@@ -444,7 +444,13 @@ def expect_levels(name, log, t0, bit_ps, expected, what):
     for k, want in enumerate(expected):
         got = log.level_at(t0 + (k + 0.5) * bit_ps)
         if got != want:
-            raise AssertionError(f"{name}: {what} bit {k} is {got}, expected {want}")
+            # the edges of the pin around the bit, in bit times from t0, for the failure message
+            near = [
+                (round((t - t0) / bit_ps, 2), v)
+                for t, v in log.changes
+                if t0 + (k - 3) * bit_ps <= t <= t0 + (k + 3) * bit_ps
+            ]
+            raise AssertionError(f"{name}: {what} bit {k} is {got}, expected {want}; edges {near}")
 
 
 def check_grid(name, log, t0, bit_ps, tol_cyc, what):
@@ -720,6 +726,15 @@ async def test_lcu_usb_rx_data0_3bytes_se0(dut):
 
 
 @lcu_test
+async def test_lcu_usb_rx_data0_1byte(dut):
+    """lcu_usb_rx: a DATA0 packet with one payload byte, the shortest data packet. The payload,
+    the PID and the residue match, and ERR is 0 at the EOP."""
+    payload = [0x42]
+    got, _, _ = await run_usb_rx(dut, payload, PID_DATA0)
+    _check_usb_rx(got, payload, PID_DATA0)
+
+
+@lcu_test
 async def test_lcu_usb_rx_data1_8bytes(dut):
     """lcu_usb_rx: a DATA1 packet with eight payload bytes (the RX FIFO fills, so the host pops
     while the packet arrives). The payload, the PID and the residue match; ERR is 0 at the EOP."""
@@ -744,6 +759,97 @@ async def test_lcu_usb_rx_bitrate_minus_1pct(dut):
     payload = [0x5A, 0x3C, 0x99]
     got, _, _ = await run_usb_rx(dut, payload, PID_DATA0, bit_cyc=USB_BIT * 1.01)
     _check_usb_rx(got, payload, PID_DATA0)
+
+
+async def usb_rx_then_idle(dut, payload, pid, *, rx_code=None, idle_bits=None, samples=20, step_bits=2):
+    """Receive a good USB packet, then read LCU_CFG while the line sits at idle J. Returns the
+    parsed words and a list of (time in ps from the end of the EOP, flags) samples. The samples
+    are taken one after another, since the host link cannot be used while the RX is popped.
+    rx_code None keeps the program's RX_CODE (NRZI for USB)."""
+    link = await start(dut)
+    prog = load_prog("lcu_usb_rx")
+    cfg = prog["lcu"]["LCU_CFG"]
+    if rx_code is not None:
+        cfg = (cfg & ~(3 << 9)) | (rx_code << 9)  # RX_CODE, lcu.md 10.1
+    if idle_bits is not None:
+        cfg = (cfg & ~(7 << 21)) | (idle_bits << 21)  # IDLE_BITS 23:21
+    await install(link, 1, prog, lcu_cfg=cfg)
+    dut.ext_uio.value = _uio_word(*J)
+    await enable(link, 1 << 1)
+    await push_tx(link, 1, len(payload) + 2)
+    symbols, _ = usb_rx_drive(payload, pid, True, hold=False)
+    drv = cocotb.start_soon(drive_usb(dut, symbols, USB_BIT, Hold()))
+    words = await pop_words(link, 1, (len(payload) + 3) // 4 + 3)
+    await drv
+    t_eop_end = get_sim_time("ps")  # the far end is at idle J from here (the last 6 symbols)
+    out = []
+    for _ in range(samples):
+        await ClockCycles(dut.clk, int(step_bits * USB_BIT))
+        v = await link.reg(sm(1, O_LCU_CFG))
+        out.append((get_sim_time("ps") - t_eop_end, lcu_flags(v)))
+    return parse_usb_rx(words, len(payload)), out
+
+
+@lcu_test
+async def test_lcu_usb_rx_idle_after_eop(dut):
+    """lcu_usb_rx: after a good DATA0 packet the far end leaves the line at idle J. The contract
+    (lcu.md 4.7) says IDLE comes from the idle count, and ERR only from a stuffing error or a
+    staging overrun, so ERR stays 0 and IDLE rises some bit times after the EOP."""
+    payload = [0x42]
+    got, out = await usb_rx_then_idle(dut, payload, PID_DATA0)
+    _check_usb_rx(got, payload, PID_DATA0)  # ERR is 0 at the EOP itself
+    bit_ps = USB_BIT * CYC_PS
+    print(
+        "test_lcu_usb_rx_idle_after_eop: samples after the EOP (bit times, flags) "
+        f"{[(round(dt / bit_ps, 1), f['IDLE'], f['ERR']) for dt, f in out]}"
+    )
+    rises = [dt for dt, f in out if f["IDLE"]]
+    if not rises:
+        raise AssertionError(f"IDLE never set on the idle line: {[(round(dt / bit_ps, 1), f) for dt, f in out]}")
+
+
+@lcu_test
+async def test_lcu_cut2_idle_only_from_count(dut):
+    """Cut 2 (lcu.md 10, ruling 19): RX_CODE = 2 decodes as NRZ with no Manchester receiver, so
+    IDLE comes only from the idle count. The USB RX program is enabled with RX_CODE 2 and IDLE_BITS
+    7 and the line is held at idle J with no edges, which is a Manchester violation in the
+    Manchester code. The count threshold is (7 + 1) * 2 = 16 bit times, so IDLE must stay 0 for
+    the first samples (about 3 bit times) and must not be 1 before the threshold."""
+    bit_ps = CAN_BIT * CYC_PS
+
+    async def idle_line(rx_code):
+        link = await start(dut)
+        prog = load_prog("lcu_can_rx")  # NRZ at RX_CODE 0
+        cfg = prog["lcu"]["LCU_CFG"]
+        cfg = (cfg & ~(3 << 9)) | (rx_code << 9)  # RX_CODE, lcu.md 10.1
+        cfg = (cfg & ~(7 << 21)) | (7 << 21)  # IDLE_BITS 7: threshold (7 + 1) * 2 = 16 bit times
+        await install(link, 1, prog, lcu_cfg=cfg)
+        dut.can_loop.value = 0
+        dut.ext_ui.value = 16  # pin 20 recessive: an idle line with no edges
+        await enable(link, 1 << 1)
+        t0 = get_sim_time("ps")
+        out = []
+        for _ in range(12):
+            v = await link.reg(sm(1, O_LCU_CFG))  # each read takes about 5.4 bit times at 120 cycles
+            out.append((get_sim_time("ps") - t0, lcu_flags(v)))
+        return out
+
+    out = await idle_line(2)
+    ref = await idle_line(0)
+    print(
+        "test_lcu_cut2_idle_only_from_count: RX_CODE 2 (bit times, IDLE, ERR) "
+        f"{[(round(d / bit_ps, 1), f['IDLE'], f['ERR']) for d, f in out]}; "
+        f"RX_CODE 0 {[(round(d / bit_ps, 1), f['IDLE'], f['ERR']) for d, f in ref]}"
+    )
+    for dt, f in out:
+        if f["ERR"]:
+            raise AssertionError(f"ERR set on the idle line under RX_CODE 2: {[(round(d / bit_ps, 1), g) for d, g in out]}")
+    if out[0][1]["IDLE"]:
+        raise AssertionError(
+            f"IDLE already set {out[0][0] / bit_ps:.1f} bit times after enable, under RX_CODE 2 "
+            f"(a Manchester violation would set it within about 5 bit times): "
+            f"{[(round(d / bit_ps, 1), g) for d, g in out]}"
+        )
 
 
 def _check_usb_rx(got, payload, pid):
