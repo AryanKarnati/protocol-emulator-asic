@@ -108,13 +108,17 @@ let pinctrl_reset = 0x14000000
 let pad_inv_mask = 0xFF7FFF
 
 (* HWCFG: [5:0] FIFO depth 4, [11:8] SMs, [22:16] IMEM depth, [24] LCU (the lcu
-   parameter), [25] SRAM (0), [31:28] version 3 (block 5: the LCU, lcu.md 1). *)
-let hwcfg_value ~num_sms ~imem_depth ~sram ~lcu =
+   parameter), [25] SRAM (0), [26] LCU PERIOD in 12.4 (cut 1), [27] no Manchester
+   receiver (cut 2), [31:28] version 3 (block 5: the LCU, lcu.md 1 and 9). The cut bits
+   are 0 unless the LCU is present. *)
+let hwcfg_value ~num_sms ~imem_depth ~sram ~lcu ~lcu_period_bits ~lcu_manch_rx =
   4
   lor (num_sms lsl 8)
   lor (imem_depth lsl 16)
   lor (if sram then 1 lsl 25 else 0)
   lor (if lcu then 1 lsl 24 else 0)
+  lor (if lcu && lcu_period_bits = 16 then 1 lsl 26 else 0)
+  lor (if lcu && not lcu_manch_rx then 1 lsl 27 else 0)
   lor (3 lsl 28)
 ;;
 
@@ -124,7 +128,15 @@ let is v s = s ==: of_int ~width:(width s) v
 (* A bit vector from a list of 1-bit signals, least significant first. *)
 let vec_lsb bits = concat_msb (List.rev bits)
 
-let create ?(lcu = false) ~num_sms ~imem_depth ~sram (i : _ I.t) =
+let create
+      ?(lcu = false)
+      ?(lcu_period_bits = 20)
+      ?(lcu_manch_rx = true)
+      ~num_sms
+      ~imem_depth
+      ~sram
+      (i : _ I.t)
+  =
   if num_sms < 1 || num_sms > 4
   then invalid_arg (Printf.sprintf "regs: num_sms must be 1 to 4, got %d" num_sms);
   if imem_depth <> 32 && imem_depth <> 64
@@ -276,7 +288,11 @@ let create ?(lcu = false) ~num_sms ~imem_depth ~sram (i : _ I.t) =
   let low_entries = Array.make 64 zero32 in
   let set idx v = low_entries.(idx) <- v in
   set 0 (of_int ~width:32 id_value);
-  set 1 (of_int ~width:32 (hwcfg_value ~num_sms ~imem_depth ~sram ~lcu));
+  set
+    1
+    (of_int
+       ~width:32
+       (hwcfg_value ~num_sms ~imem_depth ~sram ~lcu ~lcu_period_bits ~lcu_manch_rx));
   set 2 (uresize en_q 32);
   set 3 i.fstat;
   set 4 i.fdebug;

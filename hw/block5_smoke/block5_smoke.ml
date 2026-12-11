@@ -76,10 +76,16 @@ let pulse_names =
 ;;
 
 (* One SM with its LCU, and the register levels of a running SM. *)
-let make ?(lcu = true) () =
+let make ?(lcu = true) ?(period_bits = 20) ?(manch_rx = true) () =
   let b =
     make_box
-      (Polyglot_hw.Pio_block.circuit_with_lcu ~lcu ~num_sms:1 ~imem_depth:32)
+      (Polyglot_hw.Pio_block.circuit_with_cut
+         ~lcu
+         ~lcu_period_bits:period_bits
+         ~lcu_manch_rx:manch_rx
+         ~lcu_sms:1
+         ~num_sms:1
+         ~imem_depth:32)
       ~pulses:pulse_names
   in
   level b "clkdiv0" 0x00010000;
@@ -507,15 +513,80 @@ let test_priority () =
   expect_int "CLR alone loads the initial value" (lcu_rd b 10) 0xFFFFFFFF
 ;;
 
-(* HWCFG (lcu.md 1, chip.md 8.1): version 3 in every build; bit 24 is lcu. *)
+(* HWCFG (lcu.md 1 and 9, chip.md 8.1): version 3 in every build; bit 24 is lcu, bit 26 is
+   cut 1 (PERIOD 12.4) and bit 27 is cut 2 (no Manchester RX). The shipped chip (3 SMs,
+   64 words, cuts 1 and 2) reads 0x3D400304; the full LCU 0x31400304; lcu = false 0x30400304. *)
 let test_hwcfg () =
-  Printf.printf "HWCFG: version 3 in every build, bit 24 is lcu\n%!";
-  let hw ~num_sms ~imem_depth ~lcu =
-    Polyglot_hw.Regs.hwcfg_value ~num_sms ~imem_depth ~sram:false ~lcu
+  Printf.printf "HWCFG: the shipped, full-LCU and lcu = false values, and the cut bits\n%!";
+  let hw ~lcu ~lcu_period_bits ~lcu_manch_rx ~num_sms ~imem_depth =
+    Polyglot_hw.Regs.hwcfg_value
+      ~num_sms
+      ~imem_depth
+      ~sram:false
+      ~lcu
+      ~lcu_period_bits
+      ~lcu_manch_rx
   in
-  expect_int "H1 lcu=false, 3 SMs, 32 words reads version 3" (hw ~num_sms:3 ~imem_depth:32 ~lcu:false) 0x30200304;
-  expect_int "H2 lcu=true, 3 SMs, 32 words" (hw ~num_sms:3 ~imem_depth:32 ~lcu:true) 0x31200304;
-  expect_int "H3 lcu=true, 4 SMs, 64 words" (hw ~num_sms:4 ~imem_depth:64 ~lcu:true) 0x31400404
+  let shipped = hw ~lcu:true ~lcu_period_bits:16 ~lcu_manch_rx:false ~num_sms:3 ~imem_depth:64 in
+  let full = hw ~lcu:true ~lcu_period_bits:20 ~lcu_manch_rx:true ~num_sms:3 ~imem_depth:64 in
+  let off = hw ~lcu:false ~lcu_period_bits:20 ~lcu_manch_rx:true ~num_sms:3 ~imem_depth:64 in
+  expect_int "H1 the shipped chip reads 0x3D400304" shipped 0x3D400304;
+  expect_int "H2 the full LCU reads 0x31400304" full 0x31400304;
+  expect_int "H3 lcu = false reads 0x30400304" off 0x30400304;
+  (* The cut bits are 0 without an LCU, whatever the cut parameters say. *)
+  expect_int
+    "H4 lcu = false ignores the cut parameters"
+    (hw ~lcu:false ~lcu_period_bits:16 ~lcu_manch_rx:false ~num_sms:3 ~imem_depth:64)
+    0x30400304;
+  (* Other fields are unchanged by the cuts: 4 SMs, 64 words, the full LCU. *)
+  expect_int
+    "H5 lcu = true, 4 SMs, 64 words, full LCU"
+    (hw ~lcu:true ~lcu_period_bits:20 ~lcu_manch_rx:true ~num_sms:4 ~imem_depth:64)
+    0x31400404
+;;
+
+(* Cut 1 (lcu.md 9): LCU_RXCFG writes mask 0x00FFFF1F, so PERIOD is 12.4 in [23:8] and
+   [27:24] read 0. Checked on the shipped circuit. *)
+let test_cut1_rxcfg () =
+  Printf.printf "cut 1: LCU_RXCFG mask 0x00FFFF1F, [27:24] read 0\n%!";
+  let b = make ~period_bits:16 ~manch_rx:false () in
+  ignore (cycle b);
+  lcu_wr b 2 0xFFFFFFFF;
+  expect_int "C1 LCU_RXCFG reads back 0x00FFFF1F with every bit written" (lcu_rd b 9) 0x00FFFF1F
+;;
+
+(* Cut 2 (lcu.md 9): RX_CODE 2 decodes exactly as NRZ, with rx_level following the sample,
+   and the Manchester state stays at reset (T = 0, armed = 1, viol = 0). *)
+let test_cut2_rx () =
+  Printf.printf "cut 2: RX_CODE 2 decodes as NRZ; the Manchester state stays at reset\n%!";
+  let data = [ 1; 1; 1; 1; 1; 1; 1; 0; 1; 0; 0; 1; 1; 1; 1; 1; 1; 1; 1; 1; 0; 0 ] in
+  let frame code =
+    let b = make ~period_bits:16 ~manch_rx:false () in
+    ignore (cycle b);
+    lcu_wr b 2 ((8 * 16) lsl 8);
+    lcu_wr b 0 (cfg ~rx:code ~stuff_n:6 ~resync:1 ());
+    force b (set_lcu (clr lor en_stuff lor en_rx));
+    level b "pins_in" 1;
+    (* NRZ: the line level is the bit. The sync 0 comes first, then the stuffed data. *)
+    drive b (stuff6 (0 :: data)) ~period:8 ~jitter:false;
+    for _ = 1 to 3 * 8 do ignore (cycle b) done;
+    let outs = cycle b in
+    let stg, cnt = staged outs in
+    let n = List.length data + 1 in
+    let got = List.init (min cnt n) (fun k -> (stg lsr k) land 1) in
+    outs, cnt >= n && got = 0 :: data, stg, cnt
+  in
+  let _, nrz_ok, nrz_stg, nrz_cnt = frame 0 in
+  let outs, code2_ok, code2_stg, code2_cnt = frame 2 in
+  expect_bool "C2 RX_CODE 0 (NRZ) stages the frame" nrz_ok true;
+  expect_bool "C2 RX_CODE 2 decodes as NRZ: the frame is staged" code2_ok true;
+  expect_int "C2 RX_CODE 2 stages exactly the bits RX_CODE 0 stages" code2_stg nrz_stg;
+  expect_int "C2 RX_CODE 2 stages the same count as RX_CODE 0" code2_cnt nrz_cnt;
+  let flags = out_of outs "dbg_lcu_flags0" in
+  expect_int "C3 rx_level follows the last sample (the frame ends in 0)" ((flags lsr 18) land 1) 0;
+  expect_int "C3 T stays 0" (out_of outs "dbg_lcu_t0") 0;
+  expect_int "C3 armed stays 1" ((flags lsr 20) land 1) 1;
+  expect_int "C3 viol stays 0" ((flags lsr 21) land 1) 0
 ;;
 
 (* Virtual pins 24 to 31 read 0 with lcu = false, for every pin read (lcu.md 1, 4.7). *)
@@ -798,6 +869,8 @@ let test_overrun_at_32 () =
 
 let () =
   test_hwcfg ();
+  test_cut1_rxcfg ();
+  test_cut2_rx ();
   test_idle_threshold ();
   test_consume_every_n ();
   test_dpll_sample_cycle ();

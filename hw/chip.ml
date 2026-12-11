@@ -112,6 +112,8 @@ let create
   let regs =
     Regs.create
       ~lcu
+      ~lcu_period_bits
+      ~lcu_manch_rx
       ~num_sms
       ~imem_depth
       ~sram
