@@ -758,7 +758,7 @@ let in_autopush () =
   lcu_write t 2 (640 lsl 8);
   rx_begin t ~idle:1 (set_lcu (rx_en lor clr));
   Pgsim.set_enabled t 0 true;
-  let bits = List.init 40 (fun i -> ((i * 37) lsr 2) land 1) in
+  let bits = List.init 40 (fun i -> let k = i mod 8 in if k = 0 || k = 1 || k = 3 || k = 7 then 1 else 0) in (* not a palindrome per group: the order must show *)
   let pad, _ = line_of ~idle:1 ~start:5 ~h:40 ~offs:[ 0 ] bits in
   rx_run t ~cycles:(5 + (40 * 40) + 15) ~pad ();
   let d = Pgsim.debug t 0 in
@@ -1207,4 +1207,112 @@ let () =
   manch_inv_rx ();
   in_lcu_left_order ();
   Printf.printf "lcu directed pgsim checks (CLR ERR, DPLL sample point, rx_prev_in, MANCH_INV, IN LCU left order): passed\n"
+;;
+
+(* Self-check of the directed raw-OUT CRC cases (Gen.directed_raw_out_crc), on pgsim alone, before
+   any RTL comparison. The expected CRC is lcu.md 5's normal form, bit by bit, over the 16 bits the
+   OUTs send: 0xA5C30F5A, LSB first (out_right), from CRC_INIT. Ruling 9 (4.4): the raw OUTs feed
+   the CRC when CRC_DIR = 0 and not when CRC_DIR = 1. The read-back is LCU_CRC (reg 3), in the
+   window at the top of the word. *)
+let ref_crc_normal ~w ~poly ~init bits =
+  let win = mask w in
+  List.fold_left
+    (fun c d ->
+      let fb = d lxor ((c lsr (w - 1)) land 1) in
+      ((c lsl 1) lxor (if fb = 1 then poly else 0)) land win)
+    init bits
+
+let raw_out_crc_selfcheck ~crc_dir ~w ~poly ~init =
+  let t = Pgsim.create ~lcu:true () in
+  Pgsim.set_config t 0
+    { Pgsim.Config.reset with out_count = 1; out_base = 0; out_right = true };
+  lcu_write t 0 (lcu_cfg ~crc_dir ~crc_w:w ());
+  lcu_write t 1 (poly lsl (32 - w));
+  lcu_write t 3 (init lsl (32 - w));
+  force t (set_lcu crc_en);
+  let data = 0xA5C3_0F5A in
+  Pgsim.write_tx t 0 data;
+  force t (enc (Isa.Pull { delay_side = 0; if_empty = false; block = false }));
+  for _ = 1 to 16 do
+    force t out1
+  done;
+  let bits = List.init 16 (fun i -> (data lsr i) land 1) in
+  let expect = if crc_dir = 0 then ref_crc_normal ~w ~poly ~init bits else init in
+  let got = (Pgsim.lcu_reg t 0 3 lsr (32 - w)) land mask w in
+  check
+    (Printf.sprintf "raw OUT CRC selfcheck (dir %d, w %d): 0x%x, expected 0x%x" crc_dir w got expect)
+    (got = expect);
+  if crc_dir = 0
+  then
+    check
+      (Printf.sprintf "raw OUT CRC selfcheck (w %d): CRC moved off CRC_INIT 0x%x" w init)
+      (got <> init)
+;;
+
+let () =
+  raw_out_crc_selfcheck ~crc_dir:0 ~w:8 ~poly:0x07 ~init:0xFF;
+  raw_out_crc_selfcheck ~crc_dir:0 ~w:16 ~poly:0x1021 ~init:0xFFFF;
+  raw_out_crc_selfcheck ~crc_dir:1 ~w:32 ~poly:0x04C1_1DB7 ~init:0xFFFF_FFFF;
+  Printf.printf "lcu directed raw OUT CRC self-check (ruling 9): passed\n"
+;;
+
+(* Ruling 18 self-check (lcu.md 4.1, 4.4, 4.5; engine.md H3), on pgsim alone. The same schedule runs
+   with and without an SM_RESTART at cycle 8. At cycle 8 the instruction is [instr]: a set lcu
+   (with CLR and enables) or a coded OUT. The restart must leave every LCU observable as it is
+   without the restart (the set's enables and CLR, and the coded OUT's TX run, CRC and tx_half,
+   stand), and H3 must reset the OSR count to 32. The schedule: Manchester (tx_code 2), STUFF_N 1,
+   CRC-8 polynomial 0x07 with CRC_INIT 0xFF, a TX word pulled before cycle 8. *)
+let restart_check name ~instr ~set =
+  let run restart =
+    let t = Pgsim.create ~lcu:true () in
+    Pgsim.set_config t 0
+      { Pgsim.Config.reset with out_count = 1; out_base = 0; out_right = true };
+    lcu_write t 0 (lcu_cfg ~tx_code:2 ~stuff_n:1 ~crc_w:8 ~init_ones:1 ());
+    lcu_write t 1 (0x07 lsl 24);
+    lcu_write t 3 (0xFF lsl 24);
+    force t (set_lcu (crc_en lor stuff_en lor txcode_en));
+    Pgsim.write_tx t 0 0xAAAA_0F0F;
+    force t (enc (Isa.Pull { delay_side = 0; if_empty = false; block = false }));
+    let at8 = ref (0, 0, 0, (0, 0, 0, 0, 0)) in
+    for k = 0 to 8 do
+      Pgsim.write_instr t 0 (if k = 8 then instr else out1);
+      let host = if restart && k = 8 then [ Pgsim.Host_op.Sm_restart 1 ] else [] in
+      ignore (Pgsim.step ~host t);
+      if k = 8
+      then
+        at8 :=
+          ( (Pgsim.debug t 0).Pgsim.osr_count
+          , Pgsim.lcu_reg t 0 0
+          , Pgsim.lcu_reg t 0 3
+          , Pgsim.lcu_dbg t 0 )
+    done;
+    !at8
+  in
+  let osr_r, cfg_r, crc_r, dbg_r = run true in
+  let osr_p, cfg_p, crc_p, dbg_p = run false in
+  ignore osr_p;
+  check
+    (Printf.sprintf "%s: LCU state with restart equals without (cfg %x/%x, crc %x/%x)" name cfg_r
+       cfg_p crc_r crc_p)
+    (cfg_r = cfg_p && crc_r = crc_p && dbg_r = dbg_p);
+  check (Printf.sprintf "%s: H3 resets the OSR count (%d, expected 32)" name osr_r) (osr_r = 32);
+  match set with
+  | None -> ()
+  | Some imm ->
+    let enables = (cfg_r lsr 24) land 15 in
+    check
+      (Printf.sprintf "%s: enables after the set %d, expected %d" name enables (imm land 15))
+      (enables = imm land 15);
+    check
+      (Printf.sprintf "%s: CLR set CRC to CRC_INIT (%x, expected %x)" name crc_r (0xFF lsl 24))
+      (crc_r = 0xFF lsl 24)
+;;
+
+let () =
+  restart_check "restart with set lcu CLR" ~instr:(set_lcu clr) ~set:(Some clr);
+  restart_check "restart with set lcu CLR and enables"
+    ~instr:(set_lcu (crc_en lor stuff_en lor txcode_en lor rx_en lor clr))
+    ~set:(Some (crc_en lor stuff_en lor txcode_en lor rx_en lor clr));
+  restart_check "restart with a coded OUT" ~instr:out1 ~set:None;
+  Printf.printf "lcu ruling 18 restart self-check: passed\n"
 ;;

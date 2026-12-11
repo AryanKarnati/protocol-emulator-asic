@@ -33,8 +33,8 @@ let directed =
   [ "STUFF_DUE", Gen.directed_stuff_due ~num_sms:1
   ; "TX run gate", Gen.directed_tx_run_gate ()
   ; "stuff OSR", Gen.directed_stuff_osr ()
-  ; "raw OUT CRC crc_dir 0 w8", Gen.directed_raw_out_crc ~crc_dir:0 ~crc_w:8
-  ; "raw OUT CRC crc_dir 1 w32", Gen.directed_raw_out_crc ~crc_dir:1 ~crc_w:32
+  ; "raw OUT CRC crc_dir 0 w8", Gen.directed_raw_out_crc ~crc_dir:0 ~crc_w:8 ~poly:0x07 ~init:0xFF
+  ; "raw OUT CRC crc_dir 1 w32", Gen.directed_raw_out_crc ~crc_dir:1 ~crc_w:32 ~poly:0x04C11DB7 ~init:0xFFFF_FFFF
   ; "IN LCU autopush", Gen.directed_in_autopush_threshold ()
   ; "IN LCU left order", Gen.directed_in_lcu_left_order ()
   ; "restart set CLR", Gen.directed_restart_set ~imm:16

@@ -58,9 +58,9 @@ let () =
   check "directed stuff OSR (1 SM)" (Gen.directed_stuff_osr ());
   check "directed SE0 read, sync (1 SM)" (Gen.directed_se0_read ~bypass:false);
   check "directed SE0 read, bypass (1 SM)" (Gen.directed_se0_read ~bypass:true);
-  check "directed raw OUT CRC, crc_dir 0 width 8 (ruling 9)" (Gen.directed_raw_out_crc ~crc_dir:0 ~crc_w:8);
-  check "directed raw OUT CRC, crc_dir 1 width 32 (ruling 9)" (Gen.directed_raw_out_crc ~crc_dir:1 ~crc_w:32);
-  check "directed raw OUT CRC, crc_dir 1 width 16 (ruling 9)" (Gen.directed_raw_out_crc ~crc_dir:1 ~crc_w:16);
+  check "directed raw OUT CRC, crc_dir 0 width 8 (ruling 9)" (Gen.directed_raw_out_crc ~crc_dir:0 ~crc_w:8 ~poly:0x07 ~init:0xFF);
+  check "directed raw OUT CRC, crc_dir 1 width 32 (ruling 9)" (Gen.directed_raw_out_crc ~crc_dir:1 ~crc_w:32 ~poly:0x04C11DB7 ~init:0xFFFF_FFFF);
+  check "directed raw OUT CRC, crc_dir 0 width 16 (ruling 9)" (Gen.directed_raw_out_crc ~crc_dir:0 ~crc_w:16 ~poly:0x1021 ~init:0xFFFF);
   check "directed IN LCU autopush threshold (right, 1 SM)" (Gen.directed_in_autopush_threshold ());
   check "directed IN LCU left order (1 SM)" (Gen.directed_in_lcu_left_order ());
   check "directed restart with set lcu CLR (ruling 18)" (Gen.directed_restart_set ~imm:16);

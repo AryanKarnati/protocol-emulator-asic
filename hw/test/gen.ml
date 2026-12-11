@@ -1062,15 +1062,19 @@ let directed_set imm = Isa.encode (Isa.Set { delay_side = 0; dest = Set_lcu; dat
 let directed_out = Isa.encode (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 })
 let directed_pull = Isa.encode (Isa.Pull { delay_side = 0; if_empty = false; block = false })
 
-(* Ruling 9 (lcu.md 4.4): a raw OUT PINS 1 with CRC_EN (TXCODE_EN 0) feeds the TX CRC. Eight
-   OUTs take OSR bits, then MOV ISR, CRC and PUSH read the CRC back into the RX FIFO, which
-   Rxf_sel shows. [crc_dir] and [crc_w] vary the CRC direction and width. *)
-let directed_raw_out_crc ~crc_dir ~crc_w : Case.t =
+(* Ruling 9 (lcu.md 4.4): a raw OUT PINS 1 with CRC_EN feeds the TX CRC when CRC_DIR = 0 and
+   not when CRC_DIR = 1. The case sets LCU_POLY (normal form, the CRC-8, CRC-16 or CRC-32
+   polynomial, left-aligned as §5 says) and a non-zero LCU_CRC (the host write takes the
+   window), then 16 raw OUTs from an OSR loaded with 0xA5C30F5A (LSB first, out_right), then
+   MOV ISR, CRC and PUSH to read the CRC back into the RX FIFO. Without a polynomial or a
+   non-zero CRC, a feed cannot change the CRC, so the case must set both. *)
+let directed_raw_out_crc ~crc_dir ~crc_w ~poly ~init : Case.t =
   let cfg = directed_cfg ~shiftctrl:0x000C_0000 in
   let lcfg =
     lcu_cfg_word ~tx_code:0 ~nrzi_ones:0 ~manch_inv:0 ~tx_diff:0 ~stuff_n:0 ~stuff_same:0
-      ~rx_code:0 ~se0:0 ~crc_dir ~crc_w ~refl:0 ~init_ones:1 ~resync:0 ~idle_bits:0
+      ~rx_code:0 ~se0:0 ~crc_dir ~crc_w ~refl:0 ~init_ones:0 ~resync:0 ~idle_bits:0
   in
+  let hw v = v lsl (32 - crc_w) in
   let mov_isr_crc = Isa.encode (Isa.Mov { delay_side = 0; dest = Mov_isr; op = Op_none; source = Ms_crc }) in
   let push = Isa.encode (Isa.Push { delay_side = 0; if_full = false; block = true }) in
   let outs = List.init 16 (fun k -> 6 + k, Case.Instr_write (0, directed_out)) in
@@ -1083,6 +1087,8 @@ let directed_raw_out_crc ~crc_dir ~crc_w : Case.t =
     ; cycles = 40
     ; events =
         [ 0, Case.Lcu_write (0, 0, lcfg)
+        ; 1, Case.Lcu_write (0, 1, hw poly)
+        ; 2, Case.Lcu_write (0, 3, hw init)
         ; 2, Case.Instr_write (0, directed_set 1)
         ; 3, Case.Tx_push (0, 0xA5C3_0F5A)
         ; 4, Case.Instr_write (0, directed_pull)
