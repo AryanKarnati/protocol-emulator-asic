@@ -175,6 +175,49 @@ def compact_path(rpt):
     return out[:120]
 
 
+def routing_report(run_dir):
+    """Where the time went and how hard routing was, on success, failure or step timeout.
+
+    Per-step wall time (from file times in each step directory), the global-route congestion
+    table, and the detailed router's violation count per iteration. Block 5 LCU builds took
+    about 4.5 h on CI against 2.5 h without the LCU, and one hit the 6 h job limit."""
+    steps = sorted((d for d in glob.glob(os.path.join(run_dir, "[0-9]*-*")) if os.path.isdir(d)),
+                   key=lambda d: int(os.path.basename(d).split("-", 1)[0]))
+    spans = []
+    prev_end = None
+    for d in steps:
+        times = [os.path.getmtime(f) for f in glob.glob(os.path.join(d, "**", "*"), recursive=True)
+                 if os.path.isfile(f)]
+        if not times:
+            continue
+        start = prev_end if prev_end is not None else min(times)
+        end = max(times)
+        spans.append((end - start, os.path.basename(d)))
+        prev_end = end
+    lines = [f"steps with files: {len(spans)}; last: {spans[-1][1] if spans else 'none'}"]
+    total = sum(t for t, _ in spans)
+    lines.append(f"sum of step times: {total / 60:.1f} min")
+    for t, name in sorted(spans, reverse=True)[:10]:
+        lines.append(f"{t / 60:7.1f} min  {name}")
+    emit("notice", "Step times", lines)
+
+    for log in sorted(glob.glob(os.path.join(run_dir, "*-openroad-globalrouting", "*.log"))):
+        with open(log, errors="replace") as fh:
+            text = fh.read().splitlines()
+        idx = [i for i, l in enumerate(text) if "Final congestion report" in l]
+        block = text[idx[-1]:idx[-1] + 12] if idx else ["no congestion report in " + os.path.basename(log)]
+        block += [l for l in text if ("GRT-0704" in l or "GRT-0116" in l) and l not in block][:3]
+        emit("notice", f"Global routing: {os.path.basename(os.path.dirname(log))}", block)
+
+    for log in sorted(glob.glob(os.path.join(run_dir, "*-openroad-detailedrouting", "*.log"))):
+        with open(log, errors="replace") as fh:
+            text = fh.read().splitlines()
+        viol = [re.sub(r"\s+", " ", l.strip()) for l in text if re.search(r"Number of violations|optimization iteration|elapsed time", l)]
+        counts = [int(m.group(1)) for l in text for m in [re.search(r"Number of violations = (\d+)", l)] if m]
+        head = [f"iterations: {len(counts)}; violations per iteration: {counts[:70]}"]
+        emit("notice", f"Detailed routing: {os.path.basename(os.path.dirname(log))}", head + viol[-12:])
+
+
 def main():
     final_dir = os.path.join(ROOT, "runs", "wokwi", "final")
     metrics_path = os.path.join(final_dir, "metrics.csv")
@@ -187,6 +230,7 @@ def main():
                   if os.path.isdir(os.path.join(ROOT, "runs")) else "runs/ does not exist."])
             diagnose(os.path.join(ROOT, "runs", "wokwi"))
             synthesis_report(os.path.join(ROOT, "runs", "wokwi"))
+            routing_report(os.path.join(ROOT, "runs", "wokwi"))
             return
         metrics_path = found[0]
 
@@ -303,6 +347,7 @@ def main():
         emit("notice", "Worst setup path", ["no *-openroad-stapostpnr directory"])
     # The flow's own error lines, even when final/metrics.csv exists.
     diagnose(run_dir)
+    routing_report(run_dir)
 
 
 if __name__ == "__main__":
