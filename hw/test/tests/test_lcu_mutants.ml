@@ -32,7 +32,14 @@ let pgsim_dut ~num_sms =
 let directed =
   [ "STUFF_DUE", Gen.directed_stuff_due ~num_sms:1
   ; "TX run gate", Gen.directed_tx_run_gate ()
-  ; "stuff OSR", Gen.directed_stuff_osr () ]
+  ; "stuff OSR", Gen.directed_stuff_osr ()
+  ; "raw OUT CRC crc_dir 0 w8", Gen.directed_raw_out_crc ~crc_dir:0 ~crc_w:8
+  ; "raw OUT CRC crc_dir 1 w32", Gen.directed_raw_out_crc ~crc_dir:1 ~crc_w:32
+  ; "IN LCU autopush", Gen.directed_in_autopush_threshold ()
+  ; "IN LCU left order", Gen.directed_in_lcu_left_order ()
+  ; "restart set CLR", Gen.directed_restart_set ~imm:16
+  ; "restart set CLR+en", Gen.directed_restart_set ~imm:31
+  ; "restart coded OUT", Gen.directed_restart_out () ]
 
 let () =
   List.iter

@@ -43,6 +43,8 @@ let lcu_names =
   ; "lcu_can_stuff_value"
   ; "lcu_tx_run_gate"
   ; "lcu_stuff_out_shifts_osr"
+  ; "lcu_crc_dir"
+  ; "lcu_in_thresh"
   ]
 ;;
 
@@ -80,6 +82,8 @@ let make ?(lcu = false) name ~num_sms : Polyglot_lockstep.Dut.port_dut option =
   | "b3_set_loses_to_clear" -> port (module Pgsim_mut_b3_set_loses_to_clear.Pgsim)
   | "b3_set_loses_txover" -> port (module Pgsim_mut_b3_set_loses_txover.Pgsim)
   | "lcu_crc_tap" -> port ~lcu:true (module Pgsim_mut_lcu_crc_tap.Pgsim)
+  | "lcu_crc_dir" -> port ~lcu:true (module Pgsim_mut_lcu_crc_dir.Pgsim)
+  | "lcu_in_thresh" -> port ~lcu:true (module Pgsim_mut_lcu_in_thresh.Pgsim)
   | "lcu_stuff_thresh" -> port ~lcu:true (module Pgsim_mut_lcu_stuff_thresh.Pgsim)
   | "lcu_nrzi_rx_polarity" -> port ~lcu:true (module Pgsim_mut_lcu_nrzi_rx_polarity.Pgsim)
   | "lcu_nrzi_tx_polarity" -> port ~lcu:true (module Pgsim_mut_lcu_nrzi_tx_polarity.Pgsim)
