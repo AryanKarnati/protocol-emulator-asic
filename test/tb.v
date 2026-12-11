@@ -64,11 +64,16 @@ module tb ();
   reg spic_cs_n = 1'b1;
   wire probe_spic_cs = spic_cs_n;
   wire spic_bit0 = spic_en ? spic_miso : (spit_en ? spit_sck : ext_ui[0]);
-  wire [4:0] ext_ui_drv = {ext_ui[4:3], spit_en ? spit_cs_n : ext_ui[2], spit_en ? spit_mosi : ext_ui[1], spic_bit0};
-  wire [7:0] ui_in = {spi_cs_n, spi_mosi, spi_sck, ext_ui_drv};
+  // CAN loopback (block 5, test_proto_lcu.py): with can_loop = 1, pin 20 is a wired AND of pin 11
+  // (the chip's TX pad, uo_out[3]) and the far end's drive ext_ui[4], as on a CAN bus. Otherwise
+  // pin 20 is ext_ui[4] as before.
+  reg can_loop = 1'b0;
   wire [7:0] uo_out;
   wire [7:0] uio_out;
   wire [7:0] uio_oe;
+  wire can_rx_pin = ext_ui[4] & (~can_loop | uo_out[3]);
+  wire [4:0] ext_ui_drv = {can_rx_pin, ext_ui[3], spit_en ? spit_cs_n : ext_ui[2], spit_en ? spit_mosi : ext_ui[1], spic_bit0};
+  wire [7:0] ui_in = {spi_cs_n, spi_mosi, spi_sck, ext_ui_drv};
   wire [7:0] uio_in = ((uio_oe & uio_out) | ~uio_oe) & ext_uio;  // bitwise: uio_oe ? uio_out : 1
   wire       spi_miso = uo_out[7];
 
@@ -81,6 +86,13 @@ module tb ();
   wire probe_i2c_sda = uio_in[0];   // pin 0 (the bus, after the wired AND)
   wire probe_i2c_scl = uio_in[1];   // pin 1
   wire probe_uart_rx = ui_in[3];    // pin 19 (uart_rx input, driven by the far end through ext_ui)
+  // Block 5 (test_proto_lcu.py): the LCU lines. pin 11 is the CAN and Manchester TX pad (uo_out[3]);
+  // probe_can_bus is that pin with the far end's drive on it (the CAN wired AND, ACK dominant);
+  // probe_usb_dp and probe_usb_dm are D+ and D- (uio 4 and 5) after the pad model.
+  wire probe_pin11 = uo_out[3];
+  wire probe_can_bus = uo_out[3] & ext_ui[4];
+  wire probe_usb_dp = uio_in[4];
+  wire probe_usb_dm = uio_in[5];
   // spi_target (protocols.md 3): SCK 16, MOSI 17, CS_N 18 (ui_in[2:0]), MISO 10 (uo_out[2])
   wire probe_spit_sck  = ui_in[0];  // pin 16
   wire probe_spit_mosi = ui_in[1];  // pin 17
