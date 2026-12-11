@@ -99,8 +99,8 @@ module lcu_stuff_harness (input clk);
 
   // Config as the DUT reads it (assumed from cycle 2; see the header).
   always @(*) begin
-    if (cyc >= 5'd2) assume (cfg_rd[23:0] == cfg24);
-    if (cyc >= 5'd3) assume (cfg_rd[27:24] == 4'b0110);
+    if (cyc >= 5'd2 && rst_n) assert (cfg_rd[23:0] == cfg24);
+    if (cyc >= 5'd3 && rst_n) assert (cfg_rd[27:24] == 4'b0110);
   end
 
   // DUT run, from the debug word.

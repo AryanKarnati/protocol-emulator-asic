@@ -21,9 +21,9 @@
 // Setup (both variants): cycle 1 writes LCU_POLY, cycle 2 writes LCU_CFG (width, reflect, init,
 // CRC_DIR, RX_RESYNC), cycle 3 writes LCU_RXCFG (PERIOD 64), cycle 4 sets CRC_EN (and RX_EN in RX_MODE)
 // with CLR. From cycle 5 the bits flow. The configuration is anyconst: POLY, width (1 to 32),
-// reflection and init are free. The assumptions that the configuration registers read back as the
+// reflection and init are free. The configuration registers are asserted to read back as the
 // harness wrote them (poly_rd from cycle 2, cfg_rd from cycle 3, rxcfg_rd from cycle 4, enables from
-// cycle 5) hold in every reachable state; the harness writes nothing else.
+// cycle 5). The harness writes nothing else.
 
 module lcu_crcstep_harness (input clk);
 
@@ -106,10 +106,10 @@ module lcu_crcstep_harness (input clk);
 
   // Config read-back assumptions (see the header).
   always @(*) begin
-    if (cyc >= 7'd2) assume (poly_rd == poly_c);
-    if (cyc >= 7'd3) assume (cfg_rd[23:0] == cfg24);
-    if (cyc >= 7'd4) assume (rxcfg_rd == RXCFG);
-    if (cyc >= 7'd5) assume (cfg_rd[27:24] == {DIR, 1'b0, 1'b0, 1'b1});
+    if (cyc >= 7'd2 && rst_n) assert (poly_rd == poly_c);
+    if (cyc >= 7'd3 && rst_n) assert (cfg_rd[23:0] == cfg24);
+    if (cyc >= 7'd4 && rst_n) assert (rxcfg_rd == RXCFG);
+    if (cyc >= 7'd5 && rst_n) assert (cfg_rd[27:24] == {DIR, 1'b0, 1'b0, 1'b1});
   end
 
   // The window and the initial value, from the configuration (lcu.md 5).

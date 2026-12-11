@@ -4,9 +4,11 @@
 # Each formal/mutants/lcu__<name>.sed is a one-line sed script on formal/build/lcu.v (the
 # generated netlist, `make gen`). It declares the net it changes on line 1 ("# net: NAME").
 # This runner checks that the script changes exactly one line, then runs the proof tasks
-# listed in TASKS for that mutant, in a copy of the netlist. A mutant is KILLED when one of
-# its tasks logs "Assert failed"; SURVIVED otherwise. The unmutated netlist must pass every
-# task first (BASELINE), or the run stops with exit 2.
+# listed in TASKS for that mutant, in a copy of the netlist. A mutant is KILLED only when one of
+# its tasks ends with "DONE (FAIL" (a counterexample from reset, in a BMC or in the basecase of a
+# proof). An induction failure ("DONE (UNKNOWN") is not a kill, and neither is an ERROR (for
+# example, contradictory assumptions). SURVIVED otherwise. The unmutated netlist must pass every
+# task first (BASELINE, "DONE (PASS"), or the run stops with exit 2.
 #
 # Needs sby and the solvers on PATH. Run each sby through capped.sh when memory is tight.
 
@@ -20,7 +22,7 @@ OUT="$here/build/lcu_mut"
 mkdir -p "$OUT"
 
 # Proof tasks: sby file and task name, pairs "file:task".
-BASE_TASKS="lcu_inv.sby:prove lcu_stuff.sby:prove lcu_loop.sby:man lcu_loop.sby:nrzi lcu_crc_check.sby:crc5 lcu_crc_check.sby:crc16 lcu_rxerr.sby:bmc"
+BASE_TASKS="lcu_inv.sby:prove lcu_inv.sby:bmc lcu_stuff.sby:prove lcu_loop.sby:man lcu_loop.sby:nrzi lcu_crc_check.sby:crc5 lcu_crc_check.sby:crc16 lcu_rxerr.sby:bmc"
 
 tasks_for() {
   case "$1" in
@@ -29,7 +31,8 @@ tasks_for() {
     manch_accept_never_timed)                  echo "lcu_loop.sby:man" ;;
     crc_form_select|crc_bit0_cleared)          echo "lcu_crc_check.sby:crc5 lcu_crc_check.sby:crc16" ;;
     rx_stuff_error_never)                      echo "lcu_rxerr.sby:bmc" ;;
-    *)                                         echo "lcu_inv.sby:prove" ;;
+    clr_rxprev|clr_cfg|clr_crc_zero)           echo "lcu_inv.sby:bmc" ;;
+    *)                                         echo "lcu_inv.sby:bmc lcu_inv.sby:prove" ;;
   esac
 }
 
@@ -38,7 +41,7 @@ run_one() {
   d=$1; f=$2; t=$3
   log="$d/$t.log"
   (cd "$d" && rm -rf "out_$t" && "$SBY" -f "$f" "$t" -d "out_$t" >"$log" 2>&1) || true
-  if grep -q "Assert failed" "$d/out_$t/logfile.txt" 2>/dev/null; then
+  if grep -q "DONE (FAIL" "$d/out_$t/logfile.txt" 2>/dev/null; then
     echo kill
   elif grep -q "DONE (PASS" "$d/out_$t/logfile.txt" 2>/dev/null; then
     echo ok

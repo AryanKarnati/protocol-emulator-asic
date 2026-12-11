@@ -13,6 +13,15 @@
 //   L4f virtual pins 24 to 31 equal their lcu.md 4.7 definitions, exactly, read live from the
 //        configuration fields (DESIGN 10.1 positions, via cfg_rd and rxcfg_rd).
 //
+// L4g (added): rx_prev_in (dbg bit 22) takes s(k) at the end of every cycle, RX_EN or not
+//        (lcu.md 4.6), so it is not cleared by CLR (lcu.md 4.1);
+//   L4h a CLR puts the CRC at its initial value (lcu.md 4.1, 5), and leaves the configuration
+//        registers LCU_CFG[23:0], LCU_POLY and LCU_RXCFG unchanged (the enables are set_imm, L4c).
+//        Both are checked in CLR cycles with no host write in the same cycle (lcu.md 4.1: a write
+//        wins over CLR for the CRC).
+//   (The IDLE count and the overrun rules are checked in lcu_rxlong_harness.v, a bounded run
+//   that needs 130 cycles to reach a saturated count and a full staging register.)
+//
 // The reset is as in fifo_harness.v: low in the first step, and again whenever rst_req is high.
 // Input assumptions (lcu.mli, "Assumptions about the inputs"): in_n is 1 to 32, an IN takes no
 // more bits than are staged, and an OUT that completes is an OUT that is attempted.
@@ -100,18 +109,40 @@ module lcu_inv_harness (input clk);
     assume (!out_proc || out_pins1);
   end
 
+  // s(k) for the RX pin (lcu.md 4.7): the input level the DPLL samples, see L4f.
+  wire s_rx;
+  wire s_rx1;
+
   // The previous cycle, for the edge properties. p_rst_n is 0 in the first step.
   reg p_rst_n = 1'b0;
   reg p_set = 1'b0;
   reg [4:0] p_imm = 5'd0;
   reg [3:0] p_en = 4'd0;
   reg p_err = 1'b0;
+  reg p_wr = 1'b0;
+  reg [23:0] p_cfg = 24'd0;
+  reg [31:0] p_poly = 32'd0;
+  reg [31:0] p_rxcfg = 32'd0;
+  reg p_s = 1'b0;
+  reg p_rxen = 1'b0;
+  reg p_rxcode2 = 1'b0;
+  reg [5:0] p_cnt = 6'd0;
+  reg p_in_fire = 1'b0;
   always @(posedge clk) begin
     p_rst_n <= rst_n;
     p_set <= set_fire;
     p_imm <= set_imm;
     p_en <= cfg_rd[27:24];
     p_err <= vpins[2];
+    p_wr <= wr;
+    p_cfg <= cfg_rd[23:0];
+    p_poly <= poly_rd;
+    p_rxcfg <= rxcfg_rd;
+    p_s <= s_rx;
+    p_rxen <= cfg_rd[27];
+    p_rxcode2 <= (cfg_rd[10:9] == 2'd2);
+    p_cnt <= cnt;
+    p_in_fire <= in_fire;
   end
 
   // L4a. Reset values (lcu.mli, Clocking and lcu.md 4.0). The tx_level, rx_level and armed
@@ -149,8 +180,8 @@ module lcu_inv_harness (input clk);
   //   stuff_due = STUFF_EN and N > 0 and the TX run length >= N.
   wire [4:0] rxp = rxcfg_rd[4:0];
   wire [4:0] rxp1 = rxp + 5'd1;
-  wire s_rx = (rxp >= 5'd24) ? 1'b0 : pins[rxp];
-  wire s_rx1 = (rxp1 >= 5'd24) ? 1'b0 : pins[rxp1];
+  assign s_rx = (rxp >= 5'd24) ? 1'b0 : pins[rxp];
+  assign s_rx1 = (rxp1 >= 5'd24) ? 1'b0 : pins[rxp1];
   wire [2:0] stuff_n = cfg_rd[7:5];
   wire [2:0] tx_len = dbg_flags[12:10];
   wire stuff_due_cfg = cfg_rd[25] && (stuff_n != 3'd0) && (tx_len >= stuff_n);
@@ -183,7 +214,7 @@ module lcu_inv_harness (input clk);
   end
 
   // L4e. CLR (set_imm[4] with set_fire, lcu.md 4.1) sets the state of lcu.md 4.0 at the end
-  // of its cycle. dbg_flags bit 22 (rx_prev_in) is not cleared, so it is masked out.
+  // of its cycle, except rx_prev_in (dbg bit 22), which L4g covers for every cycle, CLR or not.
   always @(*) begin
     if (rst_n && p_rst_n && p_set && p_imm[4]) begin
       assert ((dbg_flags & 32'hFFBFFFFF) == 32'h00144000);
@@ -191,6 +222,27 @@ module lcu_inv_harness (input clk);
       assert (dbg_p == 21'd0);
       assert (dbg_t == 17'd0);
       assert (dbg_i == 5'd0);
+    end
+  end
+
+  // L4g. rx_prev_in takes s(k) in every cycle (CLR or not), RX_EN or not.
+  always @(*) begin
+    if (rst_n && p_rst_n) assert (dbg_flags[22] == p_s);
+  end
+
+  // L4h. CLR: the CRC is the initial value, and the configuration registers are unchanged.
+  // init_win is CRC_INIT from lcu.md 5 for the configuration as read in this cycle: the window
+  // is the low CRC_WIDTH bits (reflected) or the high ones (normal), all ones if CRC_INIT_ONES.
+  wire [5:0] cw = {1'b0, cfg_rd[17:13]} + 6'd1;
+  wire [31:0] m_lo = 32'hFFFFFFFF >> (6'd32 - cw);
+  wire [31:0] m_hi = 32'hFFFFFFFF << (6'd32 - cw);
+  wire [31:0] init_win = cfg_rd[19] ? (cfg_rd[18] ? m_lo : m_hi) : 32'd0;
+  always @(*) begin
+    if (rst_n && p_rst_n && p_set && p_imm[4] && !p_wr) begin
+      assert (crc == init_win);
+      assert (cfg_rd[23:0] == p_cfg);
+      assert (poly_rd == p_poly);
+      assert (rxcfg_rd == p_rxcfg);
     end
   end
 
