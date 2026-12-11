@@ -19,6 +19,12 @@ let () =
   let hwcfg = Chip.read_reg m ~ui_in:0 ~uio_ext:0 0x004 in
   if hwcfg <> 0x3140_0304
   then failwith (Printf.sprintf "HWCFG with the LCU: 0x%08x, expected 0x31400304" hwcfg);
+  (* The shipped chip (ruling 19): both cuts, bits 26 and 27. The RTL side of this configuration
+     is the circuit_cut lockstep, which is not wired yet. *)
+  let shipped = Chip.create ~num_sms:3 ~imem_depth:64 ~lcu:true ~cut1:true ~cut2:true () in
+  let v = Chip.read_reg shipped ~ui_in:0 ~uio_ext:0 0x004 in
+  if v <> 0x3D40_0304
+  then failwith (Printf.sprintf "HWCFG shipped: 0x%08x, expected 0x3D400304" v);
   Chip_lockstep.check_port_list ();
   for i = 0 to cases - 1 do
     let seed = 8000 + i in
