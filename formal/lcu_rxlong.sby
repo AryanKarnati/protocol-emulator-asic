@@ -1,0 +1,22 @@
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 140
+cover: mode cover
+cover: depth 140
+
+[engines]
+smtbmc boolector
+
+[script]
+bmc: read_verilog -formal lcu_rxlong_harness.v
+cover: read_verilog -formal -DCOVER lcu_rxlong_harness.v
+read_verilog -formal lcu.v
+prep -top lcu_rxlong_harness
+
+[files]
+build/lcu.v
+lcu_rxlong_harness.v

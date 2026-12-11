@@ -1,0 +1,30 @@
+[tasks]
+tx
+rx
+cover_tx
+cover_rx
+
+[options]
+tx: mode bmc
+tx: depth 40
+rx: mode bmc
+rx: depth 48
+cover_tx: mode cover
+cover_tx: depth 40
+cover_rx: mode cover
+cover_rx: depth 48
+
+[engines]
+smtbmc boolector
+
+[script]
+tx: read_verilog -formal lcu_feed_harness.v
+rx: read_verilog -formal -DRX_MODE lcu_feed_harness.v
+cover_tx: read_verilog -formal -DCOVER lcu_feed_harness.v
+cover_rx: read_verilog -formal -DRX_MODE -DCOVER lcu_feed_harness.v
+read_verilog -formal lcu.v
+prep -top lcu_feed_harness
+
+[files]
+build/lcu.v
+lcu_feed_harness.v
