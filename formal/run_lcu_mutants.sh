@@ -22,11 +22,12 @@ OUT="$here/build/lcu_mut"
 mkdir -p "$OUT"
 
 # Proof tasks: sby file and task name, pairs "file:task".
-BASE_TASKS="lcu_inv.sby:prove lcu_inv.sby:bmc lcu_stuff.sby:prove lcu_loop.sby:man lcu_loop.sby:nrzi lcu_crc_check.sby:crc5 lcu_crc_check.sby:crc16 lcu_rxerr.sby:bmc lcu_rxlong.sby:bmc lcu_feed.sby:tx lcu_feed.sby:rx"
+BASE_TASKS="lcu_inv.sby:prove lcu_inv.sby:bmc lcu_stuff.sby:prove lcu_loop.sby:man lcu_loop.sby:nrzi lcu_crc_check.sby:crc5 lcu_crc_check.sby:crc16 lcu_rxerr.sby:bmc lcu_rxlong.sby:bmc lcu_feed.sby:tx lcu_feed.sby:rx lcu_stuff.sby:bmc"
 
 tasks_for() {
   case "$1" in
-    stuff_due_inverted|stuff_threshold_plus1)  echo "lcu_stuff.sby:prove lcu_inv.sby:prove" ;;
+    stuff_due_inverted|stuff_threshold_plus1)  echo "lcu_stuff.sby:bmc lcu_stuff.sby:prove lcu_inv.sby:prove" ;;
+    staging_limit_33)                          echo "lcu_rxlong.sby:bmc lcu_inv.sby:bmc" ;;
     nrzi_polarity)                             echo "lcu_loop.sby:nrzi" ;;
     manch_accept_never_timed)                  echo "lcu_loop.sby:man" ;;
     crc_form_select|crc_bit0_cleared)          echo "lcu_crc_check.sby:crc5 lcu_crc_check.sby:crc16" ;;
