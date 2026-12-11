@@ -182,8 +182,14 @@ module lcu_loop_harness (input clk);
   always @(posedge clk) if (!rst_n) seen_stuff <= 1'b0; else if (a_stuff_out) seen_stuff <= 1'b1;
   always @(*) begin
     if (rst_n) cover (npop == 5'd16);
-    if (rst_n && !MAN) cover (npop == 5'd16 && seen_stuff);
   end
+  // Only for the NRZI and NRZ tasks (a Manchester task has no stuff bits, so this cover would never
+  // be reached and sby would report it as a failure). A generate block keeps it out of the man task.
+  generate if (!MAN) begin : g_stuffcov
+    always @(*) begin
+      if (rst_n) cover (npop == 5'd16 && seen_stuff);
+    end
+  end endgenerate
 `endif
 
 endmodule
