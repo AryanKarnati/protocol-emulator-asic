@@ -14,7 +14,8 @@ on:
       - '.github/workflows/formal.yaml'
   workflow_dispatch:
 
-# Four jobs, each with its own setup, so they run in parallel. Each has a 30-minute limit.
+# Four jobs, each with its own setup, so they run in parallel. Each has a 30-minute limit, except
+# mutants, which has 60 as a safety margin (its LCU mutants run in parallel, four at a time).
 #   proofs:   SymbiYosys proofs and covers.
 #   decoder:  the exhaustive decoder check (Cyclesim test and Verilator).
 #   mutants:  the kill-checks of the FIFO, divider and FIFO-join netlists (33 mutants; the 19
@@ -98,7 +99,7 @@ jobs:
 
   mutants:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: checkout repo
         uses: actions/checkout@v6

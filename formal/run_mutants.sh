@@ -126,9 +126,9 @@ selected() {
       ${EXCLUDE}*) return 1 ;;
     esac
   fi
-  # The block 5 LCU mutants (lcu__*) are run by run_lcu_mutants.sh, which make mutants calls next.
+  # The block 5 LCU mutants (lcu__*, cut__*) are run by run_lcu_mutants.sh, which make mutants calls next.
   case "$1" in
-    lcu__*) return 1 ;;
+    lcu__*|cut__*) return 1 ;;
   esac
   case "$1" in
     ${ONLY:-}*) return 0 ;;

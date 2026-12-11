@@ -23,9 +23,9 @@
 //        counted bits (1s for STUFF_SAME = 0, equal bits for STUFF_SAME = 1).
 // Excluded: TX_CODE 3 (raw OUT, see S3a and S4), STUFF_N 0, TX_DIFF = 0, CRC_EN = 0 (the CRC is S3a
 // and S4), and any config write after cycle 1 (the config is fixed for the run).
-// Reset is as in fifo_harness.v. The induction hypothesis about the config is the harness's own
-// setup (cfg_rd equals CFG from cycle 2, and the enables from cycle 3), which the harness
-// guarantees because nothing writes LCU_CFG after cycle 1.
+// Reset is as in fifo_harness.v. The config read-back (cfg_rd equal to CFG from cycle 2, and the
+// enables from cycle 3) is asserted, not assumed, and the proof checks it at every step: the harness
+// writes LCU_CFG only at cycle 1.
 
 module lcu_stuff_harness (input clk);
 
