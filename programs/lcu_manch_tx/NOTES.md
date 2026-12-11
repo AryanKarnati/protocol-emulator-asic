@@ -25,7 +25,7 @@ Frame on the wire, in order (LSB first within each byte):
 
 | Part | Bytes | CRC-covered | Notes |
 | --- | --- | --- | --- |
-| Preamble | 7 × 0x55 | no | host pushes raw bits |
+| Preamble | 7 × 0xAA | no | host pushes raw bits; 0xAA so the first bit is 0 (pico init) |
 | SFD | 0xD5 | no | |
 | Length | 1 | yes | payload length L in bytes |
 | Payload | L | yes | |
@@ -53,7 +53,7 @@ TX FIFO (pushed by the host, in order):
 
 1. Header: `[15:0]` = number of raw bits − 1 (the preamble and SFD: 64 bits, so 63);
    `[31:16]` = number of CRC-covered bits − 1 (the length byte plus payload: `8 × (1 + L) − 1`).
-2. The packed bytes: the 8 raw bytes (preamble and SFD: 0x55 × 7, 0xD5), then the length byte L,
+2. The packed bytes: the 8 raw bytes (preamble and SFD: 0xAA × 7, 0xD5), then the length byte L,
    then the L payload bytes, 4 per word, the first in `[7:0]`. The last word is zero-padded.
 
 The FCS is added by the program; the host does not push it.
@@ -98,6 +98,20 @@ with a drain (its register reads added to each top-up) the largest passing gap i
 1000 cycles, and 1700 raises TXSTALL, because the drain's reads add host time. So in this sim the
 drain does not extend the gap; it is needed only for frames above 8 payload bytes at the gaps that
 the top-up can hold. The 8-byte frame at 1650 cycles passes with no drain (a test).
+
+## The shipped chip's receiver (ruling 19)
+
+The shipped chip has no Manchester receiver in its LCU (cut 2), so `lcu_manch_rx` does not run
+there. This transmitter is unchanged on the shipped chip: the TX side (TX_CODE 2) is not cut. Its
+frames are received on the shipped chip by the pico-examples `manchester_rx` program, in
+`programs/manchester_pico_rx`. The convention matches with no TX change: the pico program reads
+1 as low then high and 0 as high then low, which is `manch_inv` 0 here; the RX runs at
+clkdiv 5, which is 60 system cycles per bit, the same 1 Mbit/s.
+
+A frame for that receiver must have a whole number of 32-bit words: n + pad = 3 mod 4, where pad is
+the number of extra 0xAA preamble bytes before the SFD. `frame_words(payload, pad)` and
+`send_frame(payload, rx_drain=..., pad=...)` take it; `manchester_pico_rx/host.py` has `pad_for`.
+The TX program does not change for the pad: the header's raw count is the longer preamble.
 
 ## Pins
 
