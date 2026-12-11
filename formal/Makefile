@@ -95,10 +95,15 @@ prove: gen
 	$(call pass_task,fifo_join.sby,cover_all,build/fj_cover_all)
 	$(call pass_task,fifo_join_ind.sby,prove,build/fj_ind)
 	# Block 5 LCU, cheap invariants (L4): reset values, staging count, enables, ERR, CLR,
-	# virtual pins. k-induction, k = 2. The cover checks the triggers are reached.
+	# virtual pins. k-induction, sby depth 2. The cover checks the triggers are reached.
 	$(call pass_task,lcu_inv.sby,prove,build/lcu_inv_prove)
 	$(call pass_task,lcu_inv.sby,cover,build/lcu_inv_cover)
-	# Block 5 LCU: TX stuffing bound (S1), k-induction k = 2; its covers.
+	$(call pass_task,lcu_inv.sby,bmc,build/lcu_inv_bmc)
+	# Block 5 LCU: IDLE saturation and the staging overrun (lcu_rxlong), a bounded run of 140
+	# cycles from reset, and its cover (the count reaches 31, the staging 32 and ERR).
+	$(call pass_task,lcu_rxlong.sby,bmc,build/lcu_rxlong_bmc)
+	$(call pass_task,lcu_rxlong.sby,cover,build/lcu_rxlong_cover)
+	# Block 5 LCU: TX stuffing bound (S1), k-induction, sby depth 3; its covers.
 	$(call pass_task,lcu_stuff.sby,prove,build/lcu_stuff_prove)
 	$(call pass_task,lcu_stuff.sby,cover,build/lcu_stuff_cover)
 	# Block 5 LCU: decode(encode(x)) = x (S2), BMC depth 96 per code; the covers reach 16 bits.
@@ -108,8 +113,14 @@ prove: gen
 	$(call pass_task,lcu_loop.sby,cover_nrzi,build/lcu_loop_cover_nrzi)
 	$(call pass_task,lcu_loop.sby,cover_nrz5,build/lcu_loop_cover_nrz5)
 	$(call pass_task,lcu_loop.sby,cover_man,build/lcu_loop_cover_man)
-	# Block 5 LCU: serial CRC step (S3a), one-step equivalence by k-induction (k = 1, TX);
-	# the RX variant bounded to depth 40; covers reached.
+	# Block 5 LCU: which bits enter the CRC (S4): TX (coded OUTs, stalls, Manchester halves) and RX
+	# (unstuffed bits only), bounded, and the covers.
+	$(call pass_task,lcu_feed.sby,tx,build/lcu_feed_tx)
+	$(call pass_task,lcu_feed.sby,rx,build/lcu_feed_rx)
+	$(call pass_task,lcu_feed.sby,cover_tx,build/lcu_feed_cover_tx)
+	$(call pass_task,lcu_feed.sby,cover_rx,build/lcu_feed_cover_rx)
+	# Block 5 LCU: serial CRC step (S3a), k-induction (sby depth 2, TX); the RX variant bounded
+	# to depth 40; covers reached.
 	$(call pass_task,lcu_crcstep.sby,prove,build/lcu_crcstep_prove)
 	$(call pass_task,lcu_crcstep.sby,rx,build/lcu_crcstep_rx)
 	$(call pass_task,lcu_crcstep.sby,cover_tx,build/lcu_crcstep_cover_tx)
@@ -120,7 +131,8 @@ prove: gen
 	$(call pass_task,lcu_crc_check.sby,crc32,build/lcu_chk_crc32)
 	$(call pass_task,lcu_crc_check.sby,crc15,build/lcu_chk_crc15)
 	$(call pass_task,lcu_crc_check.sby,crc7,build/lcu_chk_crc7)
-	# Block 5 LCU: RX stuffing error (bounded, depth 48), and its cover.
+	$(call pass_task,lcu_crc_check.sby,cover,build/lcu_chk_cover)
+	# Block 5 LCU: RX stuffing error (bounded, depth 96), and its cover.
 	$(call pass_task,lcu_rxerr.sby,bmc,build/lcu_rxerr_bmc)
 	$(call pass_task,lcu_rxerr.sby,cover,build/lcu_rxerr_cover)
 
@@ -147,7 +159,7 @@ selftest: gen
 # so each mutant runs once in CI (the mutants and hostlink jobs both call make).
 mutants: gen selftest
 	EXCLUDE=hostlink_ ./run_mutants.sh
-	# The block 5 LCU kill-checks (13 one-line mutants of build/lcu.v; the baseline must pass).
+	# The block 5 LCU kill-checks (one-line mutants of build/lcu.v, 23 in run_lcu_mutants.sh; the baseline must pass).
 	./run_lcu_mutants.sh
 
 # Host link (block 3): bounded BMC to 72 cycles, the 184-cycle cover, the negative check

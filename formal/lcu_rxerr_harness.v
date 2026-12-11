@@ -11,9 +11,10 @@
 // overrun error does not come up: ERR is the stuffing error only.
 //
 // Ghost (independent of the DUT): the delivered bit d is the line at each sample cycle. The ghost
-// run and the ghost error follow lcu.md 4.6 and 4.5. Claim (bounded BMC, depth 48):
+// run and the ghost error follow lcu.md 4.6 and 4.5. Claim (bounded BMC, depth 96):
 // the DUT's ERR equals the ghost error in every cycle after CLR, so ERR is raised exactly at a
-// stuff position whose bit is wrong, and stays set until CLR.
+// stuff position whose bit is wrong, and stays set until CLR. Depth 96 samples about 22 bits (one
+// per 4 cycles from cycle 6), so the claim covers runs and stuff positions past the first 10 bits.
 
 module lcu_rxerr_harness (input clk);
 
@@ -21,9 +22,10 @@ module lcu_rxerr_harness (input clk);
   always @(posedge clk) started <= 1'b1;
   wire rst_n = started;
 
-  // Free-running cycle counter, 7 bits (the schedule repeats every 4 cycles, so the wrap is harmless).
-  reg [6:0] t = 7'd0;
-  always @(posedge clk) t <= t + 7'd1;
+  // Cycle counter, saturating at 255. A wrap would repeat the setup writes and the CLR, so it does
+  // not wrap within the depth used (96).
+  reg [7:0] t = 8'd0;
+  always @(posedge clk) if (t != 8'hff) t <= t + 8'd1;
 
   (* anyconst *) reg [2:0] n_c;      // STUFF_N, 1 to 7
   (* anyconst *) reg same_c;         // STUFF_SAME
@@ -33,10 +35,10 @@ module lcu_rxerr_harness (input clk);
   // LCU_CFG (DESIGN 10.1): RX_CODE [10:9] = 0 (NRZ), STUFF_SAME [8], STUFF_N [7:5], RX_RESYNC [20].
   wire [23:0] cfg24 = (24'd1 << 20) | ({23'd0, same_c} << 8) | ({21'd0, n_c} << 5);
   // LCU_RXCFG: PERIOD 64 at bits 27:8, RX_PIN 0 at bits 4:0.
-  wire wr = (t == 7'd1) || (t == 7'd2);
-  wire [1:0] wr_reg = (t == 7'd1) ? 2'd0 : 2'd2;
-  wire [31:0] wdata = (t == 7'd1) ? {8'd0, cfg24} : 32'h0000_4000;
-  wire set_fire = (t == 7'd3);
+  wire wr = (t == 8'd1) || (t == 8'd2);
+  wire [1:0] wr_reg = (t == 8'd1) ? 2'd0 : 2'd2;
+  wire [31:0] wdata = (t == 8'd1) ? {8'd0, cfg24} : 32'h0000_4000;
+  wire set_fire = (t == 8'd3);
   wire [4:0] set_imm = 5'b11010;   // CLR, RX_EN, STUFF_EN; TXCODE_EN = 0; CRC_EN = 0
 
   // The line: a free bit per slot, latched at the end of cycle t = 4j + 3.
@@ -80,7 +82,7 @@ module lcu_rxerr_harness (input clk);
   reg [2:0] g_len = 3'd0;
   reg g_err = 1'b0;
   reg live = 1'b0;                 // high from cycle 6 on (RX enabled at cycle 4, first sample at 6)
-  always @(posedge clk) if (t == 7'd5) live <= 1'b1;
+  always @(posedge clk) if (t == 8'd5) live <= 1'b1;
   wire sample = live && (t[1:0] == 2'd2);
   wire [2:0] len_sat = (g_len == 3'd7) ? 3'd7 : g_len + 3'd1;
   wire due = (g_len >= n_c);

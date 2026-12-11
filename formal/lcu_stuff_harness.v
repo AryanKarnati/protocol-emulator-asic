@@ -5,8 +5,9 @@
 //
 // Setup (cycles 1 and 2): LCU_CFG is written once, with TX_CODE, NRZI_ONES, MANCH_INV, STUFF_N
 // (1 to 7), STUFF_SAME, and set lcu with TXCODE_EN, STUFF_EN and CLR runs at cycle 2. From cycle 3
-// the harness drives OUT PINS, 1 every cycle it chooses (out_pins1, free), with no stall
-// (out_proc = out_pins1) and free data (out_data0). The line code and the config are fixed.
+// the harness drives OUT PINS, 1 when it chooses (out_pins1, free), and the OUT may stall (out_proc
+// free, low when stalled). Data is free (out_data0). A CLR may come at any later cycle (set_fire
+// free, with the same enables). The line code and the config are fixed.
 //
 // Ghost run (independent of the DUT's tx_run): the emitted bit b, from the outputs, and whether
 // it is a stuff bit, from stuff_out. A coded NRZ bit is b = level. A coded NRZI bit toggles the
@@ -14,12 +15,14 @@
 // the register (dbg_flags bit 14) before the OUT. A Manchester bit is counted at its second half:
 // b = level ^ MANCH_INV (the first half is not counted; lcu.md 4.4).
 //
-// Claims (proven by k-induction with the invariant P below, k = 1):
+// Claims (proven by k-induction, sby depth 3, with the invariants below):
 //   S1a  the ghost run equals the DUT's tx_run (dbg_flags 13 and 12:10) after every cycle;
 //   S1b  a stuff-bit OUT is sent exactly when the run length is at least N (stuff_out);
 //   S1c  the stuffed bit is 0 for STUFF_SAME = 0 and NOT the run value for STUFF_SAME = 1;
 //   S1d  the run length never exceeds N: the TX stream never holds more than N consecutive
 //        counted bits (1s for STUFF_SAME = 0, equal bits for STUFF_SAME = 1).
+// Excluded: TX_CODE 3 (raw OUT, see S3a and S4), STUFF_N 0, TX_DIFF = 0, CRC_EN = 0 (the CRC is S3a
+// and S4), and any config write after cycle 1 (the config is fixed for the run).
 // Reset is as in fifo_harness.v. The induction hypothesis about the config is the harness's own
 // setup (cfg_rd equals CFG from cycle 2, and the enables from cycle 3), which the harness
 // guarantees because nothing writes LCU_CFG after cycle 1.
@@ -58,11 +61,16 @@ module lcu_stuff_harness (input clk);
   wire wr = (cyc == 5'd1);
   wire [1:0] wr_reg = 2'd0;
   wire [31:0] wdata = {8'd0, cfg24};
-  wire set_fire = (cyc == 5'd2);
+  // CLR at cycle 2 and at any later cycle the harness chooses. Each CLR rewrites the same enables
+  // (set_imm), so the configuration is unchanged.
+  (* anyseq *) wire clr_free;
+  wire set_fire = (cyc == 5'd2) || (cyc >= 5'd3 && clr_free);
   wire [4:0] set_imm = 5'b10110;   // CLR, TXCODE_EN, STUFF_EN; CRC_EN = 0; RX_EN = 0
   (* anyseq *) wire pin_free;
+  (* anyseq *) wire proc_free;
+  // An OUT PINS, 1 from cycle 3, and it may stall (out_proc low), which feeds nothing.
   wire out_pins1 = (cyc >= 5'd3) && pin_free;
-  wire out_proc = out_pins1;
+  wire out_proc = out_pins1 && proc_free;
   (* anyseq *) wire out_data0;
   (* anyseq *) wire [31:0] pins;
   (* anyseq *) wire [4:0] out_base;
@@ -192,6 +200,11 @@ module lcu_stuff_harness (input clk);
     if (cyc >= 5'd3) begin
       cover (counted_ev && stuff);
       cover (g_len == n && counted_ev);
+      // Each TX code sends a stuff bit, and N = 7 is reached with a stuff bit.
+      cover (counted_ev && stuff && tx_code_c == 2'd0);
+      cover (counted_ev && stuff && tx_code_c == 2'd1);
+      cover (counted_ev && stuff && tx_code_c == 2'd2);
+      cover (counted_ev && stuff && n_c == 3'd7);
     end
   end
 `endif

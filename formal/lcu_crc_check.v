@@ -119,4 +119,12 @@ module lcu_crc_check (input clk);
     end
   end
 
+`ifdef COVER
+  // The cover (task cover, depth 120): the 72 bits are fed, so the check above is reached. The
+  // bounded check (depth 80) reaches fed == 72 at cycle 76; this cover has 44 cycles of margin.
+  always @(*) begin
+    if (rst_n) cover (fed == 7'd72);
+  end
+`endif
+
 endmodule

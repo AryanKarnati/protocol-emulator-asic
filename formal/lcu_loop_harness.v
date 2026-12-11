@@ -20,7 +20,7 @@
 // For Manchester the idle level is the anyconst idle_m, and the first data bit is the one that
 // makes the first edge a mid-bit edge (lcu.md 4.6): the first bit is NOT idle_m.
 //
-// BMC only, depth 96: about 16 data bits (see the report for the depth reached and the time).
+// BMC only: depth 96 in CI (about 16 data bits are delivered), depth 160 as a manual run (loop_slow).
 
 module lcu_loop_harness (input clk);
 
@@ -177,8 +177,12 @@ module lcu_loop_harness (input clk);
   // Covers: 16 data bits arrive at B.
   reg [4:0] npop = 5'd0;
   always @(posedge clk) if (!rst_n) npop <= 5'd0; else if (b_in_fire) npop <= npop + 5'd1;
+  // A stuff bit sent before the 16th bit arrives (not in Manchester, which has no stuffing).
+  reg seen_stuff = 1'b0;
+  always @(posedge clk) if (!rst_n) seen_stuff <= 1'b0; else if (a_stuff_out) seen_stuff <= 1'b1;
   always @(*) begin
     if (rst_n) cover (npop == 5'd16);
+    if (rst_n && !MAN) cover (npop == 5'd16 && seen_stuff);
   end
 `endif
 

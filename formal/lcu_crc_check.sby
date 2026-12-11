@@ -4,10 +4,14 @@ crc16
 crc32
 crc15
 crc7
+cover
 
 [options]
 depth 80
 mode bmc
+
+cover: mode cover
+cover: depth 120
 
 [engines]
 smtbmc boolector
@@ -18,6 +22,7 @@ crc16: read_verilog -formal -DCHK_CRC16 lcu_crc_check.v
 crc32: read_verilog -formal -DCHK_CRC32 lcu_crc_check.v
 crc15: read_verilog -formal -DCHK_CRC15 lcu_crc_check.v
 crc7: read_verilog -formal -DCHK_CRC7 lcu_crc_check.v
+cover: read_verilog -formal -DCHK_CRC32 -DCOVER lcu_crc_check.v
 read_verilog -formal lcu.v
 prep -top lcu_crc_check
 
