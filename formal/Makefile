@@ -61,7 +61,8 @@ gen:
 	$(DUNE) exec --root . --display=quiet ./formal/gen/gen_formal.exe -- clkdiv > $(CURDIR)/build/clkdiv.v
 	$(DUNE) exec --root . --display=quiet ./formal/gen/gen_formal.exe -- clkdiv_dbg > $(CURDIR)/build/clkdiv_dbg.v
 	$(DUNE) exec --root . --display=quiet ./formal/gen/gen_formal.exe -- fifo_join > $(CURDIR)/build/fifo_join.v
-	$(DUNE) exec --root . --display=quiet ./hw/bin/gen_verilog.exe -- lcu > $(CURDIR)/build/lcu.v
+	$(DUNE) exec --root . --display=quiet ./hw/bin/gen_verilog.exe -- --full-lcu lcu > $(CURDIR)/build/lcu.v
+	$(DUNE) exec --root . --display=quiet ./hw/bin/gen_verilog.exe -- --lcu-period-bits 16 --no-manch-rx lcu > $(CURDIR)/build/lcu_cut.v
 	$(DUNE) exec --root . --display=quiet ./hw/bin/gen_verilog.exe -- decode > $(CURDIR)/build/decode.v
 	$(DUNE) exec --root . --display=quiet ./formal/decode/dump_expected.exe > $(CURDIR)/build/decode_expected.txt
 	$(PYTHON) tools/add_fifo_debug.py build/fifo_4x32.v build/fifo_4x32_dbg.v
@@ -94,51 +95,11 @@ prove: gen
 	$(call pass_task,fifo_join.sby,flags_prove,build/fj_flags)
 	$(call pass_task,fifo_join.sby,cover_all,build/fj_cover_all)
 	$(call pass_task,fifo_join_ind.sby,prove,build/fj_ind)
-	# Block 5 LCU, cheap invariants (L4): reset values, staging count, enables, ERR, CLR,
-	# virtual pins. k-induction, sby depth 2. The cover checks the triggers are reached.
-	$(call pass_task,lcu_inv.sby,prove,build/lcu_inv_prove)
-	$(call pass_task,lcu_inv.sby,cover,build/lcu_inv_cover)
-	$(call pass_task,lcu_inv.sby,bmc,build/lcu_inv_bmc)
-	# Block 5 LCU: IDLE saturation and the staging overrun (lcu_rxlong), a bounded run of 140
-	# cycles from reset, and its cover (the count reaches 31, the staging 32 and ERR).
-	$(call pass_task,lcu_rxlong.sby,bmc,build/lcu_rxlong_bmc)
-	$(call pass_task,lcu_rxlong.sby,cover,build/lcu_rxlong_cover)
-	# Block 5 LCU: IDLE count with symbolic edges (lcu_idle), bounded at depth 48 from reset.
-	$(call pass_task,lcu_idle.sby,bmc,build/lcu_idle_bmc)
-	$(call pass_task,lcu_idle.sby,cover,build/lcu_idle_cover)
-	# Block 5 LCU: TX stuffing bound (S1), k-induction, sby depth 3; its covers.
-	$(call pass_task,lcu_stuff.sby,bmc,build/lcu_stuff_bmc)
-	$(call pass_task,lcu_stuff.sby,prove,build/lcu_stuff_prove)
-	$(call pass_task,lcu_stuff.sby,cover,build/lcu_stuff_cover)
-	# Block 5 LCU: decode(encode(x)) = x (S2), BMC depth 96 per code; the covers reach 16 bits.
-	$(call pass_task,lcu_loop.sby,nrzi,build/lcu_loop_nrzi)
-	$(call pass_task,lcu_loop.sby,nrz5,build/lcu_loop_nrz5)
-	$(call pass_task,lcu_loop.sby,man,build/lcu_loop_man)
-	$(call pass_task,lcu_loop.sby,cover_nrzi,build/lcu_loop_cover_nrzi)
-	$(call pass_task,lcu_loop.sby,cover_nrz5,build/lcu_loop_cover_nrz5)
-	$(call pass_task,lcu_loop.sby,cover_man,build/lcu_loop_cover_man)
-	# Block 5 LCU: which bits enter the CRC (S4): TX (coded OUTs, stalls, Manchester halves) and RX
-	# (unstuffed bits only), bounded, and the covers.
-	$(call pass_task,lcu_feed.sby,tx,build/lcu_feed_tx)
-	$(call pass_task,lcu_feed.sby,rx,build/lcu_feed_rx)
-	$(call pass_task,lcu_feed.sby,cover_tx,build/lcu_feed_cover_tx)
-	$(call pass_task,lcu_feed.sby,cover_rx,build/lcu_feed_cover_rx)
-	# Block 5 LCU: serial CRC step (S3a), k-induction (sby depth 2, TX); the RX variant bounded
-	# to depth 40; covers reached.
-	$(call pass_task,lcu_crcstep.sby,prove,build/lcu_crcstep_prove)
-	$(call pass_task,lcu_crcstep.sby,rx,build/lcu_crcstep_rx)
-	$(call pass_task,lcu_crcstep.sby,cover_tx,build/lcu_crcstep_cover_tx)
-	$(call pass_task,lcu_crcstep.sby,cover_rx,build/lcu_crcstep_cover_rx)
-	# Block 5 LCU: catalogue check values (S3c), concrete, depth 80 each.
-	$(call pass_task,lcu_crc_check.sby,crc5,build/lcu_chk_crc5)
-	$(call pass_task,lcu_crc_check.sby,crc16,build/lcu_chk_crc16)
-	$(call pass_task,lcu_crc_check.sby,crc32,build/lcu_chk_crc32)
-	$(call pass_task,lcu_crc_check.sby,crc15,build/lcu_chk_crc15)
-	$(call pass_task,lcu_crc_check.sby,crc7,build/lcu_chk_crc7)
-	$(call pass_task,lcu_crc_check.sby,cover,build/lcu_chk_cover)
-	# Block 5 LCU: RX stuffing error (bounded, depth 96), and its cover.
-	$(call pass_task,lcu_rxerr.sby,bmc,build/lcu_rxerr_bmc)
-	$(call pass_task,lcu_rxerr.sby,cover,build/lcu_rxerr_cover)
+	# Block 5 LCU, all properties as parallel jobs (JOBS, default 4): the full netlist (build/lcu.v)
+	# and the shipped netlist (build/lcu_cut.v, cuts 1 and 2, ruling 19), which runs the properties
+	# that do not need the Manchester receiver. See PROPERTIES.md, Block 5 LCU.
+	sh run_lcu_prove.sh full
+	sh run_lcu_prove.sh cut
 
 # The decoder: exhaustive Cyclesim test (dune test), then the generated Verilog through
 # Verilator on the same table, then the decoder's own kill-checks.
@@ -163,8 +124,10 @@ selftest: gen
 # so each mutant runs once in CI (the mutants and hostlink jobs both call make).
 mutants: gen selftest
 	EXCLUDE=hostlink_ ./run_mutants.sh
-	# The block 5 LCU kill-checks (one-line mutants of build/lcu.v, 23 in run_lcu_mutants.sh; the baseline must pass).
-	./run_lcu_mutants.sh
+	# The block 5 LCU kill-checks, as parallel jobs (JOBS, default 4): 25 one-line mutants of
+	# build/lcu.v (full) and 2 of build/lcu_cut.v (cut). Each baseline must pass first.
+	./run_lcu_mutants.sh full
+	./run_lcu_mutants.sh cut
 
 # Host link (block 3): bounded BMC to 72 cycles, the 184-cycle cover, the negative check
 # (the hold rule without the host obligations must fail), and the hostlink mutants.

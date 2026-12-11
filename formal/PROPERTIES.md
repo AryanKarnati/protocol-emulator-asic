@@ -266,13 +266,35 @@ Nothing here proves the CRC correct for all polynomials. The general claim would
 - S2: three fixed configurations, one frame, one fixed phase, about 16 delivered bits checked at depth 96. It does not cover USB-style SYNC or EOP, other STUFF_N values, jitter, drift, or phase changes.
 - S3: the CRC step and remainder on raw OUT PINS only (TX_CODE 3 for S3c), not on any coded line code.
 
-**Runtimes** (WSL, one sby at a time under a 1.5 GB cap): one capped `make prove` run, 299 s wall including netlist regeneration (the earlier 224 s run did not include the new tasks), and one capped `make mutants` run, 209 s wall for the existing families and the 25 LCU mutants (strict rule, 25 killed, 0 survived). Manual: `make crc_slow` (S3b) and `make loop_slow` (S2 depth 160) as listed above.
+**Runtimes** (WSL, `-P 4` for the LCU parallel runs; each sby process under a 1 GB cap in the parallel
+runs, so the parallel peak is about 4 GB; the sequential tasks under the 1.5 GB cap): `make prove` 407 s
+wall (full and cut LCU groups in parallel, 32 and 33 tasks, plus the other blocks' tasks run one at a
+time); `make mutants` 192 s wall (the existing families, the 25 full-netlist mutants and the 2 cut
+mutants, all in parallel where they are LCU). Manual: `make crc_slow` (S3b, not in CI) and `make
+loop_slow` (S2 depth 160, all three codes).
 
 **Mutant kill table.** `formal/run_lcu_mutants.sh` applies each `formal/mutants/lcu__*.sed` to
 `build/lcu.v` (one line changed, checked), runs the listed tasks, and counts a kill only when a task
 ends with `DONE (FAIL` (a counterexample from reset, in a BMC or in the basecase of a proof). `DONE
 (UNKNOWN` (an induction failure) is not a kill, and neither is an ERROR. The unmutated netlist must
-pass every task first. Result of the strict run: 25 of 25 killed, 0 survived.
+pass every task first. Result of the strict run: 25 of 25 full-netlist mutants killed, and 2 of 2
+shipped-netlist mutants killed (below), 0 survived.
+
+**Shipped netlist (cuts 1 and 2, ruling 19).** The chip ships with cuts 1 and 2 on all three SMs, so
+these properties run also on `build/lcu_cut.v` (`gen_verilog --lcu-period-bits 16 --no-manch-rx lcu`;
+the flags are in the RTL on b5-integ, merged into this branch). `formal/run_cut_prove.sh` runs, on that
+netlist, every property that does not need the Manchester receiver, each task as a parallel job:
+L4 (`lcu_inv`: prove, bmc, cover), S1 (`lcu_stuff`: prove, bmc, cover), S3a (`lcu_crcstep`: prove, rx,
+covers), S3c (`lcu_crc_check`: five tasks, cover), S4 (`lcu_feed`: tx, rx, covers), overrun and CRC
+(`lcu_rxlong`: bmc, cover), IDLE (`lcu_idle`: bmc, cover), rxerr (`lcu_rxerr`: bmc, cover), S2 for NRZI
+and NRZ5 (`lcu_loop`: bmc, covers), and the two cut properties below. Result: 33 of 33 PASS. Not run on
+the cut netlist: S2 Manchester (`lcu_loop man`), which needs the receiver cut 2 removes, and S3b (manual
+only, as before). The harnesses are the same files; only the netlist changes.
+
+| ID | Sentence | Status | How it is checked | Mutants killed |
+| --- | --- | --- | --- | --- |
+| CUT1 | On the shipped netlist, an LCU_RXCFG write of any word `w` at cycle 1 reads back as `w AND 0x00FFFF1F` (lcu.md 9, cut 1: PERIOD in unsigned 12.4 at [23:8], bits [27:24] read 0 and ignore writes). | Bounded, BMC depth 6 from reset (`lcu_cut1_harness.v`, `lcu_cut.sby cut1`); `w` is an anyconst | `lcu_cut.sby cut1` | `cut1_mask` (write mask 0x00FFFF3F, net `_79`) |
+| CUT2 | On the shipped netlist, RX_CODE 2 decodes exactly as RX_CODE 0: each sample `r` is delivered as `d = r`, `rx_level` follows each sample, `sampled` follows the DPLL, `armed` = 1, `viol` = 0 and T = 0 (lcu.md 9, cut 2; ruling 16). The CRC over the delivered bits equals the ghost over the samples, so `d = r` is checked as a bit sequence. | Bounded, BMC depth 48 from reset, with a ghost DPLL (RX_RESYNC 1, PERIOD 64) and a free line (`lcu_cut2_harness.v`, `lcu_cut.sby cut2`); covers at depth 48: a sample of 0, a 1 after a 0, an edge while a sample is pending (`cover_cut2`, all reached) | `lcu_cut.sby cut2`, `cover_cut2` | `rxcode2_as_nrzi` (RX_CODE 2 routed to the NRZI decoder, net `_252`) |
 
 | Mutant | Netlist change | Killed by (strict: DONE (FAIL) |
 | --- | --- | --- |
@@ -301,6 +323,8 @@ pass every task first. Result of the strict run: 25 of 25 killed, 0 survived.
 | rxcrc_stuffbit | RX CRC takes stuff bits | lcu_feed rx |
 | ovf_crc_skipped | RX CRC does not take the overrun-dropped bit | lcu_rxlong bmc |
 | idle_edge_noreset | IDLE is not reset by an edge | lcu_idle bmc |
+| cut: cut1_mask | shipped netlist: RXCFG write mask keeps bit 5 | lcu_cut cut1 |
+| cut: rxcode2_as_nrzi | shipped netlist: RX_CODE 2 decodes as NRZI | lcu_cut cut2 |
 
 **Harness note (S2, depth 160).** The first Manchester depth-160 run failed at step 134. The cause was in
 the harness, not the LCU: its 7-bit time counter wrapped at 128, which restarted the setup writes and
