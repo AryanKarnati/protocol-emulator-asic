@@ -1656,7 +1656,16 @@ class SimTransport(object):
     """
 
     def __init__(
-        self, pgsim="pgsim", num_sms=3, imem_depth=64, sck_half=3, cs_setup=4, cs_gap=4, lcu=False, loop=False
+        self,
+        pgsim="pgsim",
+        num_sms=3,
+        imem_depth=64,
+        sck_half=3,
+        cs_setup=4,
+        cs_gap=4,
+        lcu=False,
+        loop=False,
+        full_lcu=False,
     ):
         import subprocess
 
@@ -1670,7 +1679,7 @@ class SimTransport(object):
             str(num_sms),
             "--imem-depth",
             str(imem_depth),
-        ] + (["--lcu"] if lcu else []) + (["--loop"] if loop else []) + [
+        ] + ((["--full-lcu"] if full_lcu else ["--lcu"]) if lcu else []) + (["--loop"] if loop else []) + [
             "--sck-half",
             str(sck_half),
             "--cs-setup",

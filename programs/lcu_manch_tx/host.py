@@ -21,7 +21,9 @@ PROGRAM = "lcu_manch_tx.json"  # the pgasm JSON that the dune test checks
 
 LINE = 11  # uo_out[3], the TX pin (pin 14 is HOST_IRQ when HOSTIRQ_EN is set)
 SET_PINDIRS_1 = 0xE081  # set pindirs, 1 (SET base 14, count 1): not used, the program does it
-PREAMBLE = [0x55] * 7 + [0xD5]  # seven 0x55 bytes and the SFD, sent raw (not CRC-covered)
+# seven 0xAA bytes and the SFD, sent raw (not CRC-covered). 0xAA, not 0x55: its first bit, sent
+# first, is 0, which the pico-examples manchester_rx init assumes (its C-SDK init says so)
+PREAMBLE = [0xAA] * 7 + [0xD5]
 
 
 def pack_bytes(stream):
@@ -38,7 +40,7 @@ def pack_bytes(stream):
 def frame_words(payload, pad=0):
     """The TX FIFO words for one frame: the header, then the packed bytes: the raw preamble
     bytes, the length byte and the payload. Header: [15:0] = raw bits - 1, [31:16] = CRC-covered
-    bits - 1. pad extra 0x55 bytes go before the SFD (the same frame, longer preamble): a receiver
+    bits - 1. pad extra 0xAA bytes go before the SFD (the same frame, longer preamble): a receiver
     that pushes whole words (the pico-examples RX, programs/manchester_pico_rx) needs the frame's
     bit count to be a multiple of 32, and pad_for() picks pad for that."""
     n = len(payload)
@@ -46,7 +48,7 @@ def frame_words(payload, pad=0):
         raise ValueError("payload is 1 to 255 bytes (the length byte is 8 bits)")
     if pad < 0:
         raise ValueError("pad is a count of extra preamble bytes, 0 or more")
-    preamble = [0x55] * (7 + pad) + [0xD5]
+    preamble = [0xAA] * (7 + pad) + [0xD5]
     covered = 1 + n  # the length byte and the payload are covered by the CRC-32
     header = (8 * len(preamble) - 1) | ((8 * covered - 1) << 16)
     return [header] + pack_bytes(preamble + [n] + list(payload))

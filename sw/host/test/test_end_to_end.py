@@ -89,7 +89,8 @@ def test_hwcfg_of_the_64_word_chip(chip64):
 
 
 def test_hwcfg_of_the_shipped_chip_with_the_lcu():
-    # lcu.md 1: the shipped chip is 3/64 with lcu = true, and HWCFG bit 24 says so.
+    # lcu.md 1 and 9: the shipped chip is 3/64 with lcu = true and cuts 1 and 2 (ruling 19):
+    # PERIOD in 12.4 (bit 26) and no Manchester receiver (bit 27). SimTransport defaults to it.
     t = pg.SimTransport(pgsim=PGSIM, lcu=True)
     c = pg.Chip(t)
     try:
@@ -97,7 +98,9 @@ def test_hwcfg_of_the_shipped_chip_with_the_lcu():
         assert cfg["num_sms"] == 3
         assert cfg["imem_depth"] == 64
         assert cfg["lcu"] == 1
-        assert cfg["raw"] == 0x3140_0304
+        assert cfg["period12"] == 1
+        assert cfg["manch_rx_absent"] == 1
+        assert cfg["raw"] == 0x3D40_0304
     finally:
         t.close()
 

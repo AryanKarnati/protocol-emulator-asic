@@ -29,11 +29,13 @@ PICO_JSON = os.path.join(
     "manchester_encoding", "manchester_encoding.pio.json",
 )
 RX_PIN = 20  # ui_in[4]: the loopback of uo_out[3] (the TX pin 11), as the other pairs use
-ENTRY = 3  # start_of_1: `wait 1 pin 0`, the state the pico code asks for before enabling
 CLKDIV = 5.0  # 12 PIO cycles per bit * 5 = 60 system cycles per bit (1 Mbit/s at 60 MHz)
-SET_X_1 = 0xE021  # set x, 1 (encoded: SET, dest X, data 1)
+# The pico-examples C init (manchester_encoding.pio.c-sdk.h, manchester_rx_program_init) starts the
+# SM at offset 0, then executes these before enabling: set x, 1; set y, 0; wait 1 pin 0 [2].
+SET_X_1 = 0xE021  # set x, 1 (SET, dest X, data 1)
+SET_Y_0 = 0xE040  # set y, 0 (SET, dest Y, data 0)
+WAIT_1_PIN_0_D2 = 0x20A0 | (2 << 8)  # wait 1 pin 0 with delay 2
 SFD = 0xD5
-PREAMBLE_BYTE = 0x55
 
 
 def program_text():
@@ -74,12 +76,13 @@ def _byte(bits, pos):
 
 def decode_bits(bits):
     """Find the frame in the bit stream. Returns (payload, crc_ok). The SFD is the first place
-    where the bits read 0xD5 LSB first; the preamble (0x55 bytes, alternating bits) never holds
-    that pattern, and the payload comes after it. The CRC is checked with zlib."""
+    where the bits read 0xD5 LSB first AND the bit before it is 1 (the 0xAA preamble ends in 1).
+    The bare pattern also occurs inside the preamble's alternation (1010101 then the SFD's 1), so
+    the 1 before it is what picks the SFD. The CRC is checked with zlib."""
     sfd_bits = [(SFD >> i) & 1 for i in range(8)]
     idx = None
-    for i in range(len(bits) - 8):
-        if bits[i : i + 8] == sfd_bits:
+    for i in range(1, len(bits) - 8):
+        if bits[i - 1] == 1 and bits[i : i + 8] == sfd_bits:
             idx = i
             break
     if idx is None:
@@ -106,7 +109,6 @@ class PicoRx(object):
         self.loaded = chip.load(program_text(), page=1, offset=0)
         self.sm.init(
             prog=self.loaded,
-            entry=ENTRY,
             clkdiv=CLKDIV,
             in_base=RX_PIN,
             jmp_pin=RX_PIN,
@@ -118,6 +120,8 @@ class PicoRx(object):
     def start(self):
         """Set X to 1 (as the pico host does) and enable the SM at its wait state."""
         self.sm.exec(SET_X_1)
+        self.sm.exec(SET_Y_0)
+        self.sm.exec(WAIT_1_PIN_0_D2)
         self.sm.active(1)
 
     def stop(self):

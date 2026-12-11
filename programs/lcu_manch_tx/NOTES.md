@@ -25,7 +25,7 @@ Frame on the wire, in order (LSB first within each byte):
 
 | Part | Bytes | CRC-covered | Notes |
 | --- | --- | --- | --- |
-| Preamble | 7 × 0x55 | no | host pushes raw bits |
+| Preamble | 7 × 0xAA | no | host pushes raw bits; 0xAA so the first bit is 0 (pico init) |
 | SFD | 0xD5 | no | |
 | Length | 1 | yes | payload length L in bytes |
 | Payload | L | yes | |
@@ -53,7 +53,7 @@ TX FIFO (pushed by the host, in order):
 
 1. Header: `[15:0]` = number of raw bits − 1 (the preamble and SFD: 64 bits, so 63);
    `[31:16]` = number of CRC-covered bits − 1 (the length byte plus payload: `8 × (1 + L) − 1`).
-2. The packed bytes: the 8 raw bytes (preamble and SFD: 0x55 × 7, 0xD5), then the length byte L,
+2. The packed bytes: the 8 raw bytes (preamble and SFD: 0xAA × 7, 0xD5), then the length byte L,
    then the L payload bytes, 4 per word, the first in `[7:0]`. The last word is zero-padded.
 
 The FCS is added by the program; the host does not push it.
@@ -109,7 +109,7 @@ frames are received on the shipped chip by the pico-examples `manchester_rx` pro
 clkdiv 5, which is 60 system cycles per bit, the same 1 Mbit/s.
 
 A frame for that receiver must have a whole number of 32-bit words: n + pad = 3 mod 4, where pad is
-the number of extra 0x55 preamble bytes before the SFD. `frame_words(payload, pad)` and
+the number of extra 0xAA preamble bytes before the SFD. `frame_words(payload, pad)` and
 `send_frame(payload, rx_drain=..., pad=...)` take it; `manchester_pico_rx/host.py` has `pad_for`.
 The TX program does not change for the pad: the header's raw count is the longer preamble.
 

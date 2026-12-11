@@ -14,13 +14,15 @@ type server =
   }
 
 let usage =
-  "pgsim chip-serve [--num-sms N] [--imem-depth D] [--lcu] [--loop] [--sck-half H] [--cs-setup S] [--cs-gap G]\n\
+  "pgsim chip-serve [--num-sms N] [--imem-depth D] [--lcu | --full-lcu] [--loop] [--sck-half H] [--cs-setup S] [--cs-gap G]\n\
    commands: xfer HEX | run N | ext UI UIO | pads | cycle | quit\n\
+   --lcu (the default with an LCU): the shipped chip's cuts (lcu.md section 9): PERIOD in 12.4, no\n\
+   Manchester receiver (HWCFG 0x3D400304). --full-lcu: the full LCU without the cuts (0x31400304).\n\
    --loop: uo_out[3] (pin 11) drives ui_in[4] (pin 20), and uio_out[5:4] (pins 5:4) drive\n\
    uio_in[5:4] while uio_oe is set, every cycle, so a register read cannot freeze the bus"
 
-let create ?(lcu = false) ?(loop = false) ~num_sms ~imem_depth ~sck_half ~cs_setup ~cs_gap () =
-  { chip = Chip.create ~num_sms ~imem_depth ~lcu ()
+let create ?(lcu = false) ?(cuts = true) ?(loop = false) ~num_sms ~imem_depth ~sck_half ~cs_setup ~cs_gap () =
+  { chip = Chip.create ~num_sms ~imem_depth ~lcu ~cut1:(lcu && cuts) ~cut2:(lcu && cuts) ()
   ; sck_half
   ; cs_setup
   ; cs_gap
@@ -157,7 +159,7 @@ let main ?(input = stdin) ?(output = stdout) (argv : string array) : int =
   (* The shipped chip (chip.md 3 and 8.1): 3 SMs and a 64-word IMEM in two pages. The 32-word
      build is --imem-depth 32, and 4 SMs is --num-sms 4. *)
   let num_sms = ref 3 and imem_depth = ref 64 and sck_half = ref 3 and cs_setup = ref 4 and cs_gap = ref 4 in
-  let lcu = ref false and loop = ref false in
+  let lcu = ref false and cuts = ref true and loop = ref false in
   let rec opts = function
     | [] -> Ok ()
     | "--num-sms" :: v :: rest ->
@@ -174,6 +176,10 @@ let main ?(input = stdin) ?(output = stdout) (argv : string array) : int =
        | _ -> Error "--imem-depth takes 32 or 64")
     | "--lcu" :: rest ->
       lcu := true;
+      opts rest
+    | "--full-lcu" :: rest ->
+      lcu := true;
+      cuts := false;
       opts rest
     | "--loop" :: rest ->
       loop := true;
@@ -205,7 +211,7 @@ let main ?(input = stdin) ?(output = stdout) (argv : string array) : int =
     2
   | Ok () ->
     let s =
-      create ~lcu:!lcu ~loop:!loop ~num_sms:!num_sms ~imem_depth:!imem_depth ~sck_half:!sck_half ~cs_setup:!cs_setup
+      create ~lcu:!lcu ~cuts:!cuts ~loop:!loop ~num_sms:!num_sms ~imem_depth:!imem_depth ~sck_half:!sck_half ~cs_setup:!cs_setup
         ~cs_gap:!cs_gap ()
     in
     let rec loop () =

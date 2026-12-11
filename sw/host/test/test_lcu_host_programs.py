@@ -60,7 +60,7 @@ class Guard(object):
 
 @pytest.fixture
 def chip_lcu():
-    """The shipped chip with the LCU: 3 SMs and a 64-word IMEM, lcu = true."""
+    """The shipped chip: 3 SMs, a 64-word IMEM, the LCU with cuts 1 and 2 (HWCFG 0x3D400304)."""
     t = pg.SimTransport(pgsim=PGSIM, lcu=True, loop=True)
     c = pg.Chip(t)
     try:
@@ -69,8 +69,20 @@ def chip_lcu():
         t.close()
 
 
-def test_manchester_frame_through_the_host_scripts(chip_lcu):
-    chip, t = chip_lcu
+@pytest.fixture
+def chip_full():
+    """The full LCU without the cuts (HWCFG 0x31400304): the Manchester receiver is present. The
+    lcu_manch_rx tests need it, because the shipped chip has no LCU Manchester receiver."""
+    t = pg.SimTransport(pgsim=PGSIM, lcu=True, full_lcu=True, loop=True)
+    c = pg.Chip(t)
+    try:
+        yield c, t
+    finally:
+        t.close()
+
+
+def test_manchester_frame_through_the_host_scripts(chip_full):
+    chip, t = chip_full
     guard = Guard()
     mtx = load_host("lcu_manch_tx")
     mrx = load_host("lcu_manch_rx")
@@ -122,8 +134,8 @@ def test_manchester_frame_words_match_the_format():
     mtx = load_host("lcu_manch_tx")
     words = mtx.frame_words([0x01])
     assert words[0] == (8 * 8 - 1) | ((8 * 2 - 1) << 16)
-    # the 8 raw bytes (7 x 0x55, 0xD5), then the length 1 and the payload 0x01, packed 4 per word
-    assert words[1:] == [0x55555555, 0xD5555555, 0x0101]
+    # the 8 raw bytes (7 x 0xAA, 0xD5), then the length 1 and the payload 0x01, packed 4 per word
+    assert words[1:] == [0xAAAAAAAA, 0xD5AAAAAA, 0x0101]
     assert len(mtx.frame_words([0x01] * 4)) == 5  # header + 13 bytes in 4 words: 4 preloaded, 1 topped up
 
 
@@ -297,19 +309,19 @@ def _manch_collect(rx, mrx, guard, buf, n):
     return mrx.parse_words(buf, n)
 
 
-def test_manchester_slow_top_up_raises_txstall(chip_lcu):
-    chip, t = chip_lcu
+def test_manchester_slow_top_up_raises_txstall(chip_full):
+    chip, t = chip_full
     payload = list(range(24))
     tx, rx, _, _, _, _ = _manch_with_top_up_gap(chip, t, 2000, payload)
     with pytest.raises(pg.ChipError, match="TXSTALL"):
         tx.send_frame(payload)
 
 
-def test_manchester_24_bytes_with_rx_drained_at_600_cycles_passes(chip_lcu):
+def test_manchester_24_bytes_with_rx_drained_at_600_cycles_passes(chip_full):
     # 24 bytes is 8 RX words, more than the 4-deep RX FIFO: the host pops the RX during the top-ups.
     # With the drain (its own register reads) the largest passing gap is between 600 and 1000
     # cycles; 1700 raises TXSTALL (NOTES.md, Throughput).
-    chip, t = chip_lcu
+    chip, t = chip_full
     payload = list(range(24))
     tx, rx, mrx, guard, buf, drain = _manch_with_top_up_gap(chip, t, 600, payload, drain=True)
     tx.send_frame(payload, rx_drain=drain)
@@ -318,9 +330,9 @@ def test_manchester_24_bytes_with_rx_drained_at_600_cycles_passes(chip_lcu):
     assert ok is True
 
 
-def test_manchester_short_frame_within_the_gap_sends_the_frame(chip_lcu):
+def test_manchester_short_frame_within_the_gap_sends_the_frame(chip_full):
     # 8 bytes is 4 RX words: fits the RX FIFO, so no drain is needed
-    chip, t = chip_lcu
+    chip, t = chip_full
     payload = list(range(8))
     tx, rx, mrx, guard, buf, _ = _manch_with_top_up_gap(chip, t, 1650, payload)
     tx.send_frame(payload)
@@ -329,10 +341,10 @@ def test_manchester_short_frame_within_the_gap_sends_the_frame(chip_lcu):
     assert ok is True
 
 
-def test_manchester_clear_txstall_clears_a_stall_from_an_earlier_frame(chip_lcu):
+def test_manchester_clear_txstall_clears_a_stall_from_an_earlier_frame(chip_full):
     # A finished frame leaves the TX at its next header pull, which sets TXSTALL (a real stall,
     # not a written flag). clear_txstall must clear it, and send_frame clears it before a send.
-    chip, t = chip_lcu
+    chip, t = chip_full
     guard = Guard()
     mtx = load_host("lcu_manch_tx")
     mrx = load_host("lcu_manch_rx")
@@ -471,9 +483,14 @@ def test_hwcfg_full_lcu_and_no_lcu_have_no_cuts():
     assert (none["lcu"], none["period12"], none["manch_rx_absent"]) == (0, 0, 0)
 
 
-def test_simulated_chip_reports_the_full_lcu_hwcfg(chip_lcu):
-    # The pgsim chip is the full LCU until the cut options (~lcu_period_bits, ~lcu_manch_rx) land.
+def test_simulated_chip_defaults_to_the_shipped_cuts(chip_lcu):
+    # chip-serve and SimTransport default to the shipped chip: cut 1 and cut 2 (lcu.md section 9)
     chip, _ = chip_lcu
+    assert chip.hwcfg()["raw"] == SHIPPED_HWCFG
+
+
+def test_simulated_chip_full_lcu_option_reports_the_full_lcu_hwcfg(chip_full):
+    chip, _ = chip_full
     assert chip.hwcfg()["raw"] == FULL_LCU_HWCFG
 
 
@@ -563,7 +580,7 @@ def test_pico_decode_checks_the_crc_with_zlib():
     prx = load_host("manchester_pico_rx")
     payload = [0x42, 0x13, 0x77]
     n = len(payload)
-    frame = [0x55] * 7 + [0xD5, n] + payload
+    frame = [0xAA] * 7 + [0xD5, n] + payload
     crc = binascii.crc32(bytes([n] + payload)) & 0xFFFFFFFF
     frame += [(crc >> (8 * k)) & 0xFF for k in range(4)]  # the CRC, LSB first
     bits = [(b >> i) & 1 for b in frame for i in range(8)]

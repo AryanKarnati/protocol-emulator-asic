@@ -27,7 +27,7 @@ start:
     set lcu, 24             ; CLR and RX_EN, CRC_EN off: start of a frame
     set x, 8                ; the loop body runs once per non-zero X: 8 bytes
 skip:
-    jmp x-- skip_byte       ; 8 bytes: 7 preamble (0x55) and the SFD (0xD5)
+    jmp x-- skip_byte       ; 8 bytes: 7 preamble (0xAA) and the SFD (0xD5)
     jmp header
 skip_byte:
     mov isr, null           ; discarded: the count stays below 32, so no autopush
