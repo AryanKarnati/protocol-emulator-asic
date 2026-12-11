@@ -335,12 +335,17 @@ let usb_bus po oe =
 ;;
 
 (* One DATA packet through the loopback. Returns the wire and the RX words. *)
+(* The TX's output enables (uio_oe) per cycle of the last usb_run, for the wire check. *)
+let usb_oe = ref [||]
+
 let usb_run ?(flip = fun _ _ -> false) ~payload ~pid () =
   let p = setup ~tx:"lcu_usb_tx" ~rx:"lcu_usb_rx" ~stx:0 ~srx:1 in
   let nsym = List.length (usb_packet_bits ~pid ~payload) in
   let cycles = (40 * (nsym + 12)) + 600 in
   let bus_log = Array.make cycles 0 in
   let bus_k = ref 0 in
+  let oe_log = Array.make cycles 0 in
+  usb_oe := oe_log;
   let wire, rx =
     run_bus
       p
@@ -351,6 +356,7 @@ let usb_run ?(flip = fun _ _ -> false) ~payload ~pid () =
       ~cycles
       ~bus:(fun po ->
         let v = usb_bus po (Pgsim.pins_oe p) in
+        if !bus_k < cycles then oe_log.(!bus_k) <- Pgsim.pins_oe p;
         bus_log.(!bus_k) <- v;
         incr bus_k;
         v)
@@ -430,7 +436,15 @@ let usb_check_wire name wire stuffed =
     done;
     let len = !c - !s in
     if len < 70 || len > 90 then ok := false;
-    if !c >= n || wire.(!c) land 0x30 <> 0x20 then ok := false);
+    if !c >= n || wire.(!c) land 0x30 <> 0x20 then ok := false;
+    (* the TX drives both lines (oe 11) through the SE0 and the 40-cycle J bit, then releases
+       them (oe 00) within a few cycles of the bit's end *)
+    let oe = !usb_oe in
+    let driven c = c < Array.length oe && oe.(c) land 0x30 = 0x30 in
+    for c = !s to !s + len + 39 do
+      if not (driven c) then ok := false
+    done;
+    if oe.(!s + len + 40 + 4) land 0x30 <> 0 then ok := false);
   check (name ^ ": TX wire is the expected NRZI symbols with stuffing, then SE0") !ok
 ;;
 
@@ -715,9 +729,11 @@ let can_back_to_back () =
   then (
     check "can back to back: first frame on the 120-cycle grid from its SOF" (on_grid sof1 last_crc);
     let tail = sof2 - last_crc in
+    (* exact: the tail is 13 bits of 120 cycles, and the next SOF is at 30 cycles past its end
+       (the SOF start path); a 119-cycle tail bit or a 10-bit tail moves it *)
     check
-      (Printf.sprintf "can back to back: tail is 13 bits, then SOF (gap %d cycles, want 1560..1600)" tail)
-      (tail >= 13 * 120 && tail <= (13 * 120) + 40);
+      (Printf.sprintf "can back to back: SOF 2 at exactly 13 bits + 30 cycles after the tail start (%d)" tail)
+      (tail = (13 * 120) + 30);
     check "can back to back: the tail is recessive" (List.for_all (fun c -> bit c = 1) (List.init (sof2 - last_crc) (fun i -> last_crc + i)));
     check "can back to back: second frame on its grid" (on_grid sof2 (sof2 + (120 * (n2 - 13)))))
 ;;

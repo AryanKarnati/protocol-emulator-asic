@@ -86,7 +86,18 @@ board a register write is far cheaper than the link, so the margin is larger the
 
 The host checks TXSTALL (FDEBUG bit 24 + the SM number) after the top-up. A stall mid-frame sets it
 and `send_frame` raises. A failure that does not set TXSTALL is caught by the RX's timeout (see
-the Tests section). Both checks are needed.
+the Tests section). Both checks are needed. `send_frame` stops the SM, clears TXSTALL, then starts
+it: a stalled SM re-sets the flag every cycle, so a clear while it is running does nothing.
+
+RX side (receiver and the host's own drain). The RX FIFO is 4 deep, and the RX autopush stalls when
+it is full. A frame of more than 8 payload bytes is more than 4 RX words, so a host that does not pop
+the RX during the TX sends must keep frames at 8 payload bytes or fewer (4 RX words), or pop the RX
+in each top-up (`send_frame(payload, rx_drain=...)`). Measured with a 24-byte frame (8 RX words):
+without a drain the frame arrives at gaps up to 1650 cycles and the RX read times out at 1700;
+with a drain (its register reads added to each top-up) the largest passing gap is between 600 and
+1000 cycles, and 1700 raises TXSTALL, because the drain's reads add host time. So in this sim the
+drain does not extend the gap; it is needed only for frames above 8 payload bytes at the gaps that
+the top-up can hold. The 8-byte frame at 1650 cycles passes with no drain (a test).
 
 ## Pins
 

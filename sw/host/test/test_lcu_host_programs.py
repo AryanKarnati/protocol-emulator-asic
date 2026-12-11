@@ -264,7 +264,9 @@ def test_manchester_rx_read_raises_instead_of_hanging():
         rx.read_frame(4)
 
 
-def _manch_with_top_up_gap(chip, t, gap, payload):
+def _manch_with_top_up_gap(chip, t, gap, payload, drain=False):
+    """A TX and RX pair; each top-up waits `gap` cycles before its put (the host's delay). With
+    drain, the RX FIFO is popped at each top-up (the host's receive side)."""
     mtx = load_host("lcu_manch_tx")
     mrx = load_host("lcu_manch_rx")
     guard = Guard()
@@ -273,30 +275,102 @@ def _manch_with_top_up_gap(chip, t, gap, payload):
     orig = tx.sm.put
 
     def slow_put(w):
-        t.run(gap)  # the host's delay between the FIFO check and the put
+        t.run(gap)
         orig(w)
 
     tx.sm.put = slow_put
     rx.start()
-    return tx, rx
+    buf = []
+
+    def rx_drain():
+        while rx.sm.rx_fifo() > 0:
+            buf.append(rx.sm.get())
+
+    return tx, rx, mrx, guard, buf, (rx_drain if drain else None)
+
+
+def _manch_collect(rx, mrx, guard, buf, n):
+    total = mrx.rx_word_count(n)
+    while len(buf) < total:
+        pg.wait_for(lambda: rx.sm.rx_fifo() > 0, guard, "test RX collect")
+        buf.append(rx.sm.get())
+    return mrx.parse_words(buf, n)
 
 
 def test_manchester_slow_top_up_raises_txstall(chip_lcu):
     chip, t = chip_lcu
     payload = list(range(24))
-    tx, rx = _manch_with_top_up_gap(chip, t, 2000, payload)
+    tx, rx, _, _, _, _ = _manch_with_top_up_gap(chip, t, 2000, payload)
     with pytest.raises(pg.ChipError, match="TXSTALL"):
         tx.send_frame(payload)
 
 
-def test_manchester_top_up_within_the_measured_gap_sends_the_frame(chip_lcu):
+def test_manchester_24_bytes_with_rx_drained_at_600_cycles_passes(chip_lcu):
+    # 24 bytes is 8 RX words, more than the 4-deep RX FIFO: the host pops the RX during the top-ups.
+    # With the drain (its own register reads) the largest passing gap is between 600 and 1000
+    # cycles; 1700 raises TXSTALL (NOTES.md, Throughput).
     chip, t = chip_lcu
     payload = list(range(24))
-    tx, rx = _manch_with_top_up_gap(chip, t, 1650, payload)
-    tx.send_frame(payload)
-    got, ok = rx.read_frame(len(payload))
+    tx, rx, mrx, guard, buf, drain = _manch_with_top_up_gap(chip, t, 600, payload, drain=True)
+    tx.send_frame(payload, rx_drain=drain)
+    got, ok = _manch_collect(rx, mrx, guard, buf, len(payload))
     assert got == payload
     assert ok is True
+
+
+def test_manchester_short_frame_within_the_gap_sends_the_frame(chip_lcu):
+    # 8 bytes is 4 RX words: fits the RX FIFO, so no drain is needed
+    chip, t = chip_lcu
+    payload = list(range(8))
+    tx, rx, mrx, guard, buf, _ = _manch_with_top_up_gap(chip, t, 1650, payload)
+    tx.send_frame(payload)
+    got, ok = _manch_collect(rx, mrx, guard, buf, len(payload))
+    assert got == payload
+    assert ok is True
+
+
+def test_manchester_clear_txstall_clears_a_stall_from_an_earlier_frame(chip_lcu):
+    # A finished frame leaves the TX at its next header pull, which sets TXSTALL (a real stall,
+    # not a written flag). clear_txstall must clear it, and send_frame clears it before a send.
+    chip, t = chip_lcu
+    guard = Guard()
+    mtx = load_host("lcu_manch_tx")
+    mrx = load_host("lcu_manch_rx")
+    tx = mtx.ManchTx(chip, sm=0, path=program_json("lcu_manch_tx"), idle=guard)
+    rx = mrx.ManchRx(chip, sm=1, path=program_json("lcu_manch_rx"), idle=guard)
+    payload = [0x42, 0x13]
+    rx.start()
+    tx.send_frame(payload)
+    got, ok = rx.read_frame(len(payload))
+    assert got == payload and ok is True
+    assert tx.sm.txstall() is True  # the precondition: the end-of-frame stall set the flag
+    tx.stop()  # a stalled SM re-sets the flag every cycle, so the flag is cleared with it halted
+    tx.sm.clear_txstall()
+    assert tx.sm.txstall() is False
+
+
+@pytest.mark.parametrize("pid", [-1, 256])
+def test_usb_pid_must_be_a_byte(pid):
+    utx = load_host("lcu_usb_tx")
+    with pytest.raises(ValueError):
+        utx.check_pid(pid)
+
+
+@pytest.mark.parametrize("pid", [0x00, 0xC3, 0xFF])
+def test_usb_pid_check_nibble_must_complement(pid):
+    utx = load_host("lcu_usb_tx")
+    if (pid >> 4) == ((~pid) & 0xF):
+        assert utx.check_pid(pid) == pid
+    else:
+        with pytest.raises(ValueError):
+            utx.check_pid(pid)
+
+
+def test_usb_pid_with_a_wrong_check_nibble_is_refused():
+    utx = load_host("lcu_usb_tx")
+    with pytest.raises(ValueError):
+        utx.check_pid(0xC2)
+
 
 
 # ---- USB host pure checks: parse_packet for every payload length, and the RX PERIOD ----

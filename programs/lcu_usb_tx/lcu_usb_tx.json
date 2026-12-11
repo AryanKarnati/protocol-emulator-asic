@@ -7,7 +7,7 @@
 			"name": "lcu_usb_tx",
 			"pioVersion": 0,
 			"wrapTarget": 0,
-			"wrap": 30,
+			"wrap": 31,
 			"origin": -1,
 			"usedGPIORanges": 0,
 			"publicSymbols": {
@@ -53,6 +53,7 @@
 				{"hex": "FF00", "instruction": "set    pins, 0                [31]"},
 				{"hex": "EF00", "instruction": "set    pins, 0                [15]"},
 				{"hex": "FF02", "instruction": "set    pins, 2                [31]"},
+				{"hex": "E702", "instruction": "set    pins, 2                [7]"},
 				{"hex": "E780", "instruction": "set    pindirs, 0             [7]"}
 			],
 			"codeBlocks": [

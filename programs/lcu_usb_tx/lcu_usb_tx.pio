@@ -33,6 +33,7 @@ eos: out pins, 1 [30]
 eop: set pins, 0 [31]         ; SE0 for two bit times
     set pins, 0 [31]
     set pins, 0 [15]
-    set pins, 2 [31]          ; J for one bit time, then release the bus (the pull-up holds J)
-    set pindirs, 0 [7]
+    set pins, 2 [31]          ; J for one bit time (40 cycles: 32 + 8), driven, USB 2.0 7.1.13.2
+    set pins, 2 [7]
+    set pindirs, 0 [7]        ; then release the bus (the pull-up holds J)
 .wrap

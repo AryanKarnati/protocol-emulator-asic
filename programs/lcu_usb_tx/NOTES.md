@@ -65,10 +65,11 @@ and the bus is released for as long as the host takes to send the next packet's 
 
 Packet types (the program's budget is 31 of 32 instructions, so the set below is the whole list):
 - DATA0 and DATA1 with 1 to 8 payload bytes: supported, and tested at chip level.
-- Zero-length DATA (the control status stage): NOT supported. The payload loop runs once for a
-  zero count, so a zero-length packet would send a stray bit. The host refuses it (`frame_words`
-  raises). The program has one free instruction (31 of 32), which is not enough for the zero-count
-  case; supporting it needs a second instruction for the payload-loop skip.
+- Zero-length DATA (the control status stage): NOT supported. The host refuses n = 0. The program
+  would mishandle it two ways: header 0 (one payload bit counted) sends one stray payload bit, and
+  the header the encoding gives for 0 bytes (8 * 0 - 1 = -2) loads x = 2^31 - 1, so the loop never
+  finishes. The program has one free instruction (31 of 32); the zero case needs a second one for
+  the payload-loop skip.
 - Handshakes (ACK, NAK, STALL: PID only, no CRC): NOT supported, for the same budget reason.
 - Tokens (CRC-5): not supported (one CRC configuration per pair).
 - The host refuses every other header, so the program never hangs on a header the host can send.
@@ -147,8 +148,12 @@ access, which is 1280 cycles of data, so the host reads about a quarter as often
 - The TX's `set lcu` for the CRC (after the sync and PID) and the `mov osr, ~crc` add 1 to 2 cycles
   at each boundary, once per packet. Those symbols are 42 cycles long. The RX resyncs on each
   edge (`rx_resync`), so this does not accumulate.
-- The EOP's SE0 is 80 cycles, then J for 40 cycles, then the release. No preamble: the
-  packet's start is set by the header (see Bus above).
+- The EOP is SE0 for 80 cycles (2 bit times), then J driven for 40 cycles (1 bit time; USB 2.0
+  7.1.13.2), then the release (`set pindirs, 0`). The wire check measures the SE0 (start within
+  [end-10, end+15], length 70 to 90) and requires uio_oe = 11 through the SE0 and the J bit, and
+  uio_oe = 00 a few cycles after it. No preamble: the packet's start is set by the header (see Bus).
+- The host's PID check: the PID is a byte 0 to 255, and its high nibble must be the complement of
+  its low nibble (`check_pid` refuses others).
 - Host order: the RX is armed first (`start`, then `expect`), then the packet is preloaded, then the
   TX starts. The RX waits for the first K, which the released bus does not give early.
 - The config's execctrl wrap field must match the assembled program (wrap 30 for the TX, 18 for the

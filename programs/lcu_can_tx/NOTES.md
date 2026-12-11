@@ -80,10 +80,10 @@ RX (`CanRx` in `lcu_can_rx/host.py`, SM 1, autopush, threshold 32):
   rest of the CRC bits run in the data loop. The trace has every transition at 30 mod 120, which
   the sigrok decode checks.
 - Measured (back-to-back test): every transition of a frame is on the 120-cycle grid from its SOF.
-  The recessive tail after the last CRC bit is 13 bits, and the next SOF comes 26 cycles after the
-  13th bit's end (the start path). The intermission is therefore 13 bits or a little more, which
-  the spec needs (at least 3 bits after the EOF). The tail bits are 120 cycles each, and the delimiter follows the last CRC bit (or the stuff bit
-  after it) with no stretch.
+  The recessive tail after the last CRC bit is 13 bits of 120 cycles (1560 cycles), and the next
+  SOF comes exactly 30 cycles after the tail's start plus 1560 (the SOF start path): the test asserts
+  `sof2 = tail_start + 13 * 120 + 30` to the cycle. A 12-bit tail moves it by 120 cycles and fails.
+  The delimiter follows the last CRC bit (or the stuff bit after it) with no stretch.
 
 ## Limits
 
