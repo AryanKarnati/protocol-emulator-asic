@@ -75,13 +75,27 @@ class ManchTx(object):
     def stop(self):
         self.sm.active(0)
 
-    def send_frame(self, payload):
-        """Preload the first 4 words, start the TX, then top up the rest of the frame."""
+    def send_frame(self, payload, rx_drain=None):
+        """Preload the first 4 words, start the TX, then top up the rest of the frame.
+
+        rx_drain, if given, is called before each top-up. A host that also receives must pop the
+        RX FIFO there: the RX has 4 words of room, and a frame's RX words fill it during the TX,
+        so an undrained RX stalls its autopush and loses bits (NOTES.md, Throughput)."""
         words = frame_words(payload)
         for w in words[:4]:
             self.sm.put(w)
+        # The flag is re-set while the SM is stalled (a stalled SM at its header pull re-sets it every
+        # cycle), so stop the SM, clear the flag, then start it.
+        self.stop()
+        self.sm.clear_txstall()
         self.start()
         for w in words[4:]:
-            while self.sm.tx_fifo() >= 4:
-                self.idle()
+            if rx_drain is not None:
+                rx_drain()
+            pg.wait_for(lambda: self.sm.tx_fifo() < 4, self.idle, "Manchester TX room")
             self.sm.put(w)
+        # The FIFO ran dry before the last word was put if the SM stalled on it: the frame on the
+        # wire is then short or wrong. The stall after the frame's last bit comes later, so this
+        # check sees only a mid-frame underrun.
+        if self.sm.txstall():
+            raise pg.ChipError("Manchester TX: FIFO ran dry mid-frame (TXSTALL); host top-up too slow")

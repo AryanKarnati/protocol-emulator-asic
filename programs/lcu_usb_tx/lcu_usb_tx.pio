@@ -4,14 +4,11 @@
 .lcu tx=nrzi nrzi_ones=0 stuff_n=6 stuff_same=0 tx_diff=1 crc_poly=0x8005 crc_width=16 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=tx clock=60M bitrate=1.5M
 .wrap_target
 start:
-    set pins, 2               ; idle J: D+ low, D- high
-    set pindirs, 3            ; D+ and D- drive
+    set pins, 2               ; the output latch is J (D+ low, D- high) for when the pins drive
+    set pindirs, 0            ; released: the pull-up on D- holds the bus at J (USB 2.0 7.1.7)
     set lcu, 22               ; CLR, STUFF_EN, TXCODE_EN; the CRC is off
-    set x, 15                 ; idle J preamble, about 16k cycles (about 400 bit times): the host
-pre: set y, 31                 ; starts the RX inside it (a register access is about 1200 cycles)
-pd:  jmp y--, pd [31]
-    jmp x--, pre
-    pull block                ; header: bit 0 = 0, bits 31:1 = payload bits - 1
+    pull block                ; header: the TX waits here with the bus released (no preamble)
+    set pindirs, 3            ; drive: the first bit is a coded 0, NRZI takes K (after CLR) to J
     out pins, 1 [31]          ; a coded 0: NRZI takes the line from K (after CLR) to J, the idle
     out x, 31                 ; x = payload bits - 1; the OSR count is 32, so the next OUT autopulls
     set y, 15 [6]             ; the two slots above are 40 cycles
@@ -33,7 +30,10 @@ pls: out pins, 1 [30]         ; the stuff bit of the payload loop
 crs: out pins, 1 [30]         ; the stuff bit of the CRC loop
     jmp cr [7]
 eos: out pins, 1 [30]
-eop: set pins, 0 [31]         ; SE0 for two bit times; the wrap to start then holds J
+eop: set pins, 0 [31]         ; SE0 for two bit times
     set pins, 0 [31]
     set pins, 0 [15]
+    set pins, 2 [31]          ; J for one bit time (40 cycles: 32 + 8), driven, USB 2.0 7.1.13.2
+    set pins, 2 [7]
+    set pindirs, 0 [7]        ; then release the bus (the pull-up holds J)
 .wrap

@@ -24,6 +24,10 @@ DATA1 = 0x4B
 def check_pid(pid):
     """The sync and the PID are not stuffed by this program (NOTES.md): their longest run of
     1s, including the sync's last 1, must stay below six. DATA0 and DATA1 do."""
+    if not (isinstance(pid, int) and 0 <= pid <= 255):
+        raise ValueError("PID must be a byte 0..255, got %r" % (pid,))
+    if (pid >> 4) != ((~pid) & 0xF):
+        raise ValueError("PID 0x%02x: the high nibble must be the complement of the low nibble" % pid)
     run = 1  # the sync's last bit is 1
     best = 0
     for i in range(8):

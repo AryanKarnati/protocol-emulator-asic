@@ -325,15 +325,27 @@ let usb_tx_words ~pid ~payload =
   header :: pack_bytes ([ 0x80; pid ] @ payload)
 ;;
 
-(* The bus for the USB pair: D+ and D- as the TX drives them, read back by the RX. *)
-let usb_bus po = ((po lsr 4) land 3) lsl 4
+(* The bus for the USB pair: D+ and D- as the TX drives them, read back by the RX. A pin the TX
+   does not drive (its output enable is 0) is held by the pull-up on D-: D+ reads 0 and D- reads
+   1, so a released bus is J. *)
+let usb_bus po oe =
+  let dp = if oe land 0x10 <> 0 then (po lsr 4) land 1 else 0 in
+  let dm = if oe land 0x20 <> 0 then (po lsr 5) land 1 else 1 in
+  (dp lsl 4) lor (dm lsl 5)
+;;
 
 (* One DATA packet through the loopback. Returns the wire and the RX words. *)
+(* The TX's output enables (uio_oe) per cycle of the last usb_run, for the wire check. *)
+let usb_oe = ref [||]
+
 let usb_run ?(flip = fun _ _ -> false) ~payload ~pid () =
   let p = setup ~tx:"lcu_usb_tx" ~rx:"lcu_usb_rx" ~stx:0 ~srx:1 in
   let nsym = List.length (usb_packet_bits ~pid ~payload) in
-  (* the TX holds idle J for about 16k cycles before the sync (the RX arms in that window) *)
-  let cycles = (40 * (nsym + 12)) + 600 + 17000 in
+  let cycles = (40 * (nsym + 12)) + 600 in
+  let bus_log = Array.make cycles 0 in
+  let bus_k = ref 0 in
+  let oe_log = Array.make cycles 0 in
+  usb_oe := oe_log;
   let wire, rx =
     run_bus
       p
@@ -342,10 +354,19 @@ let usb_run ?(flip = fun _ _ -> false) ~payload ~pid () =
       ~tx_words:(usb_tx_words ~pid ~payload)
       ~rx_words:[ List.length payload + 2 ]
       ~cycles
-      ~bus:usb_bus
+      ~bus:(fun po ->
+        let v = usb_bus po (Pgsim.pins_oe p) in
+        if !bus_k < cycles then oe_log.(!bus_k) <- Pgsim.pins_oe p;
+        bus_log.(!bus_k) <- v;
+        incr bus_k;
+        v)
       ~flip
       ()
   in
+  (* after the EOP the TX releases D+ and D-: no output enable, and the bus the RX sees is J *)
+  check ("usb " ^ "released after the EOP: TX drives neither line (uio_oe[5:4] = 00)") (Pgsim.pins_oe p land 0x30 = 0);
+  let tail = Array.sub bus_log (cycles - 200) 200 in
+  check "usb: after the release the RX sees J (D+ 0, D- 1), not SE0" (Array.for_all (fun v -> v = 0x20) tail);
   wire, rx
 ;;
 
@@ -397,10 +418,33 @@ let usb_check_wire name wire stuffed =
         let dp = (wire.(c) lsr 4) land 1 and dm = (wire.(c) lsr 5) land 1 in
         if dp <> lvl || dm <> 1 - lvl then ok := false))
     levels;
+  (* The EOP: SE0 (both lines low) starts within a few cycles of the last symbol's end and lasts
+     2 bit times (80 cycles), with a tolerance of 70 to 90 cycles; then the bus is J. *)
   let end_ = first + (40 * List.length levels) in
-  for c = end_ + 10 to end_ + 70 do
-    if c < Array.length wire && wire.(c) land 0x30 <> 0 then ok := false
+  let n = Array.length wire in
+  let se0 c = wire.(c) land 0x30 = 0 in
+  let s = ref (-1) in
+  for c = max 0 (end_ - 10) to min (n - 1) (end_ + 15) do
+    if !s < 0 && se0 c then s := c
   done;
+  if !s < 0
+  then ok := false
+  else (
+    let c = ref !s in
+    while !c < n && se0 !c do
+      incr c
+    done;
+    let len = !c - !s in
+    if len < 70 || len > 90 then ok := false;
+    if !c >= n || wire.(!c) land 0x30 <> 0x20 then ok := false;
+    (* the TX drives both lines (oe 11) through the SE0 and the 40-cycle J bit, then releases
+       them (oe 00) within a few cycles of the bit's end *)
+    let oe = !usb_oe in
+    let driven c = c < Array.length oe && oe.(c) land 0x30 = 0x30 in
+    for c = !s to !s + len + 39 do
+      if not (driven c) then ok := false
+    done;
+    if oe.(!s + len + 40 + 4) land 0x30 <> 0 then ok := false);
   check (name ^ ": TX wire is the expected NRZI symbols with stuffing, then SE0") !ok
 ;;
 
@@ -537,7 +581,7 @@ let can_stuff bits =
 let can_wire ~ident ~data =
   let pre = can_pre_bits ~ident ~data in
   let crc = crc15 pre in
-  can_stuff (pre @ bits_msb crc 15) @ List.init 10 (fun _ -> 1)
+  can_stuff (pre @ bits_msb crc 15) @ List.init 13 (fun _ -> 1)
 ;;
 
 (* The TX FIFO words: the header (SOF..last data bit, minus 1), then the bits packed LSB first.
@@ -645,7 +689,57 @@ let can_rx_check name rx ~ident ~data =
     check (name ^ ": no ERR") ((arr.(q + 2) lsr 26) land 1 = 0))
 ;;
 
+(* Two frames back to back through one TX. The first frame's transitions are on the 120-cycle grid
+   from its SOF; the recessive tail after its last CRC bit is 13 bits (delimiter, ACK slot, ACK
+   delimiter, EOF, intermission) plus at most 40 cycles before the next SOF; the second frame is
+   on its own grid. Catches a 10-bit tail, 119-cycle tail bits and a wrong CAN TX wrap. *)
+let can_back_to_back () =
+  let f1 = (0x123, [ 0xA5 ]) and f2 = (0x456, [ 0x5A; 0x33 ]) in
+  let n1 = List.length (can_wire ~ident:(fst f1) ~data:(snd f1)) in
+  let n2 = List.length (can_wire ~ident:(fst f2) ~data:(snd f2)) in
+  let p = setup ~tx:"lcu_can_tx" ~rx:"lcu_can_rx" ~stx:0 ~srx:1 in
+  let seen = ref false in
+  let bus po =
+    if (po lsr 11) land 1 = 1
+    then (
+      seen := true;
+      1 lsl 20)
+    else if !seen
+    then 0
+    else 1 lsl 20
+  in
+  let cycles = (120 * (n1 + n2 + 16)) + 2000 in
+  let tx_words = can_tx_words ~ident:(fst f1) ~data:(snd f1) @ can_tx_words ~ident:(fst f2) ~data:(snd f2) in
+  let wire, _ = run_bus p ~stx:0 ~srx:1 ~tx_words ~rx_words:[] ~cycles ~bus () in
+  let bit c = (wire.(c) lsr 11) land 1 in
+  let rec first_from c v = if c >= cycles then -1 else if bit c = v then c else first_from (c + 1) v in
+  let r = first_from 0 1 in
+  let sof1 = if r < 0 then -1 else first_from r 0 in
+  let last_crc = sof1 + (120 * (n1 - 13)) in
+  let sof2 = if sof1 < 0 then -1 else first_from (last_crc + 1) 0 in
+  let on_grid from upto =
+    let ok = ref true in
+    for c = from + 1 to upto - 1 do
+      if bit c <> bit (c - 1) && (c - from) mod 120 <> 0 then ok := false
+    done;
+    !ok
+  in
+  check "can back to back: the SOF is found" (sof1 >= 0 && sof2 >= 0);
+  if sof1 >= 0 && sof2 >= 0
+  then (
+    check "can back to back: first frame on the 120-cycle grid from its SOF" (on_grid sof1 last_crc);
+    let tail = sof2 - last_crc in
+    (* exact: the tail is 13 bits of 120 cycles, and the next SOF is at 30 cycles past its end
+       (the SOF start path); a 119-cycle tail bit or a 10-bit tail moves it *)
+    check
+      (Printf.sprintf "can back to back: SOF 2 at exactly 13 bits + 30 cycles after the tail start (%d)" tail)
+      (tail = (13 * 120) + 30);
+    check "can back to back: the tail is recessive" (List.for_all (fun c -> bit c = 1) (List.init (sof2 - last_crc) (fun i -> last_crc + i)));
+    check "can back to back: second frame on its grid" (on_grid sof2 (sof2 + (120 * (n2 - 13)))))
+;;
+
 let can_tests () =
+  can_back_to_back ();
   let cases =
     [ "id 0x123 one byte", 0x123, [ 0xA5 ]
     ; "id 0 no data", 0x000, []

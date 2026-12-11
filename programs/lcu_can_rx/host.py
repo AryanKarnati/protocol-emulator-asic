@@ -92,7 +92,6 @@ class CanRx(object):
         idle hook (the RX stalls on a full FIFO and the staged bits then overflow, setting ERR)."""
         out = []
         for _ in range(rx_count(n) // 32 + 3):
-            while self.sm.rx_fifo() == 0:
-                self.idle()
+            pg.wait_for(lambda: self.sm.rx_fifo() > 0, self.idle, "CAN RX collect")
             out.append(self.sm.get())
         return out

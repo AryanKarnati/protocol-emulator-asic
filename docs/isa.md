@@ -329,8 +329,8 @@ The rules of lcu.md §6 are the source of these checks. Every `.lcu` field is ra
 the errors above are the ones the assembler makes. It does not check the following; they are
 the program's to get right:
 
-- `tx_diff` against OUT_COUNT: a program with TX_DIFF set should use OUT_COUNT 2 (lcu.md §4.4).
-  The assembler does not compare them.
+- `tx_diff` against OUT_COUNT: with TX_DIFF set, the complement pin (OUT_BASE + 1) is written
+  whatever OUT_COUNT says; lcu.md §4.4 allows OUT_COUNT 1 or 2. The assembler does not compare them.
 - CRC_EN set in a program with no CRC keys: the CRC then runs with the width-1, POLY-0 values
   of §6, and the assembler does not say so.
 - The wrap in a `.config.json`: its `execctrl` WRAP_TOP (bits 16:12) and WRAP_BOTTOM (11:7) are

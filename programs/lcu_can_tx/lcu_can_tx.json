@@ -34,7 +34,7 @@
 				{"hex": "BF42", "instruction": "nop                           [31]"},
 				{"hex": "1F46", "instruction": "jmp    x--, 6                 [31]"},
 				{"hex": "0094", "instruction": "jmp    y--, 20"},
-				{"hex": "EB29", "instruction": "set    x, 9                   [11]"},
+				{"hex": "EB2C", "instruction": "set    x, 12                  [11]"},
 				{"hex": "0AD7", "instruction": "jmp    pin, 23                [10]"},
 				{"hex": "FF01", "instruction": "set    pins, 1                [31]"},
 				{"hex": "BF42", "instruction": "nop                           [31]"},
