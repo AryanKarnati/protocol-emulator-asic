@@ -5,6 +5,10 @@
 //          ERR and is dropped (lcu.md 4.6, step 3).
 //
 // One LCU, NRZ receive (RX_CODE 0), RX_RESYNC 0, PERIOD 64 (4 cycles per bit), RX_PIN 0, STUFF_EN 0.
+// The RX CRC is on (CRC_EN, CRC_DIR 1, a 5-bit non-reflected CRC with init 0, POLY 0x14000000),
+// and it takes every delivered bit, including a bit that the overrun drops (lcu.md 4.6 step 2
+// runs before step 3). CRC claim: from t >= 4, the DUT CRC equals a ghost that resets at CLR and
+// steps once per delivery (t >= 6 with t mod 4 = 2), with the same serial step as lcu_feed.
 // The line is constant 1 (idle), so there are no edges: the DPLL runs free from CLR, wraps every
 // 4 cycles and samples every 4 cycles (cycle 6 mod 4, from the CLR at cycle 3), and every sample is
 // delivered as a data bit. No IN takes a bit, so the staging fills.
@@ -30,11 +34,12 @@ module lcu_rxlong_harness (input clk);
   always @(posedge clk) if (t != 8'hff) t <= t + 8'd1;
 
   // LCU_CFG = 0 (RX_CODE 0 = NRZ, RX_RESYNC 0, no stuffing); LCU_RXCFG: PERIOD 64, RX_PIN 0.
-  wire wr = (t == 8'd1) || (t == 8'd2);
-  wire [1:0] wr_reg = (t == 8'd1) ? 2'd0 : 2'd2;
-  wire [31:0] wdata = (t == 8'd1) ? 32'd0 : 32'h0000_4000;
+  // CRC_DIR [12] = 1, CRC_WIDTH-1 [17:13] = 4 (5 bits), CRC_REFLECT 0, CRC_INIT_ONES 0.
+  wire wr = (t == 8'd1) || (t == 8'd2) || (t == 8'd3);
+  wire [1:0] wr_reg = (t == 8'd1) ? 2'd0 : (t == 8'd2) ? 2'd2 : 2'd1;
+  wire [31:0] wdata = (t == 8'd1) ? 32'h0000_9000 : (t == 8'd2) ? 32'h0000_4000 : 32'h1400_0000;
   wire set_fire = (t == 8'd3);
-  wire [4:0] set_imm = 5'b11000;     // CLR, RX_EN; STUFF_EN, TXCODE_EN, CRC_EN = 0
+  wire [4:0] set_imm = 5'b11001;     // CLR, RX_EN, CRC_EN; STUFF_EN, TXCODE_EN = 0
 
   wire [7:0] vpins;
   wire stuff_out;
@@ -73,11 +78,26 @@ module lcu_rxlong_harness (input clk);
   wire [7:0] cnt_exp = (dels > 8'd32) ? 8'd32 : dels;
   wire [5:0] cnt = dbg_flags[5:0];
 
+  // CRC ghost (5-bit window in the top bits, the same serial step as lcu_feed): reset at the CLR
+  // cycle, one step per delivered bit (every delivery is a 1 on the constant line).
+  localparam [31:0] MASK5 = 32'hF800_0000;
+  localparam [31:0] POLY5 = 32'h1400_0000;
+  reg [31:0] g_crc = 32'd0;
+  wire fb = 1'b1 ^ g_crc[31];
+  wire [31:0] g_step = ((g_crc << 1) ^ (fb ? POLY5 : 32'd0)) & MASK5;
+  wire delivered = (t >= 8'd6) && (t[1:0] == 2'd2);
+  always @(posedge clk) begin
+    if (!rst_n || t == 8'd3) g_crc <= 32'd0;
+    else if (delivered) g_crc <= g_step;
+  end
+
   always @(*) begin
     if (rst_n && t >= 8'd4) begin
       assert (dbg_i == i_exp[4:0]);
       assert (cnt == cnt_exp[5:0]);
       assert (vpins[2] == (t >= 8'd135));
+      assert ((crc & MASK5) == g_crc);
+      assert ((crc & ~MASK5) == 32'd0);
     end
   end
 

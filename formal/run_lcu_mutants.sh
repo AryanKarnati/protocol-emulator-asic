@@ -22,7 +22,7 @@ OUT="$here/build/lcu_mut"
 mkdir -p "$OUT"
 
 # Proof tasks: sby file and task name, pairs "file:task".
-BASE_TASKS="lcu_inv.sby:prove lcu_inv.sby:bmc lcu_stuff.sby:prove lcu_loop.sby:man lcu_loop.sby:nrzi lcu_crc_check.sby:crc5 lcu_crc_check.sby:crc16 lcu_rxerr.sby:bmc lcu_rxlong.sby:bmc lcu_feed.sby:tx lcu_feed.sby:rx lcu_stuff.sby:bmc"
+BASE_TASKS="lcu_inv.sby:prove lcu_inv.sby:bmc lcu_stuff.sby:prove lcu_loop.sby:man lcu_loop.sby:nrzi lcu_crc_check.sby:crc5 lcu_crc_check.sby:crc16 lcu_rxerr.sby:bmc lcu_rxlong.sby:bmc lcu_feed.sby:tx lcu_feed.sby:rx lcu_stuff.sby:bmc lcu_idle.sby:bmc"
 
 tasks_for() {
   case "$1" in
@@ -33,7 +33,8 @@ tasks_for() {
     crc_form_select|crc_bit0_cleared)          echo "lcu_crc_check.sby:crc5 lcu_crc_check.sby:crc16" ;;
     rx_stuff_error_never)                      echo "lcu_rxerr.sby:bmc" ;;
     clr_rxprev|clr_cfg|clr_crc_zero)           echo "lcu_inv.sby:bmc" ;;
-    idle_nosat|ovf_no_err)                     echo "lcu_rxlong.sby:bmc" ;;
+    idle_nosat|ovf_no_err|ovf_crc_skipped)     echo "lcu_rxlong.sby:bmc" ;;
+    idle_edge_noreset)                         echo "lcu_idle.sby:bmc" ;;
     crc_incl_stuff|crc_manch_first|crc_ignores_stall) echo "lcu_feed.sby:tx" ;;
     rxcrc_stuffbit)                            echo "lcu_feed.sby:rx" ;;
     *)                                         echo "lcu_inv.sby:bmc lcu_inv.sby:prove" ;;
@@ -60,7 +61,8 @@ prep_dir() {
   mkdir -p "$d/build"
   cp lcu_inv.sby lcu_inv_harness.v lcu_stuff.sby lcu_stuff_harness.v lcu_loop.sby lcu_loop_harness.v \
      lcu_crc_check.sby lcu_crc_check.v lcu_rxerr.sby lcu_rxerr_harness.v \
-     lcu_rxlong.sby lcu_rxlong_harness.v lcu_feed.sby lcu_feed_harness.v "$d/"
+     lcu_rxlong.sby lcu_rxlong_harness.v lcu_feed.sby lcu_feed_harness.v \
+     lcu_idle.sby lcu_idle_harness.v "$d/"
   cp "$netlist" "$d/build/lcu.v"
 }
 

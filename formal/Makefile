@@ -103,7 +103,11 @@ prove: gen
 	# cycles from reset, and its cover (the count reaches 31, the staging 32 and ERR).
 	$(call pass_task,lcu_rxlong.sby,bmc,build/lcu_rxlong_bmc)
 	$(call pass_task,lcu_rxlong.sby,cover,build/lcu_rxlong_cover)
+	# Block 5 LCU: IDLE count with symbolic edges (lcu_idle), bounded at depth 48 from reset.
+	$(call pass_task,lcu_idle.sby,bmc,build/lcu_idle_bmc)
+	$(call pass_task,lcu_idle.sby,cover,build/lcu_idle_cover)
 	# Block 5 LCU: TX stuffing bound (S1), k-induction, sby depth 3; its covers.
+	$(call pass_task,lcu_stuff.sby,bmc,build/lcu_stuff_bmc)
 	$(call pass_task,lcu_stuff.sby,prove,build/lcu_stuff_prove)
 	$(call pass_task,lcu_stuff.sby,cover,build/lcu_stuff_cover)
 	# Block 5 LCU: decode(encode(x)) = x (S2), BMC depth 96 per code; the covers reach 16 bits.
