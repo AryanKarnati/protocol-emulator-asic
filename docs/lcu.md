@@ -12,8 +12,9 @@ Where this document and DESIGN §10 differ, this document wins. The differences 
     - the LCU registers read 0 and ignore writes;
     - virtual pins 24 to 31 read 0.
   - With `lcu = true` every SM has its own LCU.
-- **The shipped chip** is 3 SMs, 64 words and `lcu = true`, unless the routing trial in §9 fails.
-- **`HWCFG` goes to version 3** in every build. Bit 24 is the `lcu` parameter, so the shipped chip reads `0x31400304`, and the same chip with `lcu = false` reads `0x30400304`.
+- **Cut parameters** (§9): `lcu_period_bits` (20 or 16) and `lcu_manch_rx` (true or false). The defaults, 20 and true, give the full LCU this contract describes. `gen_verilog` takes `--lcu-period-bits 16` and `--no-manch-rx`.
+- **The shipped chip** is 3 SMs, 64 words and `lcu = true`, with cuts 1 and 2 of §9: PERIOD in 12.4 and no Manchester receiver (ruling 19). Every SM has its own LCU.
+- **`HWCFG` goes to version 3** in every build. Bit 24 is the `lcu` parameter. Bit 26 is 1 when PERIOD is 12.4 (cut 1), and bit 27 is 1 when the Manchester receiver is absent (cut 2). Both are 0 with `lcu = false`. So the shipped chip reads `0x3D400304`, the full LCU reads `0x31400304`, and the same chip with `lcu = false` reads `0x30400304`.
 
 Throughout, "cycle k" and "the start of cycle k" mean what they mean in engine.md §5: state at the start of cycle k is the register output in cycle k, and an update "at the end of cycle k" is visible from cycle k+1.
 
@@ -197,7 +198,7 @@ The RX chain runs every cycle in which RX_EN = 1 at the start of the cycle. It r
 3. Pn = Pe + 16. If Pn ≥ PERIOD, then Pn = Pn − PERIOD and se = 0. This is a **wrap**.
 4. At the end of the cycle, P = Pn and `sampled` = se.
 
-P is 21 bits and its additions are modulo 2^21. Step 3 subtracts PERIOD at most once per cycle. PERIOD below 32 (2.0 cycles) is outside the supported range: the rules above still define it, but the lockstep generator keeps PERIOD ≥ 32 and `pgasm` rejects it.
+P is 21 bits and its additions are modulo 2^21. With cut 1 (§9) P is 17 bits and its additions are modulo 2^17. Step 3 subtracts PERIOD at most once per cycle. PERIOD below 32 (2.0 cycles) is outside the supported range: the rules above still define it, but the lockstep generator keeps PERIOD ≥ 32 and `pgasm` rejects it.
 
 So after an edge the sample is taken ⌈H / 16⌉ cycles later. At PERIOD 40.0 that is 20 cycles after the edge. Without RX_RESYNC the phase runs free from CLR.
 
@@ -309,7 +310,7 @@ The `.lcu` directive takes protocol-level parameters and outputs the register va
 
 The rules:
 
-- It rejects what the hardware cannot do, with a message: refin ≠ refout, an init other than 0 or all ones, a width over 32, or a PERIOD outside 2.0 to 65535.9375.
+- It rejects what the hardware cannot do, with a message: refin ≠ refout, an init other than 0 or all ones, a width over 32, or a PERIOD outside 2.0 to 4095.9375 (the shipped chip's 12.4 field, §9 cut 1).
 - Standard programs (`pioasm` syntax, no extensions) still assemble byte-identically to `pioasm`.
 - The ISA reference documents every extension with its encoding, and the host library gains LCU register helpers.
 
@@ -364,6 +365,12 @@ If the full LCU does not route or close typical-corner setup, the orchestrator a
 
 Each cut is a parameter of the RTL, not a rewrite, and the contract is updated before the cut is made.
 
+**Adopted: cuts 1 and 2** (ruling 19). Their exact behaviour:
+
+- **Cut 1.** `LCU_RXCFG` [23:8] is PERIOD in unsigned 12.4. Bits [27:24] read 0 and ignore writes, so the write mask is `0x00FFFF1F`. P is 17 bits (§4.6). Everything else is as in §4.6 with this PERIOD.
+- **Cut 2.** There is no Manchester receiver. The `LCU_CFG` RX_CODE field still stores and reads back 2, and RX_CODE = 2 decodes exactly as RX_CODE = 0 (NRZ): d = r, and `rx_level` follows the sample (ruling 16). T stays 0, `armed` stays 1 and `viol` stays 0, so IDLE comes only from the idle count. The Manchester transmitter (TX_CODE = 2) is unchanged.
+- **HWCFG** bits 26 and 27 report the cuts (§1).
+
 ## 10. Rulings in this contract
 
 These differ from DESIGN §10 or add to it. They are logged in [ai-usage.md](ai-usage.md).
@@ -385,3 +392,5 @@ These differ from DESIGN §10 or add to it. They are logged in [ai-usage.md](ai-
 15. **The full LCU ships on all three SMs, pending the routing trials** (§9). The 55% utilisation figure was the block 3 gate, not a block 5 criterion; §9's cuts apply only if the LCU does not route or close typical setup. 32-bit staging, the normal-form CRC, the 17-bit T and the 32-bit LCU_POLY stay.
 16. **`rx_level` follows every NRZ and NRZI sample** (§4.6). The text had it as NRZI only. The RTL updated it on every sample, and the checker found the difference through `dbg_lcu_flags` bit 18. Following every sample is the more useful rule: a receiver that switches from NRZ to NRZI starts from the true line level. Only a mid-frame code switch can see the difference.
 17. **A forced stuff-bit OUT does not refill the OSR** (§4.4). This follows from engine.md F1. It is written down because the checker asked.
+18. **An SM_RESTART in the same cycle as a `set lcu` or a coded OUT keeps the instruction's LCU effects** (§4.1, ruling 7). engine.md H3 lists what the restart overrides, and no LCU state is on that list. So the enables and CLR of a `set lcu` take effect, and a coded OUT's TX run, CRC and `tx_half` update stand, while H3 still resets the OSR count. The model checker asked, because the contract had not said it for the same cycle.
+19. **The chip ships with cuts 1 and 2 on all three SMs** (§9). The routing trials at 3/64, flow unchanged (adjustment 0.15, congestion not allowed): the full LCU failed global routing (Metal3 83.8%, overflow 8,170). Cut 3 alone (two full LCUs) failed it narrowly (overflow 27); at adjustment 0.12 it got worse (68), and with congestion allowed detailed routing did not finish in 5.5 hours. Cuts 1, 2 and 3 together routed globally but detailed routing did not finish either. Cuts 1 and 2 passed GDS, precheck, DRC and LVS twice with identical results: utilisation 56.1%, setup +1.97 ns typical and +7.03 ns fast, hold +0.05 ns, in 3.5 hours of CI. So every SM keeps an LCU and USB keeps its SM plan. What is lost is the Manchester receiver and bit rates below about 14.6 kbit/s. A Manchester receiver can still run as a plain PIO program without the LCU, as pico-examples' `manchester_encoding` does.
