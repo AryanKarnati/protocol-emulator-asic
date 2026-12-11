@@ -28,8 +28,16 @@ let note name = if not (Hashtbl.mem missing name) then Hashtbl.add missing name 
 (* Ports the circuit lacked, sorted. *)
 let missing_ports () = Hashtbl.fold (fun k () acc -> k :: acc) missing [] |> List.sort compare
 
-let create_gen ~lcu ~num_sms : Dut.port_dut =
-  let circuit = Polyglot_hw.Pio_block.circuit_with_lcu ~lcu ~num_sms ~imem_depth:64 in
+let create_gen ~cut ~lcu ~num_sms : Dut.port_dut =
+  (* The shipped config (ruling 19): cut 1 (PERIOD 12.4) and cut 2 (no Manchester receiver) on
+     every SM. *)
+  let circuit =
+    if cut
+    then
+      Polyglot_hw.Pio_block.circuit_with_cut ~lcu:true ~lcu_period_bits:16 ~lcu_manch_rx:false
+        ~lcu_sms:num_sms ~num_sms ~imem_depth:64
+    else Polyglot_hw.Pio_block.circuit_with_lcu ~lcu ~num_sms ~imem_depth:64
+  in
   let sim = Sim.create circuit in
   let reset () =
     Sim.reset sim;
@@ -149,5 +157,6 @@ let create_gen ~lcu ~num_sms : Dut.port_dut =
 ;;
 
 (* lcu = false (block 4 logic, HWCFG version 3) and lcu = true (block 5, the shipped LCU). *)
-let create ~num_sms = create_gen ~lcu:false ~num_sms
-let create_lcu ~num_sms = create_gen ~lcu:true ~num_sms
+let create ~num_sms = create_gen ~cut:false ~lcu:false ~num_sms
+let create_lcu ~num_sms = create_gen ~cut:false ~lcu:true ~num_sms
+let create_cut ~num_sms = create_gen ~cut:true ~lcu:true ~num_sms

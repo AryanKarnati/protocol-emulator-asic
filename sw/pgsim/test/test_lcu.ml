@@ -1341,7 +1341,10 @@ let cut1_rxcfg_mask () =
 
 (* Cut 1: P is 17 bits and wraps modulo 2^17 (lcu.md 4.6, 9). At the largest PERIOD (65535, that
    is 4095.9375 cycles) the phase must follow the reference below over several wraps. The
-   reference is step 1 to 3 of §4.6 with pe = P, no edges, and P masked to 17 bits. *)
+   reference is step 1 to 3 of §4.6 with pe = P, no edges, and P masked to 17 bits.
+   This check cannot tell a 17-bit P from a 21-bit one: with PERIOD at most 65535 the phase
+   stays below 2^17 (pe < PERIOD, so pe + 16 < 2^17), and the 17-bit width shows only in the
+   RXCFG write mask (cut1_rxcfg_mask), not here. *)
 let cut1_p_wrap () =
   let per = 0xFFFF in
   let t = Pgsim.create ~lcu:true ~lcu_cut1:true () in

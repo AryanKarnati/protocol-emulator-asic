@@ -1,10 +1,13 @@
-(* The RTL with the LCU (lcu = true) against the pgsim reference with the LCU (lcu.md). The
-   CI-sized run is LCU_CASES generated cases (default 60) at each of 1, 3 and 4 SMs, plus the
-   directed STUFF_DUE case. A longer run uses a larger count, for example LCU_CASES=500. Any
-   mismatch fails the test, and its report is printed.
+(* The RTL with the LCU against the pgsim reference, at two configurations: the full LCU
+   (lcu.md 1 to 8) and the shipped config (ruling 19, cuts 1 and 2: PERIOD 12.4, no Manchester
+   receiver, on every SM). Each configuration runs the same cases: the directed cases, and
+   LCU_CASES generated cases (default 60) at each of 1, 3 and 4 SMs. A longer run uses a larger
+   count, for example LCU_CASES=500. Any mismatch fails the test, and its report is printed.
 
-   Coverage (Pgsim.cov, reference side): each case prints the counters it moved, and the totals
-   table at the end flags every counter that stayed at zero. *)
+   Coverage (Pgsim.cov, reference side): each configuration starts from zero counters, prints the
+   counters each case moved, and ends with a totals table and a gate. The gate fails when a
+   required counter is zero at the default size or above. The shipped config's gate leaves out the
+   Manchester receiver counters (rx_bits_code2 and violation), which cannot occur without it. *)
 open Polyglot_lockstep
 
 let count =
@@ -13,15 +16,17 @@ let count =
   | None -> 60
 ;;
 
-let run (case : Case.t) =
+let run ~cut (case : Case.t) =
   let num_sms = case.Case.num_sms in
   let reference =
-    Dut.pgsim ~lcu:case.Case.lcu
+    Dut.pgsim ~lcu:case.Case.lcu ~cut
       (module Pgsim : Dut.PGSIM)
       ~name:"pgsim-ref" ~pads_from_pins_in:false ~num_sms
   in
   let dut =
-    if case.Case.lcu
+    if cut
+    then Polyglot_rtl_dut.Rtl_dut.create_cut ~num_sms
+    else if case.Case.lcu
     then Polyglot_rtl_dut.Rtl_dut.create_lcu ~num_sms
     else Polyglot_rtl_dut.Rtl_dut.create ~num_sms
   in
@@ -32,9 +37,9 @@ let failures = ref 0
 let cases = ref 0
 
 (* Run one case and print the coverage it added. *)
-let check label (c : Case.t) =
+let check ~cut label (c : Case.t) =
   let before = Array.copy Pgsim.cov in
-  let r = run c in
+  let r = run ~cut c in
   incr cases;
   let moved =
     List.filter_map
@@ -52,7 +57,13 @@ let check label (c : Case.t) =
     Printf.printf "case %s\n" (Case.to_text c)
 ;;
 
-let () =
+(* The cases of one configuration. *)
+let config_run ~name ~cut ~required =
+  failures := 0;
+  cases := 0;
+  Array.fill Pgsim.cov 0 (Array.length Pgsim.cov) 0;
+  Printf.printf "== configuration: %s\n" name;
+  let check = check ~cut in
   check "directed STUFF_DUE (1 SM)" (Gen.directed_stuff_due ~num_sms:1);
   check "directed TX run gate (1 SM)" (Gen.directed_tx_run_gate ());
   check "directed stuff OSR (1 SM)" (Gen.directed_stuff_osr ());
@@ -81,33 +92,42 @@ let () =
     [ 1; 3; 4 ];
   let missing = Polyglot_rtl_dut.Rtl_dut.missing_ports () in
   if missing <> [] then failwith ("RTL ports missing from the circuit: " ^ String.concat " " missing);
-  Printf.printf "coverage totals over %d cases (reference side):\n" !cases;
+  Printf.printf "coverage totals over %d cases (reference side), %s:\n" !cases name;
   Array.iteri
-    (fun i name ->
-      Printf.printf "  %-14s %9d%s\n" name Pgsim.cov.(i) (if Pgsim.cov.(i) = 0 then "  ZERO" else ""))
+    (fun i n ->
+      Printf.printf "  %-14s %9d%s\n" n Pgsim.cov.(i) (if Pgsim.cov.(i) = 0 then "  ZERO" else ""))
     Pgsim.cov_names;
-  (* Coverage gate (default run and above): every counter below must be hit at least once. *)
-  let required =
-    [ "tx_outs_code0"; "tx_outs_code1"; "tx_outs_code2"; "tx_outs_code3"
-    ; "rx_bits_code0"; "rx_bits_code1"; "rx_bits_code2"; "rx_bits_code3"
-    ; "stuff_sent"; "stuff_removed"; "stuff_error"; "overrun"; "violation"; "idle_rise"; "se0_rise"
-    ; "in_lcu_1_8"; "in_lcu_9_16"; "in_lcu_17_31"; "in_lcu_32"; "in_lcu_autopush"; "clr"
-    ; "dbg_sel_7"; "dbg_sel_8"; "dbg_sel_9"; "dbg_sel_10" ]
-  in
   let zero =
     List.filter
-      (fun name ->
+      (fun n ->
         let idx = ref (-1) in
-        Array.iteri (fun i n -> if n = name then idx := i) Pgsim.cov_names;
+        Array.iteri (fun i m -> if m = n then idx := i) Pgsim.cov_names;
         !idx < 0 || Pgsim.cov.(!idx) = 0)
       required
   in
   let gated = count >= 60 && Sys.getenv_opt "LCU_INDEX" = None in
   if zero <> [] && gated
   then (
-    Printf.printf "coverage gate FAILED: zero counters: %s\n" (String.concat " " zero);
+    Printf.printf "coverage gate FAILED (%s): zero counters: %s\n" name (String.concat " " zero);
     incr failures);
-  Printf.printf "coverage gate: %s\n" (if not gated then "not enforced (small run)" else if zero = [] then "all required counters hit" else "failed");
-  Printf.printf "rtl lcu lockstep: %d cases, %d mismatching\n" !cases !failures;
-  if !failures > 0 then exit 1
+  Printf.printf "coverage gate (%s): %s\n" name
+    (if not gated then "not enforced (small run)" else if zero = [] then "all required counters hit" else "failed");
+  Printf.printf "rtl lcu lockstep (%s): %d cases, %d mismatching\n" name !cases !failures;
+  !failures
+;;
+
+let () =
+  let full_required =
+    [ "tx_outs_code0"; "tx_outs_code1"; "tx_outs_code2"; "tx_outs_code3"
+    ; "rx_bits_code0"; "rx_bits_code1"; "rx_bits_code2"; "rx_bits_code3"
+    ; "stuff_sent"; "stuff_removed"; "stuff_error"; "overrun"; "violation"; "idle_rise"; "se0_rise"
+    ; "in_lcu_1_8"; "in_lcu_9_16"; "in_lcu_17_31"; "in_lcu_32"; "in_lcu_autopush"; "clr"
+    ; "dbg_sel_7"; "dbg_sel_8"; "dbg_sel_9"; "dbg_sel_10" ]
+  in
+  let shipped_required =
+    List.filter (fun n -> n <> "rx_bits_code2" && n <> "violation") full_required
+  in
+  let f1 = config_run ~name:"full LCU" ~cut:false ~required:full_required in
+  let f2 = config_run ~name:"shipped: cuts 1 and 2" ~cut:true ~required:shipped_required in
+  if f1 + f2 > 0 then exit 1
 ;;

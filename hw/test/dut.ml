@@ -31,13 +31,13 @@ module type PGSIM = module type of Pgsim
 (* [pads_from_pins_in]: drive pgsim's pad level from the [pins_in] port (what an RTL
    testbench does), instead of the external stimulus. The two agree when the testbench
    computes pins_in as engine.md R1 says, which the lockstep checks cycle by cycle. *)
-let pgsim ?(lcu = false) (module P : PGSIM) ~name ~pads_from_pins_in ~num_sms : port_dut =
-  let t_ref = ref (P.create ~lcu ()) in
+let pgsim ?(lcu = false) ?(cut = false) (module P : PGSIM) ~name ~pads_from_pins_in ~num_sms : port_dut =
+  let t_ref = ref (P.create ~lcu ~lcu_cut1:cut ~lcu_cut2:cut ()) in
   let applied : P.Config.t option array = Array.make 4 None in
   (* rst_n low resets the model to R0 (engine.md R0). IMEM is not reset, so it is kept. *)
   let reset () =
     let imem = Array.copy !t_ref.P.imem in
-    t_ref := P.create ~lcu ();
+    t_ref := P.create ~lcu ~lcu_cut1:cut ~lcu_cut2:cut ();
     Array.blit imem 0 !t_ref.P.imem 0 (Array.length imem);
     Array.fill applied 0 4 None
   in

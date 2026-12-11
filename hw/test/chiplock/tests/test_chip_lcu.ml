@@ -19,8 +19,8 @@ let () =
   let hwcfg = Chip.read_reg m ~ui_in:0 ~uio_ext:0 0x004 in
   if hwcfg <> 0x3140_0304
   then failwith (Printf.sprintf "HWCFG with the LCU: 0x%08x, expected 0x31400304" hwcfg);
-  (* The shipped chip (ruling 19): both cuts, bits 26 and 27. The RTL side of this configuration
-     is the circuit_cut lockstep, which is not wired yet. *)
+  (* The shipped chip (ruling 19): both cuts, bits 26 and 27. Its RTL side is the cut lockstep
+     below, which compares the RTL HWCFG read with this value through the same ports. *)
   let shipped = Chip.create ~num_sms:3 ~imem_depth:64 ~lcu:true ~cut1:true ~cut2:true () in
   let v = Chip.read_reg shipped ~ui_in:0 ~uio_ext:0 0x004 in
   if v <> 0x3D40_0304
@@ -34,5 +34,17 @@ let () =
     | Chip_lockstep.Fail f ->
       failwith (Printf.sprintf "LCU chip case %d (seed %d): %s" i seed (Chip_lockstep.describe f))
   done;
-  Printf.printf "chip lcu lockstep: %d cases at 3 SMs, 64 words, all passing; HWCFG 0x31400304\n" cases
+  Printf.printf "chip lcu lockstep: %d cases at 3 SMs, 64 words, all passing; HWCFG 0x31400304\n" cases;
+  (* The shipped config (ruling 19): the same generator, the RTL circuit_cut and the model with both
+     cuts, LCU on every SM (lcu_sms = 3). *)
+  for i = 0 to cases - 1 do
+    let seed = 9000 + i in
+    let c = Chip_gen.generate ~target:cycles ~seed ~imem_depth:64 ~lcu:true ~num_sms:3 () in
+    match Chip_lockstep.run ~cut:true c with
+    | Chip_lockstep.Pass _ -> ()
+    | Chip_lockstep.Fail f ->
+      failwith
+        (Printf.sprintf "shipped chip case %d (seed %d): %s" i seed (Chip_lockstep.describe f))
+  done;
+  Printf.printf "chip shipped lockstep: %d cases at 3 SMs, 64 words, cuts 1 and 2; HWCFG 0x3D400304\n" cases
 ;;

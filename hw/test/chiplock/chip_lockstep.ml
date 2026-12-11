@@ -18,8 +18,15 @@ let set sim name w v = Sim.in_port sim name := bits w v
 
 let bus_names = [ "dbg_bus_write"; "dbg_bus_read"; "dbg_bus_commit"; "dbg_bus_addr"; "dbg_bus_wdata"; "dbg_bus_rdata" ]
 
-let rtl_create ~lcu ~num_sms ~imem_depth =
-  let sim = Sim.create (Polyglot_hw.Chip.circuit_lcu ~lcu ~num_sms ~imem_depth ~sram:false) in
+let rtl_create ~cut ~lcu ~num_sms ~imem_depth =
+  let circuit =
+    if cut
+    then
+      Polyglot_hw.Chip.circuit_cut ~lcu:true ~lcu_period_bits:16 ~lcu_manch_rx:false ~lcu_sms:num_sms
+        ~num_sms ~imem_depth ~sram:false
+    else Polyglot_hw.Chip.circuit_lcu ~lcu ~num_sms ~imem_depth ~sram:false
+  in
+  let sim = Sim.create circuit in
   Sim.reset sim;
   Sim.cycle_check sim;
   sim
@@ -92,13 +99,13 @@ let describe (f : failure) =
 ;;
 
 (* Run one case; stop at the first difference. *)
-let run ?(model = chip_model) (c : Chip_case.t) : outcome =
+let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
   let module M = (val model : MODEL) in
   let c = Chip_case.normalise c in
   let num_sms = c.Chip_case.num_sms and imem_depth = c.Chip_case.imem_depth in
   let lcu = c.Chip_case.lcu in
-  let m = M.create ~num_sms ~imem_depth ~lcu () in
-  let sim = rtl_create ~lcu ~num_sms ~imem_depth in
+  let m = M.create ~num_sms ~imem_depth ~lcu ~cut1:cut ~cut2:cut () in
+  let sim = rtl_create ~cut ~lcu ~num_sms ~imem_depth in
   let n = Array.length c.Chip_case.cycles in
   let result = ref None in
   let k = ref 0 in
