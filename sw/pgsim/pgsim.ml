@@ -234,6 +234,8 @@ type lcu =
   ; mutable en : int
   ; mutable poly : int
   ; mutable rxcfg : int
+  ; mutable cut1 : bool (* cut 1 (lcu.md 9): PERIOD 12.4, 17-bit P *)
+  ; mutable cut2 : bool (* cut 2 (lcu.md 9): no Manchester receiver *)
   ; mutable crc : int
   ; mutable tx_run_v : int
   ; mutable tx_run_len : int
@@ -326,6 +328,8 @@ let lcu_fresh ~init_ones =
   ; en = 0
   ; poly = 0
   ; rxcfg = 0
+  ; cut1 = false
+  ; cut2 = false
   ; crc = 0
   ; tx_run_v = 0
   ; tx_run_len = 0
@@ -367,7 +371,7 @@ let cov_incr i = cov.(i) <- cov.(i) + 1
 let cov_prev_idle = Array.make 4 0
 let cov_prev_se0 = Array.make 4 0
 
-let create ?(lcu = false) ?(virtual_pins = true) () =
+let create ?(lcu = false) ?(virtual_pins = true) ?(lcu_cut1 = false) ?(lcu_cut2 = false) () =
   Array.fill cov_prev_idle 0 4 0;
   Array.fill cov_prev_se0 0 4 0;
   let cfg = Config.reset in
@@ -376,7 +380,7 @@ let create ?(lcu = false) ?(virtual_pins = true) () =
     Array.init 4 (fun index ->
       { index
       ; lcu_on = lcu
-      ; lc = lcu_fresh ~init_ones:false
+      ; lc = { (lcu_fresh ~init_ones:false) with cut1 = lcu_cut1; cut2 = lcu_cut2 }
       ; cfg
       ; enabled = false
       ; pc = 0
@@ -768,17 +772,20 @@ let rx_chain lc ~s =
     (* The DPLL runs in every RX mode (lcu.md 4.6). NRZ and NRZI decode its samples;
        Manchester discards them and uses its wraps for the idle count. *)
     let per = lc_period lc in
-    let mask21 = (1 lsl 21) - 1 in
+    (* P is 21 bits, 17 under cut 1 (lcu.md 4.6, 9). *)
+    let pmask = if lc.cut1 then (1 lsl 17) - 1 else (1 lsl 21) - 1 in
     let h = per lsr 1 in
     let pe, se = if lc_resync lc = 1 && edge then 0, 0 else lc.p, lc.sampled in
     let sample = se = 0 && pe >= h in
     let se = if sample then 1 else se in
-    let pn = (pe + 16) land mask21 in
+    let pn = (pe + 16) land pmask in
     let wrap = pn >= per in
     let pn, se = if wrap then pn - per, 0 else pn, se in
-    lc.p <- pn land mask21;
+    lc.p <- pn land pmask;
     lc.sampled <- se;
     let rc = lc_rx_code lc in
+    (* Cut 2 (lcu.md 9): RX_CODE 2 decodes exactly as NRZ, so no Manchester branch. *)
+    let rc = if rc = 2 && lc.cut2 then 0 else rc in
     if rc = 2
     then (
       (* Manchester: an accepted edge is a mid-bit edge. *)
@@ -1620,7 +1627,7 @@ let step_ex ?(host = []) t =
           (match reg with
            | 0 -> lc.lcfg <- data land 0xFFFFFF
            | 1 -> lc.poly <- data
-           | 2 -> lc.rxcfg <- data land 0x0FFFFF1F
+           | 2 -> lc.rxcfg <- data land (if lc.cut1 then 0x00FFFF1F else 0x0FFFFF1F)
            | _ -> lc.crc <- data land lc_window lc)
         | _ -> ()))
     t.sms;

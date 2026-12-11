@@ -72,6 +72,8 @@ type t =
   { num_sms : int
   ; imem_depth : int (** 32 or 64 words (chip.md 8.1, engine.md 9) *)
   ; lcu : bool (** the lcu parameter (lcu.md 1) *)
+  ; cut1 : bool (** LCU cut 1, PERIOD 12.4 (lcu.md 9); only with lcu *)
+  ; cut2 : bool (** LCU cut 2, no Manchester receiver (lcu.md 9); only with lcu *)
   ; mutable pio : Pgsim.t
   ; regs : sm_regs array
   ; mutable ctrl_en : int
@@ -95,13 +97,15 @@ type t =
   ; mutable ncycle : int
   }
 
-let create ?(num_sms = 4) ?(imem_depth = 64) ?(lcu = false) () =
+let create ?(num_sms = 4) ?(imem_depth = 64) ?(lcu = false) ?(cut1 = false) ?(cut2 = false) () =
   if num_sms < 1 || num_sms > 4 then invalid_arg "chip: num_sms must be 1 to 4";
   if imem_depth <> 32 && imem_depth <> 64 then invalid_arg "chip: imem_depth must be 32 or 64";
   { num_sms
   ; imem_depth
   ; lcu
-  ; pio = Pgsim.create ~lcu ()
+  ; cut1
+  ; cut2
+  ; pio = Pgsim.create ~lcu ~lcu_cut1:cut1 ~lcu_cut2:cut2 ()
   ; regs =
       Array.init 4 (fun _ ->
         { clkdiv = clkdiv_reset
@@ -254,7 +258,10 @@ let read_value t v ~ui_in ~uio_ext ~addr =
   let dbg f = if sm_block && present t sm_n then f (Pgsim.debug pio sm_n) else 0 in
   let plain x = x, None in
   if a = 0x000 then plain id_value
-  else if a = 0x004 then plain (4 lor (t.num_sms lsl 8) lor (t.imem_depth lsl 16) lor (Bool.to_int t.lcu lsl 24) lor (hwcfg_version lsl 28))
+  else if a = 0x004 then plain (4 lor (t.num_sms lsl 8) lor (t.imem_depth lsl 16) lor (Bool.to_int t.lcu lsl 24)
+    lor (Bool.to_int (t.lcu && t.cut1) lsl 26)
+    lor (Bool.to_int (t.lcu && t.cut2) lsl 27)
+    lor (hwcfg_version lsl 28))
   else if a = 0x008 then plain t.ctrl_en
   else if a = 0x00C then plain v.fst
   else if a = 0x010 then plain v.fdb
@@ -509,7 +516,7 @@ let step t ~ui_in ~uio_ext =
    keeps counting. *)
 let reset t =
   let imem = Array.copy t.pio.Pgsim.imem in
-  let fresh = Pgsim.create ~lcu:t.lcu () in
+  let fresh = Pgsim.create ~lcu:t.lcu ~lcu_cut1:t.cut1 ~lcu_cut2:t.cut2 () in
   Array.blit imem 0 fresh.Pgsim.imem 0 (Array.length imem);
   t.pio <- fresh;
   Array.iter

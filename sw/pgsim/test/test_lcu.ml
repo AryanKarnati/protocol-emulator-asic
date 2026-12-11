@@ -1316,3 +1316,114 @@ let () =
   restart_check "restart with a coded OUT" ~instr:out1 ~set:None;
   Printf.printf "lcu ruling 18 restart self-check: passed\n"
 ;;
+
+(* ---- Cuts (lcu.md 9, ruling 19). The shipped chip has cut 1 (PERIOD 12.4, 17-bit P) and cut 2
+   (no Manchester receiver). Expected values are the contract's, not the model's. ---- *)
+
+(* Cut 1 (lcu.md 9): LCU_RXCFG [23:8] is PERIOD in 12.4, bits [27:24] read 0 and ignore writes, so
+   the write mask is 0x00FFFF1F. Without cut 1 the mask is 0x0FFFFF1F. *)
+let cut1_rxcfg_mask () =
+  let t = Pgsim.create ~lcu:true ~lcu_cut1:true () in
+  lcu_write t 2 0xFFFF_FFFF;
+  let v = Pgsim.lcu_reg t 0 2 in
+  check (Printf.sprintf "cut 1 RXCFG all-ones reads 0x%08x, expected 0x00ffff1f" v) (v = 0x00FF_FF1F);
+  (* PERIOD above 4095.9375 with bits 27:24 set: the top four bits read back 0. *)
+  lcu_write t 2 ((0xA lsl 24) lor (0xFFFF lsl 8) lor 0x1F);
+  let v = Pgsim.lcu_reg t 0 2 in
+  check (Printf.sprintf "cut 1 RXCFG with bits 27:24 set reads 0x%08x, expected 0x00ffff1f" v)
+    (v = 0x00FF_FF1F);
+  let u = Pgsim.create ~lcu:true () in
+  lcu_write u 2 0xFFFF_FFFF;
+  let v = Pgsim.lcu_reg u 0 2 in
+  check (Printf.sprintf "full LCU RXCFG all-ones reads 0x%08x, expected 0x0fffff1f" v)
+    (v = 0x0FFF_FF1F)
+;;
+
+(* Cut 1: P is 17 bits and wraps modulo 2^17 (lcu.md 4.6, 9). At the largest PERIOD (65535, that
+   is 4095.9375 cycles) the phase must follow the reference below over several wraps. The
+   reference is step 1 to 3 of §4.6 with pe = P, no edges, and P masked to 17 bits. *)
+let cut1_p_wrap () =
+  let per = 0xFFFF in
+  let t = Pgsim.create ~lcu:true ~lcu_cut1:true () in
+  lcu_write t 0 (lcu_cfg ~rx_code:0 ~resync:0 ());
+  lcu_write t 2 (per lsl 8);
+  force t (set_lcu rx_en);
+  let mask = (1 lsl 17) - 1 in
+  let p = ref 0 in
+  let bad = ref 0 in
+  let max_seen = ref 0 in
+  for _ = 1 to (3 * 4096) + 40 do
+    ignore (Pgsim.step t);
+    let _, _, pm, _, _ = Pgsim.lcu_dbg t 0 in
+    let pn = (!p + 16) land mask in
+    let pn = if pn >= per then pn - per else pn in
+    p := pn;
+    max_seen := max !max_seen pm;
+    if pm <> pn then incr bad
+  done;
+  check (Printf.sprintf "cut 1 P follows the 17-bit reference: %d cycles differ" !bad) (!bad = 0);
+  check (Printf.sprintf "cut 1 P stays below 2^17 (max %d)" !max_seen) (!max_seen < 1 lsl 17)
+;;
+
+(* Cut 2 (lcu.md 9): RX_CODE 2 stores and reads back 2 and decodes exactly as NRZ. The staged bits
+   of an NRZ frame are the same for RX_CODE 0 and for RX_CODE 2 under cut 2. T stays 0, armed stays
+   1 and viol never rises, so IDLE comes from the idle count only. *)
+let cut2_rx_code2_is_nrz () =
+  let run ~rx_code ~cut2 =
+    let t = Pgsim.create ~lcu:true ~lcu_cut2:cut2 () in
+    lcu_write t 0 (lcu_cfg ~rx_code ~resync:1 ());
+    lcu_write t 2 (640 lsl 8);
+    let cfg_back = Pgsim.lcu_reg t 0 0 in
+    rx_begin t ~idle:1 (set_lcu (rx_en lor clr));
+    let pad, _ = line_of ~idle:1 ~start:5 ~h:40 ~offs:[ 0 ] data16 in
+    let viol_seen = ref false in
+    let t_seen = ref false in
+    let armed_low = ref false in
+    for n = 0 to 5 + (16 * 40) + 15 - 1 do
+      t.Pgsim.ext <- pad (n + sync);
+      ignore (Pgsim.step t);
+      let flags, _, _, tc, _ = Pgsim.lcu_dbg t 0 in
+      if (flags lsr 21) land 1 = 1 then viol_seen := true;
+      if tc <> 0 then t_seen := true;
+      if (flags lsr 20) land 1 = 0 then armed_low := true
+    done;
+    (cfg_back, t, !viol_seen, !t_seen, !armed_low)
+  in
+  let cfg2, t2, viol2, tseen2, armlow2 = run ~rx_code:2 ~cut2:true in
+  check
+    (Printf.sprintf "cut 2: RX_CODE 2 reads back %d, expected 2" ((cfg2 lsr 9) land 3))
+    (((cfg2 lsr 9) land 3) = 2);
+  check_staged "cut 2: RX_CODE 2 decodes as NRZ" ~bits:data16 ~err:false t2;
+  check "cut 2: viol never rises" (not viol2);
+  check "cut 2: T stays 0" (not tseen2);
+  check "cut 2: armed stays 1" (not armlow2);
+  let _, t0, _, _, _ = run ~rx_code:0 ~cut2:false in
+  check_staged "RX_CODE 0 NRZ reference" ~bits:data16 ~err:false t0
+;;
+
+(* HWCFG (chip.md 8.1, lcu.md 1, ruling 19): version 3, bit 24 the lcu parameter, bit 26 cut 1, bit
+   27 cut 2. The shipped chip is 3 SMs, 64 words, the full LCU with both cuts. *)
+let hwcfg_configs () =
+  let read ~lcu ~cut1 ~cut2 =
+    let s = Chip.create ~num_sms:3 ~imem_depth:64 ~lcu ~cut1 ~cut2 () in
+    Chip.read_reg s ~ui_in:0 ~uio_ext:0 0x004
+  in
+  List.iter
+    (fun (name, lcu, cut1, cut2, expect) ->
+      let v = read ~lcu ~cut1 ~cut2 in
+      check (Printf.sprintf "HWCFG %s reads 0x%08x, expected 0x%08x" name v expect) (v = expect))
+    [ "lcu=false", false, false, false, 0x3040_0304
+    ; "full LCU", true, false, false, 0x3140_0304
+    ; "cut 1", true, true, false, 0x3540_0304
+    ; "cut 2", true, false, true, 0x3940_0304
+    ; "shipped (both cuts)", true, true, true, 0x3D40_0304
+    ]
+;;
+
+let () =
+  cut1_rxcfg_mask ();
+  cut1_p_wrap ();
+  cut2_rx_code2_is_nrz ();
+  hwcfg_configs ();
+  Printf.printf "lcu cuts (ruling 19): passed\n"
+;;
