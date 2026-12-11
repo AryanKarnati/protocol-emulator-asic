@@ -252,7 +252,7 @@ Per-SM block, offsets from 0x200 + 0x40n:
 | +0x38 | `DBG_OSR` | R | | `dbg_osr`n |
 | +0x3C | `DBG_CNT` | R | | `dbg_cnt`n |
 
-`HWCFG` = [5:0] FIFO depth 4, [11:8] number of SMs, [22:16] IMEM depth, [24] LCU present (the `lcu` parameter), [25] SRAM present, [31:28] version 3. Every other bit is 0. (Version 1 was block 3; version 2 adds `DBG_CTRL` and `PAD_INV`; version 3 is block 5, [lcu.md](lcu.md) §1.)
+`HWCFG` = [5:0] FIFO depth 4, [11:8] number of SMs, [22:16] IMEM depth, [24] LCU present (the `lcu` parameter), [25] SRAM present, [26] LCU PERIOD in 12.4 (cut 1), [27] no Manchester receiver (cut 2), [31:28] version 3. The shipped chip reads `0x3D400304` ([lcu.md](lcu.md) §1, §9). Every other bit is 0. (Version 1 was block 3; version 2 adds `DBG_CTRL` and `PAD_INV`; version 3 is block 5, [lcu.md](lcu.md) §1.)
 
 **Absent SMs** (n ≥ number of SMs): the SMn block reads 0 and ignores writes. So do their bits in `CTRL`, `DBG_CTRL`, `TXFn` and `RXFn`. Their bits in `FSTAT`, `FLEVEL`, `FDEBUG`, STATUS and the `HOST_IRQ` sources are 0.
 
