@@ -616,6 +616,10 @@ class Chip(object):
             "imem_depth": (v >> 16) & 0x7F,
             "lcu": (v >> 24) & 1,
             "sram": (v >> 25) & 1,
+            # the shipped chip's cuts (lcu.md section 9, ruling 19): PERIOD in 12.4 (cut 1) and no
+            # Manchester receiver (cut 2). Both are 0 with lcu = 0 and on the full LCU.
+            "period12": (v >> 26) & 1,
+            "manch_rx_absent": (v >> 27) & 1,
             "version": (v >> 28) & 0xF,
             "raw": v,
         }
@@ -1011,6 +1015,24 @@ class Chip(object):
             raise ValueError("LCU_CRC is 32 bits: 0x%X" % value)
         self._reg_write(base + SM_LCU_CRC, value)
 
+    def _check_lcu_cuts(self, regs):
+        """Refuse what the chip's cuts cannot do (lcu.md section 9): RX_CODE 2 (Manchester RX)
+        when HWCFG bit 27 says the receiver is absent, and a PERIOD above the 12.4 field when bit
+        26 says PERIOD is 12.4. Both are checked before anything is written."""
+        hw = self.hwcfg()
+        rx_code = (regs["LCU_CFG"] >> 9) & 3
+        if rx_code == 2 and hw["manch_rx_absent"]:
+            raise ChipError(
+                "RX_CODE 2 (Manchester RX) is absent on this chip: HWCFG 0x%08x bit 27 is set "
+                "(lcu.md section 9, cut 2); use a plain PIO receiver" % hw["raw"]
+            )
+        period = (regs["LCU_RXCFG"] >> 8) & 0xFFFFF
+        if hw["period12"] and period > 0xFFFF:
+            raise ChipError(
+                "PERIOD 0x%05x is above the 12.4 field of this chip (HWCFG 0x%08x bit 26; the "
+                "limit is 4095.9375 cycles, lcu.md section 9, cut 1)" % (period, hw["raw"])
+            )
+
     def lcu_write_regs(self, n, regs):
         """Write LCU_CFG, LCU_POLY and LCU_RXCFG from a dict of the pgasm JSON "lcu" object,
         or from a Program that has one. The enable bits are not written (lcu_set_enables)."""
@@ -1018,6 +1040,7 @@ class Chip(object):
             if regs.lcu is None:
                 raise ValueError("program %s has no .lcu configuration" % regs.name)
             regs = regs.lcu
+        self._check_lcu_cuts(regs)
         self._lcu_base(n)
         self.lcu_write_poly(n, regs["LCU_POLY"])
         self.lcu_write_rxcfg(n, regs["LCU_RXCFG"])
@@ -1633,7 +1656,16 @@ class SimTransport(object):
     """
 
     def __init__(
-        self, pgsim="pgsim", num_sms=3, imem_depth=64, sck_half=3, cs_setup=4, cs_gap=4, lcu=False, loop=False
+        self,
+        pgsim="pgsim",
+        num_sms=3,
+        imem_depth=64,
+        sck_half=3,
+        cs_setup=4,
+        cs_gap=4,
+        lcu=False,
+        loop=False,
+        full_lcu=False,
     ):
         import subprocess
 
@@ -1647,7 +1679,7 @@ class SimTransport(object):
             str(num_sms),
             "--imem-depth",
             str(imem_depth),
-        ] + (["--lcu"] if lcu else []) + (["--loop"] if loop else []) + [
+        ] + ((["--full-lcu"] if full_lcu else ["--lcu"]) if lcu else []) + (["--loop"] if loop else []) + [
             "--sck-half",
             str(sck_half),
             "--cs-setup",

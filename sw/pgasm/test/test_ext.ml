@@ -361,7 +361,15 @@ let () =
   check_period "10/3 = 3.333 cycles, 53.33 sixteenths" "clock=10 bitrate=3" 53 true;
   check_period "clock as a plain integer" "clock=60000000 bitrate=1500000" 640 false;
   check_period "k suffix" "clock=60M bitrate=1500k" 640 false;
-  check_period "upper limit 65535.9375" "clock=1048575 bitrate=16" 1048575 false
+  check_period "upper limit 4095.9375 (12.4 field)" "clock=65535 bitrate=16" 65535 false
+;;
+
+(* PERIOD above the 12.4 field (lcu.md section 8 and 9): rejected with the range in the message. *)
+let () =
+  expect_error
+    "PERIOD above 4095.9375 is rejected (12.4 field)"
+    ".program t\n.lcu clock=65536 bitrate=16\nnop\n"
+    "4095.9375"
 ;;
 
 (* ---------- 5. .lcu errors ---------- *)
@@ -420,10 +428,10 @@ let () =
     "must be tx or rx";
   e "period too slow (under 2.0 cycles)"
     ".lcu clock=1k bitrate=1M"
-    "outside 2.0 to 65535.9375";
-  e "period too fast (over 65535.9375 cycles)"
+    "outside 2.0 to 4095.9375";
+  e "period too fast (over 4095.9375 cycles)"
     ".lcu clock=60M bitrate=1"
-    "outside 2.0 to 65535.9375";
+    "outside 2.0 to 4095.9375";
   e "a value that is not a number" (".lcu stuff_n=six " ^ lcu_ok) "'six' must be a number";
   e "bad clock suffix" ".lcu clock=60G bitrate=1500k" "'60G' must be a positive number";
   expect_error "lcu outside a program" ".lcu clock=60M bitrate=1500k\n" "invalid outside of a program"
@@ -519,13 +527,14 @@ let () =
   e "over 1e9 Hz" ".lcu clock=2G bitrate=1500k"
 ;;
 
-(* PERIOD boundary: 32 (2.0 cycles) is accepted, 31 is not; 1048575 is accepted, 1048576 not *)
+(* PERIOD boundary (12.4): 32 (2.0 cycles) is accepted, 31 is not; 65535 (4095.9375) is accepted,
+   65536 is not *)
 let () =
-  let e name text = expect_error name (prog [ text ]) "outside 2.0 to 65535.9375" in
+  let e name text = expect_error name (prog [ text ]) "outside 2.0 to 4095.9375" in
   e "PERIOD 31/16 is rejected" ".lcu clock=31 bitrate=16";
   check_period_raw "PERIOD 32/16 = 2.0 accepted" "clock=2 bitrate=1" 32;
-  check_period_raw "PERIOD top 1048575 accepted" "clock=1048575 bitrate=16" 1048575;
-  e "PERIOD 1048576/16 is rejected" ".lcu clock=1048576 bitrate=16"
+  check_period_raw "PERIOD top 65535 accepted" "clock=65535 bitrate=16" 65535;
+  e "PERIOD 65536/16 is rejected" ".lcu clock=65536 bitrate=16"
 ;;
 
 (* crc_init all-ones is masked to the width (planted-bug check) *)

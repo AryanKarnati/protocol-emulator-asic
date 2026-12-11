@@ -74,8 +74,8 @@ let txfull p sm = (Pgsim.fstat p lsr (16 + sm)) land 1 = 1
 let rxempty p sm = (Pgsim.fstat p lsr (8 + sm)) land 1 = 1
 
 (* One frame through the loopback. [inv ~t0 c] says whether the RX side sees the wire inverted
-   at cycle [c], where [t0] is the frame start: the first high of a Manchester frame is at
-   t0 + 30, so t0 = -1 until the wire has gone high. Returns the TX wire levels per cycle and
+   at cycle [c], where [t0] is the frame start: the frame's first bit is 0 (the 0xAA preamble),
+   which is high then low, so the first high is the frame start, t0 = -1 until the wire has gone high. Returns the TX wire levels per cycle and
    the RX FIFO words. *)
 let run_frame p ~stx ~srx ~tx_words ~cycles ~inv =
   Pgsim.set_enabled p stx true;
@@ -95,7 +95,7 @@ let run_frame p ~stx ~srx ~tx_words ~cycles ~inv =
     ignore (Pgsim.step p);
     let lvl = (Pgsim.pins_out p lsr tx_pin) land 1 in
     wire.(c) <- lvl;
-    if !t0 < 0 && lvl = 1 then t0 := c - 30;
+    if !t0 < 0 && lvl = 1 then t0 := c;
     rx_pad := (lvl lxor if inv ~t0:!t0 c then 1 else 0) lsl 20;
     if not (rxempty p srx)
     then (
@@ -136,11 +136,13 @@ let decode_manchester wire ~nbits =
     Array.iteri (fun i v -> if !r < 0 && v = 1 then r := i) wire;
     !r
   in
-  let t0 = first_high - 30 in
+  let t0 = first_high in  (* the first bit is 0: high first, so the frame starts at the high *)
   List.init nbits (fun k -> wire.(t0 + (60 * k) + 45))
 ;;
 
-let preamble = List.init 7 (fun _ -> 0x55) @ [ 0xD5 ]
+(* The preamble byte is 0xAA: its first bit, sent first, is 0, as pico-examples' manchester_rx
+   init assumes (manchester_encoding.pio.c-sdk.h: "first transmitted bit is 0"). *)
+let preamble = List.init 7 (fun _ -> 0xAA) @ [ 0xD5 ]
 
 (* The RX words of an l-byte payload (the host's parse_words): the autopushed words (4 bytes
    each), the flush word with the l mod 4 partial bytes at the top ([31:32-8k]), then the CRC
@@ -738,6 +740,100 @@ let can_back_to_back () =
     check "can back to back: second frame on its grid" (on_grid sof2 (sof2 + (120 * (n2 - 13)))))
 ;;
 
+(* ---- the shipped chip's receiver: pico-examples manchester_rx, paired with lcu_manch_tx ----
+   The program is the corpus copy of pico-examples' manchester_encoding.pio (not edited); its six
+   words are from the corpus pioasm hex (manchester_encoding.pio.manchester_rx.hex). The start is
+   the pico-examples C init (manchester_encoding.pio.c-sdk.h, manchester_rx_program_init): the SM
+   starts at offset 0 (pio_sm_init with offset), then the forced instructions set x, 1; set y, 0;
+   wait 1 pin 0 [2], then it is enabled. clkdiv 5: 12 PIO cycles per bit at 60 MHz is 60 cycles,
+   the 1 Mbit/s of lcu_manch_tx. The pads loop the TX pin (11) to pin 20, as in run_frame. *)
+
+let pico_rx_words = [| 0x2020; 0x4841; 0x00C0; 0x20A0; 0x4821; 0x00C0 |]
+
+(* set x, 1 (0xE021); set y, 0 (0xE040); wait 1 pin 0 with delay 2 (0x20A0 lor 2 lsl 8) *)
+let pico_init_instrs = [ 0xE021; 0xE040; 0x20A0 lor (2 lsl 8) ]
+
+(* An RX SM for the pico program: page 1, the words at offset 0 of that page, the C init's
+   forced instructions, and the config (wrap 5 top, 3 bottom, JMP pin 20, IN base 20, IN right,
+   autopush at 32). The SM is enabled by run_frame, after the init, as in the C init. *)
+let pico_setup ~stx ~srx =
+  let p = setup ~tx:"lcu_manch_tx" ~rx:"lcu_manch_rx" ~stx ~srx in
+  Pgsim.set_page p srx 1;
+  Array.iteri (fun i w -> Pgsim.write_imem p (32 + i) w) pico_rx_words;
+  let execctrl = (5 lsl 12) lor (3 lsl 7) lor (20 lsl 24) in
+  let shiftctrl = 0x50000 in
+  let pinctrl = 20 lsl 15 in
+  Pgsim.set_config
+    p
+    srx
+    (Pgsim.Config.of_registers ~clkdiv:(5 lsl 16) ~execctrl ~shiftctrl ~pinctrl);
+  List.iter
+    (fun w -> ignore (Pgsim.step ~host:[ Pgsim.Host_op.Instr_write { sm = srx; data = w } ] p))
+    pico_init_instrs;
+  p
+;;
+
+(* The TX words of a frame with [pad] extra 0xAA preamble bytes before the SFD (the same frame
+   as lcu_manch_tx's frame_words in its host script). *)
+let pico_tx_words ~pad pl =
+  let n = List.length pl in
+  let pre = List.init (7 + pad) (fun _ -> 0xAA) @ [ 0xD5 ] in
+  let header = (8 * (8 + pad) - 1) lor (((8 * (1 + n)) - 1) lsl 16) in
+  header :: pack_bytes (pre @ [ n ] @ pl)
+;;
+
+(* The received bits: the RX words, first bit in bit 0 (the RX shifts right). *)
+let pico_bits rx =
+  List.concat_map (fun w -> List.init 32 (fun i -> (w lsr i) land 1)) rx
+;;
+
+(* Decode as the host does: the SFD is the first 0xD5 (LSB first) in the bits; the length byte,
+   the payload, then the 32-bit CRC LSB first. Returns (payload, crc register value). *)
+let pico_decode bits =
+  let arr = Array.of_list bits in
+  let sfd = List.init 8 (fun i -> (0xD5 lsr i) land 1) in
+  let idx = ref (-1) in
+  (* the SFD follows the preamble's last 1, so the first match with a 1 before it is the SFD:
+     the 0xAA preamble ends in 1, and 1010101 1 also occurs inside the preamble's alternation *)
+  for i = Array.length arr - 8 downto 1 do
+    if arr.(i - 1) = 1 && List.init 8 (fun k -> arr.(i + k)) = sfd then idx := i
+  done;
+  if !idx < 0
+  then None
+  else (
+    let byte pos = List.fold_left (fun acc i -> acc lor (arr.(pos + i) lsl i)) 0 (List.init 8 Fun.id) in
+    let pos = !idx + 8 in
+    let n = byte pos in
+    let payload = List.init n (fun k -> byte (pos + 8 + (8 * k))) in
+    let cpos = pos + 8 + (8 * n) in
+    let crc = List.fold_left (fun acc i -> acc lor (arr.(cpos + i) lsl i)) 0 (List.init 32 Fun.id) in
+    Some (payload, crc))
+;;
+
+let pico_tests () =
+  let cases =
+    [ "3 bytes (128 bits, 4 RX words)", [ 0x42; 0x13; 0x77 ], 0, 0xEF618C51
+    ; "1 byte, pad 2 (128 bits)", [ 0x5A ], 2, 0xD37C9B54
+    ; "7 bytes (160 bits, 5 RX words)", [ 0x58; 0x04; 0x36; 0x60; 0xAE; 0x61; 0xBD ], 0, 0xEBDB6C2E
+    ]
+  in
+  List.iter
+    (fun (name, pl, pad, fcs) ->
+      let tx_words = pico_tx_words ~pad pl in
+      let bits = (8 * (8 + pad)) + (8 * (1 + List.length pl)) + 32 in
+      let p = pico_setup ~stx:0 ~srx:1 in
+      let cycles = (60 * (bits + 60)) + 2000 in
+      let _wire, rx = run_frame p ~stx:0 ~srx:1 ~tx_words ~cycles ~inv:(fun ~t0:_ _ -> false) in
+      check (Printf.sprintf "pico RX %s: %d words, want %d" name (List.length rx) (bits / 32))
+        (List.length rx = bits / 32);
+      match pico_decode (pico_bits rx) with
+      | None -> check (Printf.sprintf "pico RX %s: SFD found" name) false
+      | Some (got, crc) ->
+        check (Printf.sprintf "pico RX %s: payload comes back exactly" name) (got = pl);
+        check (Printf.sprintf "pico RX %s: CRC-32 is zlib's 0x%08x" name fcs) (crc = fcs))
+    cases
+;;
+
 let can_tests () =
   can_back_to_back ();
   let cases =
@@ -778,6 +874,7 @@ let () =
   | [| _; "--trace"; name |] -> trace name
   | _ ->
     manch_tests ();
+    pico_tests ();
     usb_tests ();
     can_tests ();
     Printf.printf "lcu programs: %d checks, %d failures\n%!" !nchecks !failures;
