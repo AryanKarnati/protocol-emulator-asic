@@ -99,6 +99,20 @@ with a drain (its register reads added to each top-up) the largest passing gap i
 drain does not extend the gap; it is needed only for frames above 8 payload bytes at the gaps that
 the top-up can hold. The 8-byte frame at 1650 cycles passes with no drain (a test).
 
+## The shipped chip's receiver (ruling 19)
+
+The shipped chip has no Manchester receiver in its LCU (cut 2), so `lcu_manch_rx` does not run
+there. This transmitter is unchanged on the shipped chip: the TX side (TX_CODE 2) is not cut. Its
+frames are received on the shipped chip by the pico-examples `manchester_rx` program, in
+`programs/manchester_pico_rx`. The convention matches with no TX change: the pico program reads
+1 as low then high and 0 as high then low, which is `manch_inv` 0 here; the RX runs at
+clkdiv 5, which is 60 system cycles per bit, the same 1 Mbit/s.
+
+A frame for that receiver must have a whole number of 32-bit words: n + pad = 3 mod 4, where pad is
+the number of extra 0x55 preamble bytes before the SFD. `frame_words(payload, pad)` and
+`send_frame(payload, rx_drain=..., pad=...)` take it; `manchester_pico_rx/host.py` has `pad_for`.
+The TX program does not change for the pad: the header's raw count is the longer preamble.
+
 ## Pins
 
 | Signal | Chip pin | Pad | Use |

@@ -437,3 +437,141 @@ def test_usb_rx_period_is_640_at_60_mhz():
     period = (rxcfg >> 8) & 0xFFFFF
     # PERIOD = clock / bitrate in 16.4: 16 * 60e6 / 1.5e6 cycles
     assert period == 16 * 60_000_000 // 1_500_000 == 640
+
+
+# ---- the shipped chip's HWCFG and cuts (lcu.md section 9, ruling 19) ----
+
+SHIPPED_HWCFG = 0x3D400304  # 3 SMs, 64 words, LCU, cut 1 (PERIOD 12.4), cut 2 (no Manchester RX)
+FULL_LCU_HWCFG = 0x31400304  # the full LCU: what the simulator reports until the cut options land
+NO_LCU_HWCFG = 0x30400304  # lcu = false
+
+
+def _chip_with_hwcfg(v):
+    """A Chip whose HWCFG register reads v. No transport: only the register read is replaced."""
+    c = pg.Chip.__new__(pg.Chip)
+    c._reg_read = lambda addr: v
+    return c
+
+
+def test_hwcfg_decodes_the_shipped_cuts():
+    hw = _chip_with_hwcfg(SHIPPED_HWCFG).hwcfg()
+    assert hw["version"] == 3
+    assert hw["num_sms"] == 3
+    assert hw["imem_depth"] == 64
+    assert hw["fifo_depth"] == 4
+    assert hw["lcu"] == 1
+    assert hw["period12"] == 1  # bit 26: PERIOD in 12.4
+    assert hw["manch_rx_absent"] == 1  # bit 27: no Manchester receiver
+
+
+def test_hwcfg_full_lcu_and_no_lcu_have_no_cuts():
+    full = _chip_with_hwcfg(FULL_LCU_HWCFG).hwcfg()
+    assert (full["lcu"], full["period12"], full["manch_rx_absent"]) == (1, 0, 0)
+    none = _chip_with_hwcfg(NO_LCU_HWCFG).hwcfg()
+    assert (none["lcu"], none["period12"], none["manch_rx_absent"]) == (0, 0, 0)
+
+
+def test_simulated_chip_reports_the_full_lcu_hwcfg(chip_lcu):
+    # The pgsim chip is the full LCU until the cut options (~lcu_period_bits, ~lcu_manch_rx) land.
+    chip, _ = chip_lcu
+    assert chip.hwcfg()["raw"] == FULL_LCU_HWCFG
+
+
+def test_manchester_rx_config_refused_on_the_shipped_chip():
+    chip = _chip_with_hwcfg(SHIPPED_HWCFG)
+    mrx_regs = {"LCU_CFG": 2 << 9, "LCU_POLY": 0, "LCU_RXCFG": 60 << 8}  # RX_CODE 2
+    with pytest.raises(pg.ChipError, match="RX_CODE 2"):
+        chip.lcu_write_regs(1, mrx_regs)
+
+
+def test_period_above_the_12_4_field_refused_on_the_shipped_chip():
+    chip = _chip_with_hwcfg(SHIPPED_HWCFG)
+    too_slow = {"LCU_CFG": 0, "LCU_POLY": 0, "LCU_RXCFG": 0x10000 << 8}  # PERIOD 4096.0 cycles
+    with pytest.raises(pg.ChipError, match="12.4 field"):
+        chip.lcu_write_regs(0, too_slow)
+
+
+def test_every_lcu_program_period_fits_the_12_4_field():
+    # Every LCU RX program's PERIOD (LCU_RXCFG [27:8], 16.4 value) must lie in 2.0 to 4095.9375
+    # cycles: 32 <= PERIOD <= 0xFFFF.
+    import json
+
+    def rxcfg_of(name):
+        j = json.load(open(program_json(name)))
+
+        def find(node):
+            if isinstance(node, dict):
+                if "LCU_RXCFG" in node:
+                    return node["LCU_RXCFG"]
+                for v in node.values():
+                    r = find(v)
+                    if r is not None:
+                        return r
+            if isinstance(node, list):
+                for v in node:
+                    r = find(v)
+                    if r is not None:
+                        return r
+            return None
+
+        return find(j)
+
+    for name in ["lcu_usb_rx", "lcu_can_rx", "lcu_manch_rx"]:
+        rx = rxcfg_of(name)
+        assert rx is not None, name
+        period = (rx >> 8) & 0xFFFFF
+        assert 32 <= period <= 0xFFFF, "%s PERIOD 0x%x outside 12.4" % (name, period)
+
+
+# ---- the shipped chip's Manchester receiver: the pico-examples RX (programs/manchester_pico_rx) ----
+
+
+@pytest.mark.parametrize(
+    "payload,pad",
+    [
+        ([0x42, 0x13, 0x77], 0),  # 3 bytes: 128 bits, 4 RX words, all preloaded
+        ([0x5A], 2),  # 1 byte with 2 extra preamble bytes: 128 bits
+        (list(range(7)), 0),  # 7 bytes: 160 bits, 5 RX words, so the RX is drained in the top-up
+    ],
+    ids=["3 bytes", "1 byte, pad 2", "7 bytes, drained"],
+)
+def test_pico_rx_receives_frames_from_lcu_manch_tx(chip_lcu, payload, pad):
+    chip, _ = chip_lcu
+    guard = Guard()
+    mtx = load_host("lcu_manch_tx")
+    prx = load_host("manchester_pico_rx")
+    tx = mtx.ManchTx(chip, sm=0, path=program_json("lcu_manch_tx"), idle=guard)
+    rx = prx.PicoRx(chip, sm=1, idle=guard)
+    rx.start()  # the RX is armed first, at its wait state
+    tx.send_frame(payload, rx_drain=rx.drain, pad=pad)
+    got, ok = rx.read_frame(prx.frame_bits(len(payload), pad))
+    assert got == payload
+    assert ok is True
+
+
+def test_pico_frame_bits_are_whole_words_with_pad_for():
+    prx = load_host("manchester_pico_rx")
+    for n in range(1, 41):
+        pad = prx.pad_for(n)
+        assert prx.frame_bits(n, pad) % 32 == 0, n
+        assert pad >= 0
+
+
+def test_pico_decode_checks_the_crc_with_zlib():
+    import binascii
+
+    prx = load_host("manchester_pico_rx")
+    payload = [0x42, 0x13, 0x77]
+    n = len(payload)
+    frame = [0x55] * 7 + [0xD5, n] + payload
+    crc = binascii.crc32(bytes([n] + payload)) & 0xFFFFFFFF
+    frame += [(crc >> (8 * k)) & 0xFF for k in range(4)]  # the CRC, LSB first
+    bits = [(b >> i) & 1 for b in frame for i in range(8)]
+    assert prx.decode_bits(bits) == (payload, True)
+    bad = list(bits)
+    bad[8 * 9 + 3] ^= 1  # one payload bit flipped
+    got, ok = prx.decode_bits(bad)
+    assert ok is False
+    assert got[0] == payload[0] ^ 0x08  # the flipped bit is in the payload, so it decodes changed
+    with pytest.raises(ValueError):
+        prx.decode_bits([0] * 64)  # no SFD

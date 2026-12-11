@@ -35,16 +35,21 @@ def pack_bytes(stream):
     return words
 
 
-def frame_words(payload):
-    """The TX FIFO words for one frame: the header, then the packed bytes: the 8 raw preamble
-    bytes, the length byte and the payload. Header: [15:0] = raw bits - 1 (64 - 1), [31:16] =
-    CRC-covered bits - 1."""
+def frame_words(payload, pad=0):
+    """The TX FIFO words for one frame: the header, then the packed bytes: the raw preamble
+    bytes, the length byte and the payload. Header: [15:0] = raw bits - 1, [31:16] = CRC-covered
+    bits - 1. pad extra 0x55 bytes go before the SFD (the same frame, longer preamble): a receiver
+    that pushes whole words (the pico-examples RX, programs/manchester_pico_rx) needs the frame's
+    bit count to be a multiple of 32, and pad_for() picks pad for that."""
     n = len(payload)
     if n < 1 or n > 255:
         raise ValueError("payload is 1 to 255 bytes (the length byte is 8 bits)")
+    if pad < 0:
+        raise ValueError("pad is a count of extra preamble bytes, 0 or more")
+    preamble = [0x55] * (7 + pad) + [0xD5]
     covered = 1 + n  # the length byte and the payload are covered by the CRC-32
-    header = (8 * len(PREAMBLE) - 1) | ((8 * covered - 1) << 16)
-    return [header] + pack_bytes(PREAMBLE + [n] + list(payload))
+    header = (8 * len(preamble) - 1) | ((8 * covered - 1) << 16)
+    return [header] + pack_bytes(preamble + [n] + list(payload))
 
 
 class ManchTx(object):
@@ -75,13 +80,13 @@ class ManchTx(object):
     def stop(self):
         self.sm.active(0)
 
-    def send_frame(self, payload, rx_drain=None):
+    def send_frame(self, payload, rx_drain=None, pad=0):
         """Preload the first 4 words, start the TX, then top up the rest of the frame.
 
         rx_drain, if given, is called before each top-up. A host that also receives must pop the
         RX FIFO there: the RX has 4 words of room, and a frame's RX words fill it during the TX,
         so an undrained RX stalls its autopush and loses bits (NOTES.md, Throughput)."""
-        words = frame_words(payload)
+        words = frame_words(payload, pad)
         for w in words[:4]:
             self.sm.put(w)
         # The flag is re-set while the SM is stalled (a stalled SM at its header pull re-sets it every

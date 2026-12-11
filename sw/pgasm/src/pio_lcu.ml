@@ -321,13 +321,13 @@ let compile (kvs : (loc * string * string) list) : regs =
   let bitrate = hz "bitrate" in
   let period = ((32 * clock) + bitrate) / (2 * bitrate) in
   let period_rounded = (16 * clock) mod bitrate <> 0 in
-  if period < 32 || period > 0xF_FFFF
+  if period < 32 || period > 0xFFFF
   then
     err
       first_loc
       (sprintf
          ".lcu: PERIOD is %.4f cycles per bit (clock %g Hz, bitrate %g bit/s), outside \
-          2.0 to 65535.9375 (the 16.4 range of LCU_RXCFG)"
+          2.0 to 4095.9375 (the 12.4 PERIOD field of LCU_RXCFG, lcu.md section 9 cut 1)"
          (Float.of_int period /. 16.0)
          (Float.of_int clock /. 1e6)
          (Float.of_int bitrate /. 1e6));
