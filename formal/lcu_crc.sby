@@ -1,0 +1,21 @@
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 10
+cover: mode cover
+cover: depth 40
+
+[engines]
+smtbmc boolector
+
+[script]
+read_verilog -formal lcu_crc_harness.v
+read_verilog -formal lcu.v
+prep -top lcu_crc_harness
+
+[files]
+build/lcu.v
+lcu_crc_harness.v

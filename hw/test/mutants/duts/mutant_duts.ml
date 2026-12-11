@@ -25,7 +25,9 @@ let names =
   ]
 ;;
 
-(* Block 5 LCU mutants: caught only with lcu = true cases (test_lcu_mutants). *)
+(* Block 5 LCU model mutants: single edits of the pgsim model (sw/pgsim/pgsim.ml), not RTL
+   mutants. Each measures whether the lockstep notices a model difference, with lcu = true cases
+   (test_lcu_mutants). RTL mutation coverage is the formal lane's and the RTL checker's. *)
 let lcu_names =
   [ "lcu_crc_tap"
   ; "lcu_stuff_thresh"
@@ -41,10 +43,12 @@ let lcu_names =
   ; "lcu_can_stuff_value"
   ; "lcu_tx_run_gate"
   ; "lcu_stuff_out_shifts_osr"
+  ; "lcu_crc_dir"
+  ; "lcu_in_thresh"
   ]
 ;;
 
-(* The lcu_* mutants need lcu = true cases (see test_lcu_mutants); the others run with lcu = false. *)
+(* The lcu_* model mutants need lcu = true cases (see test_lcu_mutants); the others run with lcu = false. *)
 let make ?(lcu = false) name ~num_sms : Polyglot_lockstep.Dut.port_dut option =
   let port ?(lcu = lcu) (module P : Polyglot_lockstep.Dut.PGSIM) =
     Some
@@ -78,6 +82,8 @@ let make ?(lcu = false) name ~num_sms : Polyglot_lockstep.Dut.port_dut option =
   | "b3_set_loses_to_clear" -> port (module Pgsim_mut_b3_set_loses_to_clear.Pgsim)
   | "b3_set_loses_txover" -> port (module Pgsim_mut_b3_set_loses_txover.Pgsim)
   | "lcu_crc_tap" -> port ~lcu:true (module Pgsim_mut_lcu_crc_tap.Pgsim)
+  | "lcu_crc_dir" -> port ~lcu:true (module Pgsim_mut_lcu_crc_dir.Pgsim)
+  | "lcu_in_thresh" -> port ~lcu:true (module Pgsim_mut_lcu_in_thresh.Pgsim)
   | "lcu_stuff_thresh" -> port ~lcu:true (module Pgsim_mut_lcu_stuff_thresh.Pgsim)
   | "lcu_nrzi_rx_polarity" -> port ~lcu:true (module Pgsim_mut_lcu_nrzi_rx_polarity.Pgsim)
   | "lcu_nrzi_tx_polarity" -> port ~lcu:true (module Pgsim_mut_lcu_nrzi_tx_polarity.Pgsim)

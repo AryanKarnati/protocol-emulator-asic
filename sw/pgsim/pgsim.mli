@@ -97,6 +97,8 @@ type lcu =
   ; mutable en : int
   ; mutable poly : int
   ; mutable rxcfg : int
+  ; mutable cut1 : bool
+  ; mutable cut2 : bool
   ; mutable crc : int
   ; mutable tx_run_v : int
   ; mutable tx_run_len : int
@@ -114,7 +116,7 @@ type lcu =
   ; mutable t_cnt : int (* Manchester: cycles since the last accepted edge, 17 bits *)
   ; mutable armed : int
   ; mutable viol : int
-  ; mutable idle : int (* cycles since the last edge, 20 bits *)
+  ; mutable idle : int (* DPLL wraps since the last edge, saturating at 31 (lcu.md ruling 13) *)
   ; mutable stage : int
   ; mutable stage_n : int
   ; mutable err : int
@@ -177,7 +179,8 @@ type t =
   }
 
 (** A fresh block: reset state, empty IMEM, all SMs disabled. *)
-val create : ?lcu:bool -> ?virtual_pins:bool -> unit -> t
+val create :
+  ?lcu:bool -> ?virtual_pins:bool -> ?lcu_cut1:bool -> ?lcu_cut2:bool -> unit -> t
 
 (** The LCU registers of SM [i] as a bus read gives them (lcu.md 2): reg 0 LCU_CFG (with the
     enables and virtual pins 24 to 27), 1 LCU_POLY, 2 LCU_RXCFG, 3 LCU_CRC. 0 with lcu false. *)

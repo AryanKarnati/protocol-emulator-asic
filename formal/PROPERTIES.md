@@ -215,3 +215,99 @@ Mutant files are `formal/mutants/<family>__<name>.sed`. `run_mutants.sh` applies
 generated netlist and expects a task to report "Assert failed" (for the host-link slices, "returned
 FAIL"). It exits 1 if a mutant survives, and 2 if a sed script does not change its netlist (a bad
 mutant) or no mutant is selected; the bad-mutant check runs before any solver.
+
+## Block 5 LCU (`lcu`, docs/lcu.md, hw/lcu.mli)
+
+**Disclosure.** The proofs lane did not read `hw/*.ml`, `sw/pgsim/`, `hw/test/` or `test/`. The
+properties come from `docs/lcu.md`, `hw/lcu.mli`, `docs/engine.md`, `docs/chip.md`, and DESIGN 10
+(the LCU_CFG bit positions, 10.1; the coordinator supplied DESIGN.md as a permitted source). The
+generated `formal/build/lcu.v` was used only for its port list and to choose the kill-check
+mutants. The proofs run on the generated netlist from `gen_verilog lcu`.
+
+**Depth convention.** "Proven, k-induction, sby depth d" means `mode prove` with `depth d` in the
+`.sby` file (the induction depth the log reports as passing). "Bounded, depth d" means `mode bmc` from
+reset with `depth d`. "Cover" means `mode cover`; a cover row says which trigger lines were reached.
+
+**Sentences** (the owner reviews the wording). Each row is one plain sentence.
+
+| ID | Sentence | Status | How it is checked | Mutants killed |
+| --- | --- | --- | --- | --- |
+| L4a | While rst_n is low, the config, POLY and RXCFG reads, the CRC and the virtual pins are 0, dbg_flags is 0x00144000 (tx_level, rx_level and armed set), and the staging, P, T and I state is 0. | Proven, k-induction, sby depth 2 | `lcu_inv_harness.v`, `lcu_inv.sby prove` | none targeted |
+| L4b | The staging count is never above 32, and the staged bits at and above the count are 0. | Proven, k-induction, sby depth 2 | `lcu_inv.sby prove` | `staging_limit_33` (killed by `lcu_rxlong bmc`, see the overrun row) |
+| L4c | After a set_fire cycle the enable bits hold set_imm[3:0], and outside reset they change in no other cycle. | Proven, k-induction, sby depth 2 | `lcu_inv.sby prove` | `enable_skipped_on_clr` |
+| L4d | ERR (pin 26) stays set until a CLR. | Proven, k-induction, sby depth 2 | `lcu_inv.sby prove` | `err_not_sticky` |
+| L4e | A CLR returns the CRC to CRC_INIT and leaves the config (cfg_rd), POLY, RXCFG and the enables unchanged, and the state of lcu.md 4.0 (CRC, runs, levels, P, T, I, staging, ERR) returns to its reset values. | Proven, k-induction, sby depth 2; the rx_prev_in assertion (L4g) is in the same run | `lcu_inv_harness.v`, `lcu_inv.sby prove`, `bmc` (depth 12) | `clr_keeps_err`, `clr_cfg`, `clr_crc_zero`, `clr_rxprev` (the last three by `lcu_inv bmc`) |
+| L4g | After every cycle, rx_prev_in (dbg bit 22) equals the sampled line bit s of that cycle (lcu.md 4.6), including in the cycle of a CLR. | Proven, k-induction, sby depth 2 | `lcu_inv_harness.v` (assertion from the cycle after reset) | `clr_rxprev` |
+| L4f | Virtual pins equal their lcu.md 4.7 definitions exactly, read live from the config: SE0 (24), BITRDY (25), ERR (26), IDLE (27), STUFF_DUE (28), pins 29 to 31 zero, and LCU_CFG[31:28] equal pins 24 to 27. | Proven, k-induction, sby depth 2 | `lcu_inv.sby prove` | `se0_polarity`, `idle_drops_count`, `stuff_pin_first_half` |
+| L4 cover | Each trigger is reached: ERR, staging count 32, STUFF_DUE, IDLE, SE0, CLR with ERR set, and an enable write. | Cover, reached (depth 40) | `lcu_inv.sby cover` (boolector) | n/a |
+| Overrun | When a sampled bit arrives with the staging full and no IN, the bit is dropped, ERR is set in the next state, and the CRC still takes the bit (lcu.md 4.6 step 3, ruling 6). The staging never holds more than 32 bits. | Bounded, depth 140 (BMC, from reset), plus a cover (IDLE count 31, staging 32 and ERR reached at steps 128, 131, 135) | `lcu_rxlong_harness.v` (NRZ receive, the line held at 1; the counts are asserted against a ghost count from the cycle schedule), `lcu_rxlong.sby bmc`, `cover` | `ovf_no_err` (`lcu_rxlong bmc`), `staging_limit_33` (`lcu_rxlong bmc`) |
+| IDLE | The idle count I saturates at 31 and never wraps, counting wraps since the last edge (ruling 13). | Bounded, depth 140 (same run as the overrun row); asserted per cycle against min(max(0, (t-4)/4), 31) | `lcu_rxlong_harness.v`, `lcu_rxlong.sby bmc` | `idle_nosat` (`lcu_rxlong bmc`), `idle_drops_count` (`lcu_inv bmc`) |
+| S1 | For TX codes NRZI, NRZ and Manchester, STUFF_N from 1 to 7, STUFF_SAME 0 or 1, with STUFF_EN set and the config held since the last CLR, a stuff bit is sent exactly when the run is at least N, the stuffed bit is 0 (STUFF_SAME 0) or NOT the run value (STUFF_SAME 1), and the run never exceeds N, so the TX stream never holds more than N consecutive counted bits. | Proven, k-induction, sby depth 3 | Ghost run from the emitted stream (`lcu_stuff_harness.v`, `lcu_stuff.sby prove`). Invariants: the ghost run equals dbg tx_run; the stored Manchester stuff flag equals the due flag and the stored bit is the stuffed value; the second-half level is the stored bit XOR MANCH_INV. The configuration is checked by asserts (cfg_rd from cycle 2, enables from cycle 3), not assumed. The OUT may stall (out_proc free) and CLR may come at any cycle. **Excluded:** TX_CODE 3 (raw OUT; see S3 and S4), STUFF_N 0, TX_DIFF 1, CRC_EN 1 (the CRC is S3a and S4), and any config write after cycle 1. Covers: stuff bit sent with TX_CODE 0, 1 and 2 each; a stuff bit at N = 7; the run reaches N. | `stuff_due_inverted`, `stuff_threshold_plus1` (both by `lcu_stuff bmc`, depth 30) |
+| S1-RX | For NRZ receive with STUFF_N and STUFF_SAME, ERR is set exactly when a bit at a due stuff position is not the expected stuff bit (0, or NOT the run value), and ERR stays as the ghost says. | Bounded, depth 96 (BMC), about 22 bits sampled (one per 4 cycles from cycle 6); cover at depth 96 | Ghost unstuff from the free line bits (`lcu_rxerr_harness.v`, `lcu_rxerr.sby bmc`, `cover`). The schedule counter saturates at 255 (no wrap). | `rx_stuff_error_never` |
+| S2 | For three fixed configurations, NRZI (NRZI_ONES 0, stuffing at 6), NRZ with STUFF_SAME at 5, and Manchester (MANCH_INV 0, no stuffing), each at PERIOD 64 with RX_RESYNC 1, one frame, a fixed OUT spacing and one fixed sampling phase: the data bits the receiver stages, in order, are the data bits the transmitter shifted out, with every stuff bit removed, and ERR is never set. | Bounded, depth 96 (BMC) per code in CI: 16 delivered bits reached (cover). Depth 160 for all three codes as a manual run (`make loop_slow`): NRZI PASS 20 s, NRZ5 PASS 19 s, Manchester PASS 13 s. The count of delivered bits at depth 160 is not measured here | Two LCUs, the transmitter's coded line registered into the receiver's RX pin, free data bits; a ghost queue of sent data bits (`lcu_loop_harness.v`, `lcu_loop.sby nrzi, nrz5, man`). Covers: 16 bits delivered per code (`cover_*`); a stuff bit sent before the 16th delivered bit (NRZI and NRZ, `cover`). The check also asserts at most 3 bits in flight. | `nrzi_polarity` (NRZI), `manch_accept_never_timed` (Manchester) |
+| S3a | For any POLY, width 1 to 32, reflection and initial value, the hardware's serial CRC step equals the textbook LFSR step, for both directions. The TX side (CRC_DIR 0) is proven, k-induction, sby depth 2. The RX side (CRC_DIR 1) is bounded at depth 40. | TX: proven, k-induction, sby depth 2. RX: bounded, depth 40. RX k-induction was tried at k = 2, 4 and 8 and fails on the RX sampling assertion from an arbitrary start state (not closed; left bounded) | `lcu_crcstep_harness.v`, `lcu_crcstep.sby prove` (TX), `rx` (RX, bounded), `rx_prove`, `rx_prove4`, `rx_prove8` (RX induction, manual). Config read-back is asserted, not assumed. Covers: `cover_tx` and `cover_rx` (three triggers each). | none targeted |
+| S3b | For each catalogue configuration (fixed POLY, width, reflection, initial value), for any message of up to 32 symbolic bits (CRC-32: up to 8 bits), the serial CRC after L bits equals the combinational GF(2) remainder reference. | Bounded, depth 40 (every L covered): CRC-5 61 s, CRC-7 12 s, CRC-15 558 s, CRC-16 505 s, all up to 32 bits. CRC-32 up to 8 bits: PASS at depth 40 in 639 s (solver clock). CRC-32 up to 16 bits and up to 32 bits were not run to completion | `lcu_crc_fixed.v`, `lcu_crc_fixed.sby bmc` (`MAXL8` for the 8-bit CRC-32 task), run by `make crc_slow` (manual or nightly, not in CI). | none |
+| S3c | Feeding "123456789" through the TX CRC gives the catalogue check values: CRC-5/USB 0x19, CRC-16/USB 0xB4C8, CRC-32 0xCBF43926, CRC-15/CAN 0x059E, CRC-7/MMC 0x75 (after the final XOR where the catalogue has one). Raw OUT PINS only, not a coded line code. | Bounded, depth 80 (BMC); the fed==72 point is reached at cycle 76, and a cover at depth 120 reaches it | `lcu_crc_check.v`, `lcu_crc_check.sby` (five BMC tasks and `cover`). A wrong check value (0x18 for CRC-5) fails, so the passes are not vacuous. | `crc_form_select`, `crc_bit0_cleared` |
+| S4 | The CRC is fed by exactly the bits that lcu.md 4.4 and 4.6 name. TX: the CRC equals the ghost CRC over data bits only, with no stuff bits, the second half only for Manchester, and nothing from a stalled OUT. RX: the CRC equals the ghost CRC over the delivered, unstuffed bits only. | Bounded: TX depth 40, RX depth 48 (BMC); covers at the same depths | `lcu_feed_harness.v` (TX: free stalls, stuff bits and codes; RX: a free line with the ghost unstuff), `lcu_feed.sby tx`, `rx`, `cover_tx`, `cover_rx`. | `crc_incl_stuff`, `crc_manch_first`, `crc_ignores_stall` (`lcu_feed tx`), `rxcrc_stuffbit` (`lcu_feed rx`) |
+
+**What the CRC rows establish (not a general correctness proof).**
+1. S3a proves, by k-induction at sby depth 2, that the hardware's serial step equals the textbook LFSR step for every POLY, width, reflection and initial value, in the TX direction. The RX direction is bounded at depth 40 (its induction did not close).
+2. That an LFSR computes the polynomial remainder of the message is a textbook fact (cited: W. W. Peterson and D. T. Brown, "Cyclic codes for error detection", Proc. IRE, 1961), not proven here.
+3. S3b checks the remainder by bounded proof (depth 40), for the listed catalogue polynomials, up to 32 message bits for CRC-5, CRC-7, CRC-15 and CRC-16, and up to 8 bits for CRC-32.
+4. S3c checks the five catalogue check values on raw OUT PINS.
+5. S4 checks which bits enter the CRC, bounded (TX depth 40, RX depth 48).
+
+Nothing here proves the CRC correct for all polynomials. The general claim would need items 1 and 2 with an unbounded remainder proof, which was not closed.
+
+**Tried, did not close (general harness, `lcu_crc.sby`).** A single BMC with a symbolic POLY, width, reflection and initial value (`lcu_crc_harness.v`) was not closed. The long-division reference was killed at step 9 after about 6 minutes at depth 20 (boolector, 425 MB). The closed-form table reference (x^k mod G) was killed at step 8 after about 6 minutes at depth 20 and at depth 10 after about 4 minutes. The nonlinear POLY terms make the solver stall. The file stays in the repo at depth 10 and is not in CI or `make crc_slow`.
+
+**Scope of each row (what the harness proves, and what it does not).**
+- S1: the TX stuffing bound for the three coded TX codes, with the exclusions listed in its row.
+- S2: three fixed configurations, one frame, one fixed phase, about 16 delivered bits checked at depth 96. It does not cover USB-style SYNC or EOP, other STUFF_N values, jitter, drift, or phase changes.
+- S3: the CRC step and remainder on raw OUT PINS only (TX_CODE 3 for S3c), not on any coded line code.
+
+**Runtimes** (WSL, one sby at a time under a 1.5 GB cap): one capped `make prove` run, 299 s wall including netlist regeneration (the earlier 224 s run did not include the new tasks), and one capped `make mutants` run, 209 s wall for the existing families and the 23 LCU mutants (strict rule, 23 killed, 0 survived). Manual: `make crc_slow` (S3b) and `make loop_slow` (S2 depth 160) as listed above.
+
+**Mutant kill table.** `formal/run_lcu_mutants.sh` applies each `formal/mutants/lcu__*.sed` to
+`build/lcu.v` (one line changed, checked), runs the listed tasks, and counts a kill only when a task
+ends with `DONE (FAIL` (a counterexample from reset, in a BMC or in the basecase of a proof). `DONE
+(UNKNOWN` (an induction failure) is not a kill, and neither is an ERROR. The unmutated netlist must
+pass every task first. Result of the strict run (`mut_strict2.log`): 23 of 23 killed, 0 survived.
+
+| Mutant | Netlist change | Killed by (strict: DONE (FAIL) |
+| --- | --- | --- |
+| clr_rxprev | CLR clears rx_prev_in | lcu_inv bmc |
+| clr_cfg | CLR also clears the config | lcu_inv bmc |
+| clr_crc_zero | CLR sets the CRC to 0, not CRC_INIT | lcu_inv bmc |
+| clr_keeps_err | CLR does not clear ERR | lcu_inv bmc |
+| stuff_due_inverted | due flag inverted | lcu_stuff bmc |
+| stuff_threshold_plus1 | due when len > N | lcu_stuff bmc |
+| nrzi_polarity | NRZI toggles on 0 instead of 1 | lcu_loop nrzi |
+| manch_accept_never_timed | Manchester edge never accepted by timing | lcu_loop man |
+| crc_form_select | reflection select inverted | lcu_crc_check crc5 |
+| crc_bit0_cleared | CRC bit 0 cleared | lcu_crc_check crc16 |
+| err_not_sticky | ERR cleared without CLR | lcu_inv bmc |
+| enable_skipped_on_clr | enables not written on CLR | lcu_inv bmc |
+| staging_limit_33 | staging limit 33 | lcu_rxlong bmc |
+| idle_drops_count | IDLE without the count term | lcu_inv bmc |
+| idle_nosat | IDLE wraps instead of saturating at 31 | lcu_rxlong bmc |
+| ovf_no_err | staging overrun does not set ERR | lcu_rxlong bmc |
+| se0_polarity | SE0 pin with the wrong polarity | lcu_inv bmc |
+| stuff_pin_first_half | STUFF_DUE without the first-half term | lcu_inv bmc |
+| rx_stuff_error_never | RX stuffing error never raised | lcu_rxerr bmc |
+| crc_incl_stuff | TX CRC also takes stuff bits | lcu_feed tx |
+| crc_manch_first | TX CRC takes the Manchester first half too | lcu_feed tx |
+| crc_ignores_stall | TX CRC takes a stalled OUT | lcu_feed tx |
+| rxcrc_stuffbit | RX CRC takes stuff bits | lcu_feed rx |
+
+**Harness note (S2, depth 160).** The first Manchester depth-160 run failed at step 134. The cause was in
+the harness, not the LCU: its 7-bit time counter wrapped at 128, which restarted the setup writes and
+the CLR at t = 1 to 3 and gated the OUTs off for four cycles. The counter now saturates at 255. The
+rerun passes for all three codes. Depth 96 never reaches the wrap, so the CI results are unchanged. The
+RX error harness (`lcu_rxerr`) had the same 7-bit counter and was changed the same way; its depth is
+96.
+
+**Open items.** The general serial-vs-combinational CRC is not proven (see the CRC claim above). S3b is
+not in CI; it runs under `make crc_slow`. CRC-32 with up to 16 or 32 bits did not finish at depth 40.
+S2 is proven bounded at depth 96 in CI and at depth 160 for all three codes as a manual run; the
+number of delivered bits at 160 is not stated.

@@ -73,6 +73,9 @@ let pgsim ?(lcu = false) (module P : PGSIM) ~name ~pads_from_pins_in ~num_sms : 
       apply_page i;
       apply_halt i);
     let t = !t_ref in
+    (* The cycle's own sync bypass (applied again in [cycle]): an LCU_CFG read in this cycle uses
+       the synchroniser of this cycle, as an instruction does (lcu.md 4.7). *)
+    t.P.sync_bypass <- i.sync_bypass;
     let per f = Array.init 4 (fun i -> if i < num_sms then f i else 0) in
     let dbg i = P.debug t i in
     let smask f = Ports.sm_mask ~num_sms f in

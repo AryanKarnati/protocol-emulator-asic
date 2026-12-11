@@ -48,17 +48,36 @@ let check label (c : Case.t) =
   | Lockstep.Pass _ -> ()
   | Lockstep.Fail f ->
     incr failures;
-    Printf.printf "%s\n%s" label (Lockstep.report f)
+    Printf.printf "%s\n%s" label (Lockstep.report f);
+    Printf.printf "case %s\n" (Case.to_text c)
 ;;
 
 let () =
   check "directed STUFF_DUE (1 SM)" (Gen.directed_stuff_due ~num_sms:1);
+  check "directed TX run gate (1 SM)" (Gen.directed_tx_run_gate ());
+  check "directed stuff OSR (1 SM)" (Gen.directed_stuff_osr ());
+  check "directed SE0 read, sync (1 SM)" (Gen.directed_se0_read ~bypass:false);
+  check "directed SE0 read, bypass (1 SM)" (Gen.directed_se0_read ~bypass:true);
+  check "directed raw OUT CRC, crc_dir 0 width 8 (ruling 9)" (Gen.directed_raw_out_crc ~crc_dir:0 ~crc_w:8 ~poly:0x07 ~init:0xFF);
+  check "directed raw OUT CRC, crc_dir 1 width 32 (ruling 9)" (Gen.directed_raw_out_crc ~crc_dir:1 ~crc_w:32 ~poly:0x04C11DB7 ~init:0xFFFF_FFFF);
+  check "directed raw OUT CRC, crc_dir 0 width 16 (ruling 9)" (Gen.directed_raw_out_crc ~crc_dir:0 ~crc_w:16 ~poly:0x1021 ~init:0xFFFF);
+  check "directed IN LCU autopush threshold (right, 1 SM)" (Gen.directed_in_autopush_threshold ());
+  check "directed IN LCU left order (1 SM)" (Gen.directed_in_lcu_left_order ());
+  check "directed restart with set lcu CLR (ruling 18)" (Gen.directed_restart_set ~imm:16);
+  check "directed restart with set lcu CLR and enables (ruling 18)" (Gen.directed_restart_set ~imm:31);
+  check "directed restart with coded OUT (ruling 18)" (Gen.directed_restart_out ());
   List.iter
     (fun sms ->
-      for i = 0 to count - 1 do
-        let c = Gen.generate_lcu_one ~seed:(700 + sms) i in
-        check (Printf.sprintf "lcu gen %d (sms %d)" i sms) { c with Case.num_sms = sms }
-      done)
+      let only =
+        match Sys.getenv_opt "LCU_INDEX" with
+        | Some l -> List.map int_of_string (String.split_on_char ',' l)
+        | None -> List.init count (fun i -> i)
+      in
+      List.iter
+        (fun i ->
+          let c = Gen.generate_lcu_one ~seed:(700 + sms) i in
+          check (Printf.sprintf "lcu gen %d (sms %d)" i sms) { c with Case.num_sms = sms })
+        only)
     [ 1; 3; 4 ];
   let missing = Polyglot_rtl_dut.Rtl_dut.missing_ports () in
   if missing <> [] then failwith ("RTL ports missing from the circuit: " ^ String.concat " " missing);
@@ -67,6 +86,28 @@ let () =
     (fun i name ->
       Printf.printf "  %-14s %9d%s\n" name Pgsim.cov.(i) (if Pgsim.cov.(i) = 0 then "  ZERO" else ""))
     Pgsim.cov_names;
+  (* Coverage gate (default run and above): every counter below must be hit at least once. *)
+  let required =
+    [ "tx_outs_code0"; "tx_outs_code1"; "tx_outs_code2"; "tx_outs_code3"
+    ; "rx_bits_code0"; "rx_bits_code1"; "rx_bits_code2"; "rx_bits_code3"
+    ; "stuff_sent"; "stuff_removed"; "stuff_error"; "overrun"; "violation"; "idle_rise"; "se0_rise"
+    ; "in_lcu_1_8"; "in_lcu_9_16"; "in_lcu_17_31"; "in_lcu_32"; "in_lcu_autopush"; "clr"
+    ; "dbg_sel_7"; "dbg_sel_8"; "dbg_sel_9"; "dbg_sel_10" ]
+  in
+  let zero =
+    List.filter
+      (fun name ->
+        let idx = ref (-1) in
+        Array.iteri (fun i n -> if n = name then idx := i) Pgsim.cov_names;
+        !idx < 0 || Pgsim.cov.(!idx) = 0)
+      required
+  in
+  let gated = count >= 60 && Sys.getenv_opt "LCU_INDEX" = None in
+  if zero <> [] && gated
+  then (
+    Printf.printf "coverage gate FAILED: zero counters: %s\n" (String.concat " " zero);
+    incr failures);
+  Printf.printf "coverage gate: %s\n" (if not gated then "not enforced (small run)" else if zero = [] then "all required counters hit" else "failed");
   Printf.printf "rtl lcu lockstep: %d cases, %d mismatching\n" !cases !failures;
   if !failures > 0 then exit 1
 ;;

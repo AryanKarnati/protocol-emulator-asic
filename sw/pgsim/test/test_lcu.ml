@@ -758,7 +758,7 @@ let in_autopush () =
   lcu_write t 2 (640 lsl 8);
   rx_begin t ~idle:1 (set_lcu (rx_en lor clr));
   Pgsim.set_enabled t 0 true;
-  let bits = List.init 40 (fun i -> ((i * 37) lsr 2) land 1) in
+  let bits = List.init 40 (fun i -> let k = i mod 8 in if k = 0 || k = 1 || k = 3 || k = 7 then 1 else 0) in (* not a palindrome per group: the order must show *)
   let pad, _ = line_of ~idle:1 ~start:5 ~h:40 ~offs:[ 0 ] bits in
   rx_run t ~cycles:(5 + (40 * 40) + 15) ~pad ();
   let d = Pgsim.debug t 0 in
@@ -1045,4 +1045,385 @@ let () =
   rx_level_switch ();
   forced_stuff_no_refill ();
   Printf.printf "lcu rulings 16 and 17: passed\n"
+;;
+
+(* SE0 read timing (lcu.md 4.7, 3): LCU_CFG[28] (pin 24) read in cycle k and pin 24 seen by an
+   instruction in cycle k are both s(k) = 0 and s'(k) = 0 for RX_PIN 3 and RX_PIN+1 = 4, with
+   RX_SE0_EN. The pads are driven for cycle k before the read. The level of pad k-lat reaches the
+   instruction in cycle k: lat is 3 through the synchroniser and 1 with sync_bypass (engine R1). *)
+let se0_read_timing ~bypass =
+  let t = block () in
+  if bypass then t.Pgsim.sync_bypass <- 0xFFFF_FFFF;
+  lcu_write t 0 (lcu_cfg ~resync:1 ~se0:1 ());
+  lcu_write t 2 ((512 lsl 8) lor 3);
+  let lat = if bypass then 1 else 3 in
+  let pads =
+    Array.init 60 (fun k ->
+      if k >= 10 && k < 20 then 1 lsl 4 else if k >= 30 && k < 40 then 1 lsl 3 else 0)
+  in
+  let pad_at k = if k < 0 then 0 else pads.(k) in
+  let expected k =
+    let p = pad_at (k - lat) in
+    (p lsr 3) land 1 = 0 && (p lsr 4) land 1 = 0
+  in
+  let isr_in = enc (Isa.In { delay_side = 0; source = In_pins; bit_count = 32 }) in
+  for k = 0 to 59 do
+    t.Pgsim.ext <- pads.(k);
+    let view_reg = (Pgsim.lcu_reg t 0 0 lsr 28) land 1 in
+    Pgsim.write_instr t 0 isr_in;
+    ignore (Pgsim.step t);
+    let view_instr = ((Pgsim.debug t 0).Pgsim.isr lsr 24) land 1 in
+    let e = Bool.to_int (expected k) in
+    check
+      (Printf.sprintf "se0 timing (bypass %b) cycle %d: LCU_CFG[28] = %d, pin 24 = %d, expected %d"
+         bypass k view_reg view_instr e)
+      (view_reg = e && view_instr = e)
+  done
+;;
+
+let () =
+  se0_read_timing ~bypass:false;
+  se0_read_timing ~bypass:true;
+  Printf.printf "lcu SE0 read timing: passed\n"
+;;
+
+(* (c1) lcu.md 4.1: CLR sets ERR = 0 and empties the staging register. A stuff error sets ERR
+   (the frame of rx_stuff_errors, which gives the ERR and staging of that case); a forced
+   set lcu with CLR (enables 0) must clear both. *)
+let clr_clears_err () =
+  let t = block () in
+  lcu_write t 0 (lcu_cfg ~rx_code:0 ~stuff_n:6 ~stuff_same:0 ~resync:1 ());
+  lcu_write t 2 (640 lsl 8);
+  rx_begin t ~idle:1 (set_lcu (stuff_en lor rx_en lor clr));
+  let bits = [ 1; 1; 1; 1; 1; 1; 1; 0; 1 ] in
+  let pad, _ = line_of ~idle:1 ~start:5 ~h:40 ~offs:[ 0 ] bits in
+  rx_run t ~cycles:(5 + (List.length bits * 40) + 15) ~pad ();
+  check_staged "stuff error sets ERR before CLR" ~bits:[ 1; 1; 1; 1; 1; 1; 0; 1 ] ~err:true t;
+  force t (set_lcu clr);
+  check_staged "CLR clears ERR and empties staging (lcu.md 4.1)" ~bits:[] ~err:false t
+;;
+
+(* (c2) lcu.md 4.6 steps 2 and 3, ruling 8: PERIOD 512 is 32 cycles, so H = PERIOD/2 = 256 is
+   16 cycles. CLR sets P = 0 at the end of its cycle C. The phase at the start of cycle C+m is
+   16(m-1), so
+   the first cycle with phase >= H is C + 17 and sampled becomes 1 at the end of that cycle:
+   the 17th step after the CLR step is C + 17, which is the 17th loop step below. A sample
+   on the first cycle with phase > H, or one cycle late, reads 18 or 19 here.
+
+   Counting: the CLR step is C. Step i of the loop is cycle C + i. *)
+let dpll_sample_point () =
+  let t = block () in
+  lcu_write t 0 (lcu_cfg ~rx_code:0 ~resync:1 ());
+  lcu_write t 2 (512 lsl 8);
+  force t (set_lcu (rx_en lor clr));
+  let first = ref (-1) in
+  for i = 1 to 40 do
+    ignore (Pgsim.step t);
+    let flags, _, _, _, _ = Pgsim.lcu_dbg t 0 in
+    if !first < 0 && (flags lsr 19) land 1 = 1 then first := i
+  done;
+  check
+    (Printf.sprintf "DPLL first sample: %d cycles after CLR, expected 17" !first)
+    (!first = 17)
+;;
+
+(* (c3) lcu.md 4.6: rx_prev_in takes s(k) at the end of every cycle, RX_EN or not. With
+   sync_bypass, s(k) is the pad driven before step k-1 (engine R1 bypass latency 1), and the
+   pad changes often, so a register that only updates while RX_EN is set fails the RX_EN = 0
+   run. The forced RX_EN run starts from the same pads. *)
+let rx_prev_every_cycle ~enabled =
+  let t = block () in
+  t.Pgsim.sync_bypass <- 0xFFFF_FFFF;
+  lcu_write t 0 (lcu_cfg ~rx_code:0 ~resync:1 ());
+  lcu_write t 2 (512 lsl 8);
+  let pat = [| 1; 0; 1; 1; 0; 1; 0; 0; 1; 0; 1; 1; 1; 0; 0; 1 |] in
+  let d k = if k < 0 then 0 else pat.(k mod 16) in
+  t.Pgsim.ext <- 0;
+  if enabled then force t (set_lcu rx_en);
+  let bad = ref 0 in
+  for k = 0 to 39 do
+    t.Pgsim.ext <- d k;
+    ignore (Pgsim.step t);
+    let flags, _, _, _, _ = Pgsim.lcu_dbg t 0 in
+    if (flags lsr 22) land 1 <> d (k - 1) then incr bad
+  done;
+  check
+    (Printf.sprintf "rx_prev_in every cycle (RX_EN %b): %d cycles wrong" enabled !bad)
+    (!bad = 0)
+;;
+
+(* (c4) lcu.md 4.6 step 1: an accepted edge delivers d = s(k) XOR MANCH_INV. The frame is the
+   MANCH_INV 0 line of data16 (a 1 is low then high, 4.4). With MANCH_INV 0 it decodes to
+   data16; with MANCH_INV 1 to the complement. Halves last 16 cycles (PERIOD 512). *)
+let manch_inv_rx () =
+  List.iter
+    (fun inv ->
+      let t = block () in
+      lcu_write t 0 (lcu_cfg ~rx_code:2 ~manch_inv:inv ());
+      lcu_write t 2 (512 lsl 8);
+      rx_begin t ~idle:0 (set_lcu (rx_en lor clr));
+      let pad, _ = line_of ~idle:0 ~start:5 ~h:16 ~offs:[ 0 ] (manch_halves data16) in
+      rx_run t ~cycles:((32 * 16) + 40 + 5) ~pad ();
+      let expect = if inv = 1 then List.map (fun b -> 1 - b) data16 else data16 in
+      check_staged (Printf.sprintf "Manchester RX, MANCH_INV %d" inv) ~bits:expect ~err:false t)
+    [ 0; 1 ]
+;;
+
+(* (c5) lcu.md 4.3: with IN_SHIFTDIR left (in_right false), the i-th oldest staged bit sits at
+   bit n-1-i of the source word, as n one-bit left shifts leave it. So an 8-bit IN lcu from a
+   left-shifting ISR pushes each group's oldest bit at bit 7. Same frame and threshold as
+   in_autopush, which covers the right direction. *)
+let in_lcu_left_order () =
+  let prog =
+    List.init 5 (fun _ -> enc (Isa.In { delay_side = 0; source = In_lcu; bit_count = 8 }))
+    @ [ jmp_always 5 ]
+  in
+  let t = Pgsim.create ~lcu:true () in
+  Pgsim.load_program t prog;
+  Pgsim.set_config t 0
+    { Pgsim.Config.reset with out_count = 1; out_base = 0; in_right = false; autopush = true; push_thresh = 8 };
+  lcu_write t 0 (lcu_cfg ~rx_code:0 ~resync:1 ());
+  lcu_write t 2 (640 lsl 8);
+  rx_begin t ~idle:1 (set_lcu (rx_en lor clr));
+  Pgsim.set_enabled t 0 true;
+  let bits = List.init 40 (fun i -> let k = i mod 8 in if k = 0 || k = 1 || k = 3 || k = 7 then 1 else 0) in (* not a palindrome per group *)
+  let pad, _ = line_of ~idle:1 ~start:5 ~h:40 ~offs:[ 0 ] bits in
+  rx_run t ~cycles:(5 + (40 * 40) + 15) ~pad ();
+  let d = Pgsim.debug t 0 in
+  let left_word bs = List.fold_left (fun acc b -> (acc lsl 1) lor b) 0 bs in
+  let expect = List.init 4 (fun k -> left_word (sub bits (8 * k) 8)) in
+  check
+    (Printf.sprintf "IN LCU left order: FIFO %s, expected %s"
+       (String.concat " " (List.map (Printf.sprintf "%08x") d.Pgsim.rx_fifo))
+       (String.concat " " (List.map (Printf.sprintf "%08x") expect)))
+    (d.Pgsim.rx_fifo = expect)
+;;
+
+let () =
+  clr_clears_err ();
+  dpll_sample_point ();
+  rx_prev_every_cycle ~enabled:false;
+  rx_prev_every_cycle ~enabled:true;
+  manch_inv_rx ();
+  in_lcu_left_order ();
+  Printf.printf "lcu directed pgsim checks (CLR ERR, DPLL sample point, rx_prev_in, MANCH_INV, IN LCU left order): passed\n"
+;;
+
+(* Self-check of the directed raw-OUT CRC cases (Gen.directed_raw_out_crc), on pgsim alone, before
+   any RTL comparison. The expected CRC is lcu.md 5's normal form, bit by bit, over the 16 bits the
+   OUTs send: 0xA5C30F5A, LSB first (out_right), from CRC_INIT. Ruling 9 (4.4): the raw OUTs feed
+   the CRC when CRC_DIR = 0 and not when CRC_DIR = 1. The read-back is LCU_CRC (reg 3), in the
+   window at the top of the word. *)
+let ref_crc_normal ~w ~poly ~init bits =
+  let win = mask w in
+  List.fold_left
+    (fun c d ->
+      let fb = d lxor ((c lsr (w - 1)) land 1) in
+      ((c lsl 1) lxor (if fb = 1 then poly else 0)) land win)
+    init bits
+
+let raw_out_crc_selfcheck ~crc_dir ~w ~poly ~init =
+  let t = Pgsim.create ~lcu:true () in
+  Pgsim.set_config t 0
+    { Pgsim.Config.reset with out_count = 1; out_base = 0; out_right = true };
+  lcu_write t 0 (lcu_cfg ~crc_dir ~crc_w:w ());
+  lcu_write t 1 (poly lsl (32 - w));
+  lcu_write t 3 (init lsl (32 - w));
+  force t (set_lcu crc_en);
+  let data = 0xA5C3_0F5A in
+  Pgsim.write_tx t 0 data;
+  force t (enc (Isa.Pull { delay_side = 0; if_empty = false; block = false }));
+  for _ = 1 to 16 do
+    force t out1
+  done;
+  let bits = List.init 16 (fun i -> (data lsr i) land 1) in
+  let expect = if crc_dir = 0 then ref_crc_normal ~w ~poly ~init bits else init in
+  let got = (Pgsim.lcu_reg t 0 3 lsr (32 - w)) land mask w in
+  check
+    (Printf.sprintf "raw OUT CRC selfcheck (dir %d, w %d): 0x%x, expected 0x%x" crc_dir w got expect)
+    (got = expect);
+  if crc_dir = 0
+  then
+    check
+      (Printf.sprintf "raw OUT CRC selfcheck (w %d): CRC moved off CRC_INIT 0x%x" w init)
+      (got <> init)
+;;
+
+let () =
+  raw_out_crc_selfcheck ~crc_dir:0 ~w:8 ~poly:0x07 ~init:0xFF;
+  raw_out_crc_selfcheck ~crc_dir:0 ~w:16 ~poly:0x1021 ~init:0xFFFF;
+  raw_out_crc_selfcheck ~crc_dir:1 ~w:32 ~poly:0x04C1_1DB7 ~init:0xFFFF_FFFF;
+  Printf.printf "lcu directed raw OUT CRC self-check (ruling 9): passed\n"
+;;
+
+(* Ruling 18 self-check (lcu.md 4.1, 4.4, 4.5; engine.md H3), on pgsim alone. The same schedule runs
+   with and without an SM_RESTART at cycle 8. At cycle 8 the instruction is [instr]: a set lcu
+   (with CLR and enables) or a coded OUT. The restart must leave every LCU observable as it is
+   without the restart (the set's enables and CLR, and the coded OUT's TX run, CRC and tx_half,
+   stand), and H3 must reset the OSR count to 32. The schedule: Manchester (tx_code 2), STUFF_N 1,
+   CRC-8 polynomial 0x07 with CRC_INIT 0xFF, a TX word pulled before cycle 8. *)
+let restart_check name ~instr ~set =
+  let run restart =
+    let t = Pgsim.create ~lcu:true () in
+    Pgsim.set_config t 0
+      { Pgsim.Config.reset with out_count = 1; out_base = 0; out_right = true };
+    lcu_write t 0 (lcu_cfg ~tx_code:2 ~stuff_n:1 ~crc_w:8 ~init_ones:1 ());
+    lcu_write t 1 (0x07 lsl 24);
+    lcu_write t 3 (0xFF lsl 24);
+    force t (set_lcu (crc_en lor stuff_en lor txcode_en));
+    Pgsim.write_tx t 0 0xAAAA_0F0F;
+    force t (enc (Isa.Pull { delay_side = 0; if_empty = false; block = false }));
+    let at8 = ref (0, 0, 0, (0, 0, 0, 0, 0)) in
+    for k = 0 to 8 do
+      Pgsim.write_instr t 0 (if k = 8 then instr else out1);
+      let host = if restart && k = 8 then [ Pgsim.Host_op.Sm_restart 1 ] else [] in
+      ignore (Pgsim.step ~host t);
+      if k = 8
+      then
+        at8 :=
+          ( (Pgsim.debug t 0).Pgsim.osr_count
+          , Pgsim.lcu_reg t 0 0
+          , Pgsim.lcu_reg t 0 3
+          , Pgsim.lcu_dbg t 0 )
+    done;
+    !at8
+  in
+  let osr_r, cfg_r, crc_r, dbg_r = run true in
+  let osr_p, cfg_p, crc_p, dbg_p = run false in
+  ignore osr_p;
+  check
+    (Printf.sprintf "%s: LCU state with restart equals without (cfg %x/%x, crc %x/%x)" name cfg_r
+       cfg_p crc_r crc_p)
+    (cfg_r = cfg_p && crc_r = crc_p && dbg_r = dbg_p);
+  check (Printf.sprintf "%s: H3 resets the OSR count (%d, expected 32)" name osr_r) (osr_r = 32);
+  match set with
+  | None -> ()
+  | Some imm ->
+    let enables = (cfg_r lsr 24) land 15 in
+    check
+      (Printf.sprintf "%s: enables after the set %d, expected %d" name enables (imm land 15))
+      (enables = imm land 15);
+    check
+      (Printf.sprintf "%s: CLR set CRC to CRC_INIT (%x, expected %x)" name crc_r (0xFF lsl 24))
+      (crc_r = 0xFF lsl 24)
+;;
+
+let () =
+  restart_check "restart with set lcu CLR" ~instr:(set_lcu clr) ~set:(Some clr);
+  restart_check "restart with set lcu CLR and enables"
+    ~instr:(set_lcu (crc_en lor stuff_en lor txcode_en lor rx_en lor clr))
+    ~set:(Some (crc_en lor stuff_en lor txcode_en lor rx_en lor clr));
+  restart_check "restart with a coded OUT" ~instr:out1 ~set:None;
+  Printf.printf "lcu ruling 18 restart self-check: passed\n"
+;;
+
+(* ---- Cuts (lcu.md 9, ruling 19). The shipped chip has cut 1 (PERIOD 12.4, 17-bit P) and cut 2
+   (no Manchester receiver). Expected values are the contract's, not the model's. ---- *)
+
+(* Cut 1 (lcu.md 9): LCU_RXCFG [23:8] is PERIOD in 12.4, bits [27:24] read 0 and ignore writes, so
+   the write mask is 0x00FFFF1F. Without cut 1 the mask is 0x0FFFFF1F. *)
+let cut1_rxcfg_mask () =
+  let t = Pgsim.create ~lcu:true ~lcu_cut1:true () in
+  lcu_write t 2 0xFFFF_FFFF;
+  let v = Pgsim.lcu_reg t 0 2 in
+  check (Printf.sprintf "cut 1 RXCFG all-ones reads 0x%08x, expected 0x00ffff1f" v) (v = 0x00FF_FF1F);
+  (* PERIOD above 4095.9375 with bits 27:24 set: the top four bits read back 0. *)
+  lcu_write t 2 ((0xA lsl 24) lor (0xFFFF lsl 8) lor 0x1F);
+  let v = Pgsim.lcu_reg t 0 2 in
+  check (Printf.sprintf "cut 1 RXCFG with bits 27:24 set reads 0x%08x, expected 0x00ffff1f" v)
+    (v = 0x00FF_FF1F);
+  let u = Pgsim.create ~lcu:true () in
+  lcu_write u 2 0xFFFF_FFFF;
+  let v = Pgsim.lcu_reg u 0 2 in
+  check (Printf.sprintf "full LCU RXCFG all-ones reads 0x%08x, expected 0x0fffff1f" v)
+    (v = 0x0FFF_FF1F)
+;;
+
+(* Cut 1: P is 17 bits and wraps modulo 2^17 (lcu.md 4.6, 9). At the largest PERIOD (65535, that
+   is 4095.9375 cycles) the phase must follow the reference below over several wraps. The
+   reference is step 1 to 3 of §4.6 with pe = P, no edges, and P masked to 17 bits. *)
+let cut1_p_wrap () =
+  let per = 0xFFFF in
+  let t = Pgsim.create ~lcu:true ~lcu_cut1:true () in
+  lcu_write t 0 (lcu_cfg ~rx_code:0 ~resync:0 ());
+  lcu_write t 2 (per lsl 8);
+  force t (set_lcu rx_en);
+  let mask = (1 lsl 17) - 1 in
+  let p = ref 0 in
+  let bad = ref 0 in
+  let max_seen = ref 0 in
+  for _ = 1 to (3 * 4096) + 40 do
+    ignore (Pgsim.step t);
+    let _, _, pm, _, _ = Pgsim.lcu_dbg t 0 in
+    let pn = (!p + 16) land mask in
+    let pn = if pn >= per then pn - per else pn in
+    p := pn;
+    max_seen := max !max_seen pm;
+    if pm <> pn then incr bad
+  done;
+  check (Printf.sprintf "cut 1 P follows the 17-bit reference: %d cycles differ" !bad) (!bad = 0);
+  check (Printf.sprintf "cut 1 P stays below 2^17 (max %d)" !max_seen) (!max_seen < 1 lsl 17)
+;;
+
+(* Cut 2 (lcu.md 9): RX_CODE 2 stores and reads back 2 and decodes exactly as NRZ. The staged bits
+   of an NRZ frame are the same for RX_CODE 0 and for RX_CODE 2 under cut 2. T stays 0, armed stays
+   1 and viol never rises, so IDLE comes from the idle count only. *)
+let cut2_rx_code2_is_nrz () =
+  let run ~rx_code ~cut2 =
+    let t = Pgsim.create ~lcu:true ~lcu_cut2:cut2 () in
+    lcu_write t 0 (lcu_cfg ~rx_code ~resync:1 ());
+    lcu_write t 2 (640 lsl 8);
+    let cfg_back = Pgsim.lcu_reg t 0 0 in
+    rx_begin t ~idle:1 (set_lcu (rx_en lor clr));
+    let pad, _ = line_of ~idle:1 ~start:5 ~h:40 ~offs:[ 0 ] data16 in
+    let viol_seen = ref false in
+    let t_seen = ref false in
+    let armed_low = ref false in
+    for n = 0 to 5 + (16 * 40) + 15 - 1 do
+      t.Pgsim.ext <- pad (n + sync);
+      ignore (Pgsim.step t);
+      let flags, _, _, tc, _ = Pgsim.lcu_dbg t 0 in
+      if (flags lsr 21) land 1 = 1 then viol_seen := true;
+      if tc <> 0 then t_seen := true;
+      if (flags lsr 20) land 1 = 0 then armed_low := true
+    done;
+    (cfg_back, t, !viol_seen, !t_seen, !armed_low)
+  in
+  let cfg2, t2, viol2, tseen2, armlow2 = run ~rx_code:2 ~cut2:true in
+  check
+    (Printf.sprintf "cut 2: RX_CODE 2 reads back %d, expected 2" ((cfg2 lsr 9) land 3))
+    (((cfg2 lsr 9) land 3) = 2);
+  check_staged "cut 2: RX_CODE 2 decodes as NRZ" ~bits:data16 ~err:false t2;
+  check "cut 2: viol never rises" (not viol2);
+  check "cut 2: T stays 0" (not tseen2);
+  check "cut 2: armed stays 1" (not armlow2);
+  let _, t0, _, _, _ = run ~rx_code:0 ~cut2:false in
+  check_staged "RX_CODE 0 NRZ reference" ~bits:data16 ~err:false t0
+;;
+
+(* HWCFG (chip.md 8.1, lcu.md 1, ruling 19): version 3, bit 24 the lcu parameter, bit 26 cut 1, bit
+   27 cut 2. The shipped chip is 3 SMs, 64 words, the full LCU with both cuts. *)
+let hwcfg_configs () =
+  let read ~lcu ~cut1 ~cut2 =
+    let s = Chip.create ~num_sms:3 ~imem_depth:64 ~lcu ~cut1 ~cut2 () in
+    Chip.read_reg s ~ui_in:0 ~uio_ext:0 0x004
+  in
+  List.iter
+    (fun (name, lcu, cut1, cut2, expect) ->
+      let v = read ~lcu ~cut1 ~cut2 in
+      check (Printf.sprintf "HWCFG %s reads 0x%08x, expected 0x%08x" name v expect) (v = expect))
+    [ "lcu=false", false, false, false, 0x3040_0304
+    ; "full LCU", true, false, false, 0x3140_0304
+    ; "cut 1", true, true, false, 0x3540_0304
+    ; "cut 2", true, false, true, 0x3940_0304
+    ; "shipped (both cuts)", true, true, true, 0x3D40_0304
+    ]
+;;
+
+let () =
+  cut1_rxcfg_mask ();
+  cut1_p_wrap ();
+  cut2_rx_code2_is_nrz ();
+  hwcfg_configs ();
+  Printf.printf "lcu cuts (ruling 19): passed\n"
 ;;

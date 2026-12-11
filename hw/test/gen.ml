@@ -540,6 +540,15 @@ let lcu_stim_g ~num_sms ~cycles : (int * Case.event) list G.t =
   (* Host TX pushes at random cycles, so an autopull or a program's PULL can load the OSR with
      data for the coded OUTs (their stuff bits, lcu.md 4.5). *)
   let samples = if tx_profile then [] else samples in
+  (* IN LCU, 32 on SM 0 at one to three random cycles: the staging register is nearly full in most
+     cases (overruns), so the full-width IN LCU reads it, and it is counted in every run. *)
+  let* nin = int_g 1 3 in
+  let* in_lcu32 =
+    G.all
+      (List.init nin (fun _ ->
+         let* c = int_g 30 (max 31 (cycles - 10)) in
+         ret (c, Case.Instr_write (0, Isa.encode (Isa.In { delay_side = 0; source = In_lcu; bit_count = 32 })))))
+  in
   let* npush = int_g 2 10 in
   let* pushes =
     if tx_profile
@@ -575,7 +584,7 @@ let lcu_stim_g ~num_sms ~cycles : (int * Case.event) list G.t =
       @ [ mc, Case.Instr_write (0, Isa.encode (Isa.Mov { delay_side = 0; dest = Mov_osr; op = Op_none; source = Ms_crc })) ])
     else []
   in
-  ret (setup @ enables @ frame_evs @ List.concat noise @ clr @ samples @ pushes @ tx_outs)
+  ret (in_lcu32 @ setup @ enables @ frame_evs @ List.concat noise @ clr @ samples @ pushes @ tx_outs)
 ;;
 
 (* ------------------------------------------------------------------------------------ *)
@@ -968,6 +977,222 @@ let directed_stuff_due ~num_sms : Case.t =
            bit after every data bit *)
         @ [ 25, Case.Tx_push (0, 0xAAAA_AAAA)
           ; 26, Case.Instr_write (0, Isa.encode (Isa.Pull { delay_side = 0; if_empty = false; block = false })) ]
+    }
+;;
+
+(* Two directed NRZ cases for the TX run and the OSR of a stuff OUT (lcu.md 4.4, 4.5). Both use
+   STUFF_N 1 and STUFF_SAME 0 on SM 0, with a PULL NOBLOCK that loads the OSR from a TX word, and
+   coded OUT PINS 1 on fixed cycles.
+
+   [directed_tx_run_gate]: STUFF_EN is off for the first OUTs (TXCODE_EN only) and on from cycle 50.
+   TX run tracking moves only with STUFF_EN, so the first OUT with STUFF_EN on sees an empty run and
+   sends its data bit with no stuff bit. A mutant that keeps tracking the run while STUFF_EN is off
+   sends a stuff bit there.
+
+   [directed_stuff_osr]: STUFF_EN on from the start, data 0xAAAAAAAA: a stuff bit follows every 1.
+   A stuff OUT must not take a bit from the OSR, so the data bits come out unchanged. *)
+let directed_nrz_stuff ~phase2 ~num_sms:_ : Case.t =
+  let cfg = { Case.clkdiv = 0x10000; execctrl = 0x1F000; shiftctrl = 0x000C_0000; pinctrl = 0x1400_0000 } in
+  let lcfg = lcu_cfg_word ~tx_code:0 ~nrzi_ones:0 ~manch_inv:0 ~tx_diff:0 ~stuff_n:1 ~stuff_same:0
+      ~rx_code:0 ~se0:0 ~crc_dir:0 ~crc_w:8 ~refl:0 ~init_ones:0 ~resync:0 ~idle_bits:0 in
+  let set imm = Isa.encode (Isa.Set { delay_side = 0; dest = Set_lcu; data = imm }) in
+  let out = Isa.encode (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 }) in
+  let pull = Isa.encode (Isa.Pull { delay_side = 0; if_empty = false; block = false }) in
+  let outs at = List.map (fun c -> c, Case.Instr_write (0, out)) at in
+  let events =
+    [ 0, Case.Lcu_write (0, 0, lcfg)
+    ; 12, Case.Instr_write (0, set (if phase2 then 4 else 6))
+    ; 25, Case.Tx_push (0, if phase2 then 0xFFFF_FFFF else 0xAAAA_AAAA)
+    ; 26, Case.Instr_write (0, pull) ]
+    @ outs [ 30; 34; 38; 42 ]
+    @ (if phase2
+       then [ 50, Case.Instr_write (0, set 6) ] @ outs [ 54; 58; 62; 66; 70 ]
+       else outs [ 46; 50; 54; 58 ])
+  in
+  Case.normalise
+    { Case.num_sms = 1
+    ; lcu = true
+    ; imem = Array.make Case.imem_words 0
+    ; initial = Array.make 4 cfg
+    ; initial_sync = 3
+    ; cycles = 120
+    ; events
+    }
+;;
+
+let directed_tx_run_gate () = directed_nrz_stuff ~phase2:true ~num_sms:1
+let directed_stuff_osr () = directed_nrz_stuff ~phase2:false ~num_sms:1
+
+(* Directed SE0 read timing (lcu.md 4.7, 3): RX_PIN 3 and RX_PIN+1 are driven low, then 4 high
+   (cycles 10 to 19), then 3 high (30 to 39), with RX_SE0_EN, on SM0. Every cycle an in pins, 32
+   instruction runs, so pin 24 as the instruction sees it is in ISR and dbg_word (dbg_sel 7) bit 28
+   is compared with it. [bypass] sets the pins' sync bypass. *)
+let directed_se0_read ~bypass : Case.t =
+  let cfg = { Case.clkdiv = 0x10000; execctrl = 0x1F000; shiftctrl = 0x000C_0000; pinctrl = 0x1400_0000 } in
+  let lcfg = lcu_cfg_word ~tx_code:0 ~nrzi_ones:0 ~manch_inv:0 ~tx_diff:0 ~stuff_n:0 ~stuff_same:0
+      ~rx_code:0 ~se0:1 ~crc_dir:0 ~crc_w:32 ~refl:0 ~init_ones:0 ~resync:1 ~idle_bits:0 in
+  let isr_in = Isa.encode (Isa.In { delay_side = 0; source = In_pins; bit_count = 32 }) in
+  let pad_events =
+    [ 0, Case.Ext_pins 0
+    ; 10, Case.Ext_pins (1 lsl 4)
+    ; 20, Case.Ext_pins 0
+    ; 30, Case.Ext_pins (1 lsl 3)
+    ; 40, Case.Ext_pins 0 ]
+  in
+  let instr = List.init 58 (fun k -> k + 2, Case.Instr_write (0, isr_in)) in
+  Case.normalise
+    { Case.num_sms = 1
+    ; lcu = true
+    ; imem = Array.make Case.imem_words 0
+    ; initial = Array.make 4 cfg
+    ; initial_sync = (if bypass then 0xFFFF_FFFF else 0)
+    ; cycles = 60
+    ; events =
+        [ 0, Case.Lcu_write (0, 0, lcfg); 1, Case.Lcu_write (0, 2, (512 lsl 8) lor 3) ]
+        @ pad_events @ instr
+    }
+;;
+
+(* Directed cases for block 5 (lcu.md 4.1, 4.3, ruling 9, ruling 18), on SM 0. Each sets its LCU
+   with LCU_CFG and LCU_RXCFG writes and forced instructions, as the cases above do. *)
+let directed_cfg ~shiftctrl =
+  { Case.clkdiv = 0x10000; execctrl = 0x1F000; shiftctrl; pinctrl = 0x1400_0000 }
+
+let directed_set imm = Isa.encode (Isa.Set { delay_side = 0; dest = Set_lcu; data = imm })
+let directed_out = Isa.encode (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 })
+let directed_pull = Isa.encode (Isa.Pull { delay_side = 0; if_empty = false; block = false })
+
+(* Ruling 9 (lcu.md 4.4): a raw OUT PINS 1 with CRC_EN feeds the TX CRC when CRC_DIR = 0 and
+   not when CRC_DIR = 1. The case sets LCU_POLY (normal form, the CRC-8, CRC-16 or CRC-32
+   polynomial, left-aligned as §5 says) and a non-zero LCU_CRC (the host write takes the
+   window), then 16 raw OUTs from an OSR loaded with 0xA5C30F5A (LSB first, out_right), then
+   MOV ISR, CRC and PUSH to read the CRC back into the RX FIFO. Without a polynomial or a
+   non-zero CRC, a feed cannot change the CRC, so the case must set both. *)
+let directed_raw_out_crc ~crc_dir ~crc_w ~poly ~init : Case.t =
+  let cfg = directed_cfg ~shiftctrl:0x000C_0000 in
+  let lcfg =
+    lcu_cfg_word ~tx_code:0 ~nrzi_ones:0 ~manch_inv:0 ~tx_diff:0 ~stuff_n:0 ~stuff_same:0
+      ~rx_code:0 ~se0:0 ~crc_dir ~crc_w ~refl:0 ~init_ones:0 ~resync:0 ~idle_bits:0
+  in
+  let hw v = v lsl (32 - crc_w) in
+  let mov_isr_crc = Isa.encode (Isa.Mov { delay_side = 0; dest = Mov_isr; op = Op_none; source = Ms_crc }) in
+  let push = Isa.encode (Isa.Push { delay_side = 0; if_full = false; block = true }) in
+  let outs = List.init 16 (fun k -> 6 + k, Case.Instr_write (0, directed_out)) in
+  Case.normalise
+    { Case.num_sms = 1
+    ; lcu = true
+    ; imem = Array.make Case.imem_words 0
+    ; initial = Array.make 4 cfg
+    ; initial_sync = 0
+    ; cycles = 40
+    ; events =
+        [ 0, Case.Lcu_write (0, 0, lcfg)
+        ; 1, Case.Lcu_write (0, 1, hw poly)
+        ; 2, Case.Lcu_write (0, 3, hw init)
+        ; 2, Case.Instr_write (0, directed_set 1)
+        ; 3, Case.Tx_push (0, 0xA5C3_0F5A)
+        ; 4, Case.Instr_write (0, directed_pull)
+        ; 23, Case.Instr_write (0, mov_isr_crc)
+        ; 24, Case.Instr_write (0, push)
+        ; 26, Case.Rxf_sel 0 ]
+        @ outs
+    }
+;;
+
+(* IN LCU (lcu.md 4.3, autopush 4.3). A right or left ISR, autopush at [thresh]. Staging fills
+   from a NRZ frame of 24 bits on pin 0 (one bit per 32 cycles, RX_EN with CLR), and an 8-bit IN
+   lcu runs every cycle from cycle 40. The bits are not a palindrome per group of 8, so the two
+   directions give different words. *)
+let directed_in_lcu ~right ~thresh : Case.t =
+  let shiftctrl = (if right then 0x000C_0000 else 0x0008_0000) lor (1 lsl 16) lor (thresh lsl 20) in
+  let cfg = directed_cfg ~shiftctrl in
+  let lcfg =
+    lcu_cfg_word ~tx_code:0 ~nrzi_ones:0 ~manch_inv:0 ~tx_diff:0 ~stuff_n:0 ~stuff_same:0
+      ~rx_code:0 ~se0:0 ~crc_dir:0 ~crc_w:32 ~refl:0 ~init_ones:0 ~resync:0 ~idle_bits:0
+  in
+  let bit_of i =
+    let k = i mod 8 in
+    if k = 0 || k = 1 || k = 3 || k = 7 then 1 else 0
+  in
+  let nbits = 24 in
+  let in_lcu8 = Isa.encode (Isa.In { delay_side = 0; source = In_lcu; bit_count = 8 }) in
+  let cycles = 6 + (32 * nbits) + 40 in
+  Case.normalise
+    { Case.num_sms = 1
+    ; lcu = true
+    ; imem = Array.make Case.imem_words 0
+    ; initial = Array.make 4 cfg
+    ; initial_sync = 0
+    ; cycles
+    ; events =
+        [ 0, Case.Lcu_write (0, 0, lcfg)
+        ; 1, Case.Lcu_write (0, 2, 512 lsl 8)
+        ; 2, Case.Instr_write (0, directed_set (8 lor 16)) ]
+        @ List.init nbits (fun j -> 6 + (32 * j), Case.Ext_pins (bit_of j))
+        @ List.init (cycles - 40) (fun k -> 40 + k, Case.Instr_write (0, in_lcu8))
+    }
+;;
+
+let directed_in_autopush_threshold () = directed_in_lcu ~right:true ~thresh:8
+let directed_in_lcu_left_order () = directed_in_lcu ~right:false ~thresh:8
+
+(* Ruling 18 (lcu.md 4.1, engine.md H3): SM_RESTART in the same cycle as a set lcu keeps the set's
+   enables and CLR, and H3 resets the OSR count. [imm] is 16 (CLR only) or 31 (CLR and the four
+   enables). The restart is at cycle 10; coded OUTs run before and after it. *)
+let directed_restart_set ~imm : Case.t =
+  let cfg = directed_cfg ~shiftctrl:0x000C_0000 in
+  let lcfg =
+    lcu_cfg_word ~tx_code:2 ~nrzi_ones:0 ~manch_inv:0 ~tx_diff:0 ~stuff_n:1 ~stuff_same:0
+      ~rx_code:0 ~se0:0 ~crc_dir:0 ~crc_w:8 ~refl:0 ~init_ones:0 ~resync:0 ~idle_bits:0
+  in
+  let outs = List.init 20 (fun k -> 6 + k, Case.Instr_write (0, directed_out)) in
+  Case.normalise
+    { Case.num_sms = 1
+    ; lcu = true
+    ; imem = Array.make Case.imem_words 0
+    ; initial = Array.make 4 cfg
+    ; initial_sync = 0
+    ; cycles = 40
+    ; events =
+        [ 0, Case.Lcu_write (0, 0, lcfg)
+        ; 2, Case.Instr_write (0, directed_set (1 lor 2 lor 4))
+        ; 3, Case.Tx_push (0, 0xAAAA_0F0F)
+        ; 4, Case.Instr_write (0, directed_pull)
+        ; 10, Case.Sm_restart 1
+        ; 10, Case.Instr_write (0, directed_set imm)
+        ; 12, Case.Dbg_sel 8
+        ; 20, Case.Dbg_sel 10 ]
+        @ List.filter (fun (c, _) -> c <> 10) outs
+    }
+;;
+
+(* Ruling 18 (lcu.md 4.4, 4.5): SM_RESTART in the same cycle as a coded OUT. The coded OUT's TX run,
+   CRC and tx_half update stand; H3 resets the OSR count, so the OUTs after the restart stall
+   until a PULL. Manchester coding with CRC_EN and STUFF_EN, restart at cycle 14. *)
+let directed_restart_out () : Case.t =
+  let cfg = directed_cfg ~shiftctrl:0x000C_0000 in
+  let lcfg =
+    lcu_cfg_word ~tx_code:2 ~nrzi_ones:0 ~manch_inv:0 ~tx_diff:0 ~stuff_n:1 ~stuff_same:0
+      ~rx_code:0 ~se0:0 ~crc_dir:0 ~crc_w:8 ~refl:0 ~init_ones:0 ~resync:0 ~idle_bits:0
+  in
+  let outs = List.init 24 (fun k -> 6 + k, Case.Instr_write (0, directed_out)) in
+  Case.normalise
+    { Case.num_sms = 1
+    ; lcu = true
+    ; imem = Array.make Case.imem_words 0
+    ; initial = Array.make 4 cfg
+    ; initial_sync = 0
+    ; cycles = 40
+    ; events =
+        [ 0, Case.Lcu_write (0, 0, lcfg)
+        ; 2, Case.Instr_write (0, directed_set (1 lor 2 lor 4))
+        ; 3, Case.Tx_push (0, 0xAAAA_0F0F)
+        ; 4, Case.Instr_write (0, directed_pull)
+        ; 14, Case.Sm_restart 1
+        ; 16, Case.Dbg_sel 8
+        ; 20, Case.Dbg_sel 10 ]
+        @ List.filter (fun (c, _) -> c <> 14) outs
+        @ [ 14, Case.Instr_write (0, directed_out) ]
     }
 ;;
 

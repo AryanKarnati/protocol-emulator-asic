@@ -27,6 +27,8 @@
   pgsim_mut_b3_set_loses_to_clear
   pgsim_mut_b3_set_loses_txover
   pgsim_mut_lcu_crc_tap
+  pgsim_mut_lcu_crc_dir
+  pgsim_mut_lcu_in_thresh
   pgsim_mut_lcu_stuff_thresh
   pgsim_mut_lcu_nrzi_rx_polarity
   pgsim_mut_lcu_nrzi_tx_polarity

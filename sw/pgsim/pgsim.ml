@@ -5,7 +5,8 @@
    Section numbers are cited next to every rule that is not obvious. Where the datasheet
    is silent or ambiguous, the choice is marked AMBIGUITY and listed in sw/pgsim/README.md.
 
-   Not modelled in this block: LCU (in lcu, mov ..., crc, set lcu raise), the host link,
+   The LCU (block 5, lcu.md) is modelled when the block is created with ~lcu:true; without it
+   its words (in lcu, mov ..., crc, set lcu) are illegal. Not modelled: the host link,
    IO direction and output-only pad rules (DESIGN.md 5), INLINE_OUT_EN / OUT_EN_SEL, EXT
    and PAGE, the pad-level FSTAT/FDEBUG pin-direction details. *)
 
@@ -233,6 +234,8 @@ type lcu =
   ; mutable en : int
   ; mutable poly : int
   ; mutable rxcfg : int
+  ; mutable cut1 : bool (* cut 1 (lcu.md 9): PERIOD 12.4, 17-bit P *)
+  ; mutable cut2 : bool (* cut 2 (lcu.md 9): no Manchester receiver *)
   ; mutable crc : int
   ; mutable tx_run_v : int
   ; mutable tx_run_len : int
@@ -250,7 +253,7 @@ type lcu =
   ; mutable t_cnt : int (* Manchester: cycles since the last accepted edge, 17 bits *)
   ; mutable armed : int
   ; mutable viol : int
-  ; mutable idle : int (* cycles since the last edge, 20 bits *)
+  ; mutable idle : int (* DPLL wraps since the last edge, saturating at 31 (lcu.md ruling 13) *)
   ; mutable stage : int
   ; mutable stage_n : int
   ; mutable err : int
@@ -325,6 +328,8 @@ let lcu_fresh ~init_ones =
   ; en = 0
   ; poly = 0
   ; rxcfg = 0
+  ; cut1 = false
+  ; cut2 = false
   ; crc = 0
   ; tx_run_v = 0
   ; tx_run_len = 0
@@ -351,14 +356,31 @@ let lcu_fresh ~init_ones =
   }
 ;;
 
-let create ?(lcu = false) ?(virtual_pins = true) () =
+(* Coverage counters (lcu.md 4, block 5 lockstep): how often each LCU behaviour is reached in this
+   model, read by the lockstep tests through [cov]. Indices follow [cov_names]. *)
+let cov_names =
+  [| "tx_outs_code0"; "tx_outs_code1"; "tx_outs_code2"; "tx_outs_code3"
+   ; "rx_bits_code0"; "rx_bits_code1"; "rx_bits_code2"; "rx_bits_code3"
+   ; "stuff_sent"; "stuff_removed"; "stuff_error"; "overrun"; "violation"; "idle_rise"; "se0_rise"
+   ; "in_lcu_1_8"; "in_lcu_9_16"; "in_lcu_17_31"; "in_lcu_32"; "in_lcu_autopush"; "clr"
+   ; "dbg_sel_7"; "dbg_sel_8"; "dbg_sel_9"; "dbg_sel_10" |]
+;;
+
+let cov = Array.make (Array.length cov_names) 0
+let cov_incr i = cov.(i) <- cov.(i) + 1
+let cov_prev_idle = Array.make 4 0
+let cov_prev_se0 = Array.make 4 0
+
+let create ?(lcu = false) ?(virtual_pins = true) ?(lcu_cut1 = false) ?(lcu_cut2 = false) () =
+  Array.fill cov_prev_idle 0 4 0;
+  Array.fill cov_prev_se0 0 4 0;
   let cfg = Config.reset in
   let tx_d, rx_d = fifo_depths cfg in
   let sms =
     Array.init 4 (fun index ->
       { index
       ; lcu_on = lcu
-      ; lc = lcu_fresh ~init_ones:false
+      ; lc = { (lcu_fresh ~init_ones:false) with cut1 = lcu_cut1; cut2 = lcu_cut2 }
       ; cfg
       ; enabled = false
       ; pc = 0
@@ -527,19 +549,6 @@ let rev_low n x =
   !r
 ;;
 
-(* Coverage counters (lcu.md 4, block 5 lockstep): how often each LCU behaviour is reached in this
-   model, read by the lockstep tests through [cov]. Indices follow [cov_names]. *)
-let cov_names =
-  [| "tx_code0"; "tx_code1"; "tx_code2"; "tx_code3"
-   ; "rx_code0"; "rx_code1"; "rx_code2"; "rx_code3"
-   ; "stuff_sent"; "stuff_removed"; "stuff_error"; "overrun"; "violation"; "idle_rise"; "se0"
-   ; "in_lcu_1_8"; "in_lcu_9_16"; "in_lcu_17_31"; "in_lcu_32"; "autopush"; "clr"
-   ; "dbg_sel_7"; "dbg_sel_8"; "dbg_sel_9"; "dbg_sel_10" |]
-;;
-
-let cov = Array.make (Array.length cov_names) 0
-let cov_incr i = cov.(i) <- cov.(i) + 1
-let cov_prev_idle = Array.make 4 0
 
 (* One CRC step with data bit [d] (lcu.md 5). *)
 let crc_step lc d =
@@ -575,7 +584,7 @@ let stuff_value lc = if lc_stuff_same lc = 1 then 1 - lc.tx_run_v else 0
 (* A coded line level, written as a raw OUT writes its data (lcu.md 4.4). With TX_DIFF, the
    pin above OUT_BASE gets the complement, replacing what the OUT wrote to it. *)
 let write_coded (c : Config.t) lc (bodyw : pinw) level =
-  if lc.stuff_out then cov_incr 8;
+  if lc.stuff_out && (lc_tx_code lc <> 2 || lc.tx_half = 1) then cov_incr 8;
   add_lvl bodyw (group_mask c.out_base c.out_count) (place c.out_base c.out_count level);
   if lc_tx_diff lc = 1
   then (
@@ -631,7 +640,6 @@ let osr_take sm =
 let coded_out sm ~(bodyw : pinw) : outcome =
   let c = sm.cfg in
   let lc = sm.lc in
-  cov_incr (lc_tx_code lc);
   let same = lc_stuff_same lc in
   let inv = lc_manch_inv lc in
   let due = tx_stuff_due lc in
@@ -728,6 +736,7 @@ let raw_crc_out lc value =
 
 (* Delivery of a decoded RX bit [d] (lcu.md 4.6): unstuff, then CRC, then staging. *)
 let rx_deliver lc d =
+  cov_incr (4 + lc_rx_code lc);
   let stuffing = stuff_active lc in
   let n = lc_stuff_n lc in
   if stuffing && lc.rx_run_len >= n
@@ -758,23 +767,25 @@ let rx_deliver lc d =
    only while RX_EN is set, but [rx_prev_in] always follows the input. *)
 let rx_chain lc ~s =
   let edge = s <> lc.rx_prev_in in
-  if lc_en lc 3 = 1 then cov_incr (4 + lc_rx_code lc);
   if lc_en lc 3 = 1
   then (
     (* The DPLL runs in every RX mode (lcu.md 4.6). NRZ and NRZI decode its samples;
        Manchester discards them and uses its wraps for the idle count. *)
     let per = lc_period lc in
-    let mask21 = (1 lsl 21) - 1 in
+    (* P is 21 bits, 17 under cut 1 (lcu.md 4.6, 9). *)
+    let pmask = if lc.cut1 then (1 lsl 17) - 1 else (1 lsl 21) - 1 in
     let h = per lsr 1 in
     let pe, se = if lc_resync lc = 1 && edge then 0, 0 else lc.p, lc.sampled in
     let sample = se = 0 && pe >= h in
     let se = if sample then 1 else se in
-    let pn = (pe + 16) land mask21 in
+    let pn = (pe + 16) land pmask in
     let wrap = pn >= per in
     let pn, se = if wrap then pn - per, 0 else pn, se in
-    lc.p <- pn land mask21;
+    lc.p <- pn land pmask;
     lc.sampled <- se;
     let rc = lc_rx_code lc in
+    (* Cut 2 (lcu.md 9): RX_CODE 2 decodes exactly as NRZ, so no Manchester branch. *)
+    let rc = if rc = 2 && lc.cut2 then 0 else rc in
     if rc = 2
     then (
       (* Manchester: an accepted edge is a mid-bit edge. *)
@@ -942,7 +953,7 @@ let body sm ins ~src ~synced ~irq_snap ~(bodyw : pinw) ~(setw : int ref) ~(clrw 
          in
          if c.autopush && new_count >= thr_push
          then (
-           cov_incr 19;
+           if source = In_lcu then cov_incr 19;
            Fifo.push sm.rx isr';
            sm.isr <- 0;
            sm.isr_count <- 0)
@@ -958,7 +969,11 @@ let body sm ins ~src ~synced ~irq_snap ~(bodyw : pinw) ~(setw : int ref) ~(clrw 
           | _ -> ());
          done_ ()))
   | Isa.Out { dest = Out_pins; bit_count = 1; _ } when sm.lcu_on && lc_en sm.lc 2 = 1 ->
-    coded_out sm ~bodyw
+    (match coded_out sm ~bodyw with
+     | Done _ as o ->
+       cov_incr (lc_tx_code sm.lc);
+       o
+     | o -> o)
   | Isa.Out { dest; bit_count = n; _ } ->
     if c.autopull && sm.osr_count >= thr_pull
     then (
@@ -1177,7 +1192,7 @@ let lcu_word = function
 let attempt sm ~src ~word ~synced ~irq_snap ~bodyw ~sidew ~setw ~clrw =
   let c = sm.cfg in
   let ins = Isa.decode word in
-  (* The LCU extension words (in lcu, mov ..., crc, set lcu) are not modelled until block 5.
+  (* The LCU extension words (in lcu, mov ..., crc, set lcu) are modelled only with the LCU (block 5).
      They run as a NOP and set ILLEGAL, as reserved words do (R12). *)
   (* With lcu = false the three LCU words stay reserved (R12). *)
   let legal = Isa.is_legal ins && (sm.lcu_on || not (lcu_word ins)) in
@@ -1447,8 +1462,9 @@ let step_ex ?(host = []) t =
   let virt = Array.map (fun sm -> if sm.lcu_on then lcu_virtual_pins sm.lc ~synced else 0) t.sms in
   Array.iteri
     (fun i v ->
-      if v land 1 <> 0 then cov_incr 14;
+      if v land 1 <> 0 && cov_prev_se0.(i) = 0 then cov_incr 14;
       if v land 8 <> 0 && cov_prev_idle.(i) = 0 then cov_incr 13;
+      cov_prev_se0.(i) <- v land 1;
       cov_prev_idle.(i) <- (v lsr 3) land 1)
     virt;
   let irq_snap = t.irq in
@@ -1611,7 +1627,7 @@ let step_ex ?(host = []) t =
           (match reg with
            | 0 -> lc.lcfg <- data land 0xFFFFFF
            | 1 -> lc.poly <- data
-           | 2 -> lc.rxcfg <- data land 0x0FFFFF1F
+           | 2 -> lc.rxcfg <- data land (if lc.cut1 then 0x00FFFF1F else 0x0FFFFF1F)
            | _ -> lc.crc <- data land lc_window lc)
         | _ -> ()))
     t.sms;
@@ -1942,5 +1958,5 @@ let lcu_dbg t i =
 
 (* dbg_word for dbg_sel 7 to 10 (engine.md 3, lcu.md 3): the LCU register words. *)
 let lcu_dbg_word t i sel =
-  if i = 0 && sel >= 7 && sel <= 10 then cov_incr (21 + sel - 7);
+  if sel >= 7 && sel <= 10 then cov_incr (21 + sel - 7);
   if sel >= 7 && sel <= 10 then lcu_reg t i (sel - 7) else 0

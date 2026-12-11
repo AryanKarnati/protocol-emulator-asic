@@ -1,0 +1,30 @@
+[tasks]
+crc5
+crc16
+crc32
+crc15
+crc7
+crc32_l8
+crc32_l16
+
+[options]
+mode bmc
+depth 40
+
+[engines]
+smtbmc boolector
+
+[script]
+crc5: read_verilog -formal -DCRC5 lcu_crc_fixed.v
+crc16: read_verilog -formal -DCRC16 lcu_crc_fixed.v
+crc32: read_verilog -formal -DCRC32 lcu_crc_fixed.v
+crc15: read_verilog -formal -DCRC15 lcu_crc_fixed.v
+crc7: read_verilog -formal -DCRC7 lcu_crc_fixed.v
+crc32_l8: read_verilog -formal -DCRC32 -DMAXL8 lcu_crc_fixed.v
+crc32_l16: read_verilog -formal -DCRC32 -DMAXL16 lcu_crc_fixed.v
+read_verilog -formal lcu.v
+prep -top lcu_crc_fixed
+
+[files]
+build/lcu.v
+lcu_crc_fixed.v
