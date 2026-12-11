@@ -135,7 +135,7 @@ let onehot8 idx en =
   concat_msb (List.rev (List.init 8 (fun k -> en &: (idx ==: c3 k))))
 ;;
 
-let create_with ~lcu (scope : Scope.t) (i : _ I.t) =
+let create_with ?(period_bits = 20) ?(manch_rx = true) ~lcu (scope : Scope.t) (i : _ I.t) =
   let mkr ~width ~reset_to =
     ignore width;
     Reg_spec.override
@@ -476,6 +476,8 @@ let create_with ~lcu (scope : Scope.t) (i : _ I.t) =
     if lcu
     then
       Lcu.hierarchical
+        ~period_bits
+        ~manch_rx
         scope
         { Lcu.I.clk = i.clk
         ; rst_n = i.rst_n
@@ -916,4 +918,9 @@ let create scope i = create_with ~lcu:false scope i
 module Hier = Hierarchy.In_scope (I) (O)
 
 (* The engine as module [sm]. [lcu] adds its line coding unit (lcu.md). *)
-let hierarchical ?(lcu = false) scope i = Hier.hierarchical ~scope ~name:"sm" (create_with ~lcu) i
+let hierarchical ?(lcu = false) ?(period_bits = 20) ?(manch_rx = true) scope i =
+  Hier.hierarchical
+    ~scope
+    ~name:"sm"
+    (fun scope i -> create_with ~period_bits ~manch_rx ~lcu scope i)
+    i

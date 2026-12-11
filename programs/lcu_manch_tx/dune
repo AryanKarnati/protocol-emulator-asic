@@ -1,0 +1,17 @@
+; Checks for lcu_manch_tx (see NOTES.md in this directory). `dune test --root .` runs them.
+; The loopback with lcu_manch_rx, and the trace, are in sw/pgsim/test (test_lcu_programs).
+
+; 1. pgasm assembles lcu_manch_tx.pio to the committed lcu_manch_tx.json.
+(rule
+ (target lcu_manch_tx.actual.json)
+ (deps lcu_manch_tx.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} lcu_manch_tx.pio))))
+
+(rule
+ (alias runtest)
+ (deps lcu_manch_tx.json lcu_manch_tx.actual.json)
+ (action
+  (diff lcu_manch_tx.json lcu_manch_tx.actual.json)))

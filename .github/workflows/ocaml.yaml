@@ -37,3 +37,18 @@ jobs:
           out="$(mktemp)"
           opam exec -- dune exec --display=quiet hw/bin/gen_verilog.exe > "$out"
           diff -u src/polyglot.v "$out"
+
+      - name: Host tests (pytest, with cosim and chip-serve)
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 -m pip install --quiet pytest
+          opam exec -- dune build ./sw/host/cosim/cosim.exe ./sw/pgsim/cli/pgsim_cli.exe
+          # Missing plant or pgsim must fail the job, not skip the tests.
+          test -x _build/default/sw/host/cosim/cosim.exe
+          test -x _build/default/sw/pgsim/cli/pgsim_cli.exe
+          python3 -m pytest -q -rs sw/host/test | tee pytest.out
+          if grep -E "^SKIPPED" pytest.out; then
+            echo "::error::host tests skipped: any skip fails the job"
+            exit 1
+          fi

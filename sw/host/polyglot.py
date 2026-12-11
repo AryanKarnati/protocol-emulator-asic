@@ -124,6 +124,16 @@ PIO_JOIN_TX = 1
 PIO_JOIN_RX = 2
 
 
+def wait_for(cond, idle, what, polls=20000):
+    """Poll cond() until it is true, calling idle() between polls. Raises ChipError after `polls`
+    polls: a host loop never waits forever (a FIFO that never fills is a bug, not a wait)."""
+    for _ in range(polls):
+        if cond():
+            return
+        idle()
+    raise ChipError("%s: not ready after %d polls" % (what, polls))
+
+
 class ChipError(Exception):
     pass
 
@@ -549,6 +559,7 @@ class Chip(object):
         self._loaded = []
         self._used = [0, 0]
         self._sm_force = {}  # SM index -> replay items for forced instructions, in order
+        self._lcu_clr = {}  # SM index -> True once a set lcu with CLR has been forced (ruling 14a)
         self._sms = {}
         self._ctrl_enable = 0
         self._halt_bits = 0  # DBG_CTRL HALT, bit n for SM n (replayed by reload() through the shadow)
@@ -1025,16 +1036,21 @@ class Chip(object):
             | (LCU_CLR if clr else 0)
         )
         self._reg_force(n, LCU_SET_BASE | value)
-        # Replay keeps only the last set lcu, in its place in the list, with its CLR bit. The
+        # Replay keeps only the last set lcu, in its place in the list, with CLR (ruling 14a). The
         # replay runs after the shadowed LCU registers are restored, so a CLR loads the CRC
         # from CRC_INIT_ONES as it did after the original setup. The chip's reset CRC is 0,
         # not CRC_INIT, so dropping CLR would leave the CRC wrong after reload().
+        # Ruling 14a: the replay sets CLR if ANY set lcu on this SM since the reset had CLR,
+        # at the position of the last call.
+        if clr:
+            self._lcu_clr[n] = True
+        replay = value | (LCU_CLR if self._lcu_clr.get(n) else 0)
         items = self._sm_force.get(n, [])
         last = max((i for i, it in enumerate(items) if it[0] == "lcu"), default=None)
         if last is None:
-            self._remember(n, ("lcu", value))
+            self._remember(n, ("lcu", replay))
         else:
-            items[last] = ("lcu", value)
+            items[last] = ("lcu", replay)
             self._sm_force[n] = [it for i, it in enumerate(items) if it[0] != "lcu" or i == last]
 
     def lcu_read(self, n):
@@ -1179,6 +1195,7 @@ class StateMachine(object):
         c._reg_write(base + SM_EXT, h.page)
         c._reg_write(REG_FDEBUG, FDEBUG_SM_FLAGS << n)
         c._sm_force[n] = []
+        c._lcu_clr.pop(n, None)
         start = off + (entry or 0)  # the PC the SM starts at: the program's entry point (pio_sm_init)
         c._reg_force(n, JMP_ALWAYS | start)
         c._remember(n, ("jmp", start))
@@ -1237,6 +1254,14 @@ class StateMachine(object):
 
     def tx_fifo(self):
         return self._c.fifo_levels(self.n)[0]
+
+    def txstall(self):
+        """True if this SM has stalled on an empty TX FIFO since the flag was last cleared (FDEBUG
+        TXSTALL, sticky until written 1)."""
+        return bool((self._c._reg_read(REG_FDEBUG) >> (24 + self.n)) & 1)
+
+    def clear_txstall(self):
+        self._c._reg_write(REG_FDEBUG, 1 << (24 + self.n))
 
     def regs(self):
         b = self._base
@@ -1597,9 +1622,19 @@ class PioSpiTransport(object):
 
 
 class SimTransport(object):
-    """Speaks chip.md section 12 to `pgsim chip-serve` (CPython only)."""
+    """Speaks chip.md section 12 to `pgsim chip-serve` (CPython only).
 
-    def __init__(self, pgsim="pgsim", num_sms=3, imem_depth=64, sck_half=3, cs_setup=4, cs_gap=4):
+    The link timing is in chip-serve clock cycles: sck_half (half the SCK period), cs_setup and
+    cs_gap (the chip-select setup and gap). The minimum supported timing is sck_half 2 with
+    cs_setup 2 and cs_gap 2. Measured: at sck_half 1, cs_setup 1 and cs_gap 1 the chip-ID read
+    fails (it returns 0x282623aa, not 0x504c4754). `pgsim chip-serve` accepts that timing and
+    this class does not check it, so keep the timing at or above the minimum. The defaults
+    (3, 4, 4) are the shipped-chip timing.
+    """
+
+    def __init__(
+        self, pgsim="pgsim", num_sms=3, imem_depth=64, sck_half=3, cs_setup=4, cs_gap=4, lcu=False, loop=False
+    ):
         import subprocess
 
         # The defaults are the shipped chip: 3 SMs and a 64-word IMEM in two pages (HWCFG 0x20400304).
@@ -1612,6 +1647,7 @@ class SimTransport(object):
             str(num_sms),
             "--imem-depth",
             str(imem_depth),
+        ] + (["--lcu"] if lcu else []) + (["--loop"] if loop else []) + [
             "--sck-half",
             str(sck_half),
             "--cs-setup",

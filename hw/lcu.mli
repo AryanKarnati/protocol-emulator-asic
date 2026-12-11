@@ -152,11 +152,21 @@ module O : sig
 end
 
 (** The LCU of one engine. Reads [I], drives [O]; the state is as described above. *)
-val create : Signal.t I.t -> Signal.t O.t
+val create : ?period_bits:int -> ?manch_rx:bool -> Signal.t I.t -> Signal.t O.t
+
+(** The fallback cuts of lcu.md 9, both defaulting to the full LCU. [period_bits] (default 20)
+    is the PERIOD field width of LCU_RXCFG (16 is 12.4 fixed point). [manch_rx] (default
+    true) false removes the Manchester receiver: RX_CODE 2 decodes as NRZ, [viol] is 0 and
+    T is 0. *)
 
 (** The LCU as a submodule named [lcu] inside [scope]'s parent module (used by [Sm]). *)
-val hierarchical : Scope.t -> Signal.t I.t -> Signal.t O.t
+val hierarchical
+  :  ?period_bits:int
+  -> ?manch_rx:bool
+  -> Scope.t
+  -> Signal.t I.t
+  -> Signal.t O.t
 
 (** The LCU alone, as a circuit named [lcu] (gen_verilog lcu). Its ports are the fields of
     [I] and [O] above. *)
-val circuit : unit -> Circuit.t
+val circuit : ?period_bits:int -> ?manch_rx:bool -> unit -> Circuit.t
