@@ -1,0 +1,67 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "eth_udp_tx",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 31,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"lcu": {"LCU_CFG": 1040402, "LCU_POLY": 3988292384, "LCU_RXCFG": 24576},
+			"instructions": [
+				{"hex": "E083", "instruction": "set    pindirs, 3"},
+				{"hex": "E065", "instruction": "set    lcu, 5"},
+				{"hex": "A02B", "instruction": "mov    x, ~null"},
+				{"hex": "8080", "instruction": "pull   noblock"},
+				{"hex": "A047", "instruction": "mov    y, osr"},
+				{"hex": "00B1", "instruction": "jmp    x != y, 17"},
+				{"hex": "E501", "instruction": "set    pins, 1                [5]"},
+				{"hex": "E000", "instruction": "set    pins, 0"},
+				{"hex": "E05D", "instruction": "set    y, 29"},
+				{"hex": "A0C2", "instruction": "mov    isr, y"},
+				{"hex": "E03F", "instruction": "set    x, 31"},
+				{"hex": "FF5F", "instruction": "set    y, 31                  [31]"},
+				{"hex": "1F8C", "instruction": "jmp    y--, 12                [31]"},
+				{"hex": "004B", "instruction": "jmp    x--, 11"},
+				{"hex": "A046", "instruction": "mov    y, isr"},
+				{"hex": "0089", "instruction": "jmp    y--, 9"},
+				{"hex": "0006", "instruction": "jmp    6"},
+				{"hex": "6040", "instruction": "out    y, 32"},
+				{"hex": "6201", "instruction": "out    pins, 1                [2]"},
+				{"hex": "6001", "instruction": "out    pins, 1"},
+				{"hex": "0192", "instruction": "jmp    y--, 18                [1]"},
+				{"hex": "6201", "instruction": "out    pins, 1                [2]"},
+				{"hex": "6001", "instruction": "out    pins, 1"},
+				{"hex": "A0EC", "instruction": "mov    osr, ~crc"},
+				{"hex": "E05F", "instruction": "set    y, 31"},
+				{"hex": "6201", "instruction": "out    pins, 1                [2]"},
+				{"hex": "6001", "instruction": "out    pins, 1"},
+				{"hex": "0199", "instruction": "jmp    y--, 25                [1]"},
+				{"hex": "E000", "instruction": "set    pins, 0"},
+				{"hex": "FF50", "instruction": "set    y, 16                  [31]"},
+				{"hex": "1F9E", "instruction": "jmp    y--, 30                [31]"},
+				{"hex": "0002", "instruction": "jmp    2"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

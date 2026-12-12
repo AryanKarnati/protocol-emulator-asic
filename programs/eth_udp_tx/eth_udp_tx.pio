@@ -1,0 +1,74 @@
+; eth_udp_tx: 10BASE-T transmitter for one SM (own program). See NOTES.md for the FIFO format,
+; the pins, the timing and the limits.
+;
+; Line: Manchester, IEEE 802.3 polarity (MANCH_INV 0: a 1 is low then high), 10 Mbit/s at a
+; 60 MHz clock, so 6 cycles per bit and 3 per half-bit. The differential pair is TD+ on pin 6
+; (uio[6]) and TD- on pin 7 (uio[7]). TX_DIFF makes pin 7 the complement of the coded level.
+; Idle (TP_IDL) is both pins low, written with set pins, which bypasses the LCU. A normal link
+; pulse is TD+ high and TD- low for 100 ns (6 cycles), about every 16 ms while idle.
+; CRC: CRC-32/ISO-HDLC, reflected, init ones, final XOR by ~crc (zlib.crc32 compatible).
+;
+; The CRC runs over the whole coded stream, preamble included. The host presets LCU_CRC so that
+; the CRC is at its initial value when the first frame bit is coded. That makes the preamble and
+; SFD invisible to the CRC, with no set lcu in the middle of the frame (a set would cost a cycle).
+;
+; Bit slot (6 cycles): out (3 cycles: the first half, which peeks), out (1 cycle: the second half,
+; which consumes), and jmp with delay 1 (2 cycles). A pin write holds until the next write, so
+; each half-bit lasts 3 cycles. The stream's last bit and the FCS are straight-line code, so no
+; half-bit is stretched at the boundaries: after the last stream bit's second half come mov osr
+; (the CRC is final by then) and set y, which fill the 2 cycles the half-bit needs.
+;
+; Stream: the TX FIFO holds one header word, then the stream packed 4 bytes per word, first byte in
+; [7:0]. Header = number of stream bits - 2 (32 bits; the upper bits are 0). The stream is the 8
+; preamble and SFD bytes, then the frame from the destination MAC to the end of the payload. The
+; FCS is added by the program. The OSR refills by autopull at 32 bits.
+;
+; Pins: OUT_BASE 6, OUT_COUNT 1, TX_DIFF 1, SET_BASE 6, SET_COUNT 2. The host sets these.
+; X is the "no frame" value that pull noblock copies from an empty FIFO (look), and the countdown's
+; outer count. Y is the stream loop count, the countdown's inner count and the FCS loop count.
+; ISR holds the countdown's middle count between blocks (cnt stores it, post reads it).
+
+.program eth_udp_tx
+.lcu tx=manchester manch_inv=0 tx_diff=1 crc_poly=0x04C11DB7 crc_width=32 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=tx clock=60M bitrate=10M
+
+    set pindirs, 3          ; TD+ and TD- outputs (SET base 6, count 2)
+    set lcu, 5              ; CRC_EN and TXCODE_EN, no CLR (the host presets LCU_CRC)
+look:                       ; the next header, if any
+    mov x, ~null            ; X = all ones: the "no frame" value of pull noblock
+    pull noblock
+    mov y, osr
+    jmp x!=y frame
+idle:                       ; a normal link pulse, then the countdown
+    set pins, 1 [5]        ; TD+ high, TD- low: 6 cycles = 100 ns
+    set pins, 0
+    set y, 29               ; 30 countdown blocks of about 32 * 1056 cycles, about 16.2 ms
+cnt:
+    mov isr, y
+    set x, 31
+cnt_l2:
+    set y, 31 [31]
+cnt_l1:
+    jmp y-- cnt_l1 [31]
+    jmp x-- cnt_l2
+    mov y, isr              ; the block is done: count the middle counter down
+    jmp y-- cnt
+    jmp idle                ; 16 ms are over: send the next link pulse
+frame:                      ; the OSR holds the header
+    out y, 32               ; Y = stream bits - 2
+bits:
+    out pins, 1 [2]         ; first half (peeks the bit)
+    out pins, 1             ; second half (consumes the bit, feeds the CRC)
+    jmp y-- bits [1]
+    out pins, 1 [2]         ; the last stream bit, straight-line (no jump in its slot)
+    out pins, 1
+    mov osr, ~crc          ; the CRC is final after the last bit's second half
+    set y, 31
+fcs:
+    out pins, 1 [2]
+    out pins, 1
+    jmp y-- fcs [1]
+    set pins, 0             ; TP_IDL after the last bit
+    set y, 16 [31]          ; interframe gap: 96 bit times (9.6 us) from TP_IDL
+gap:
+    jmp y-- gap [31]
+    jmp look
