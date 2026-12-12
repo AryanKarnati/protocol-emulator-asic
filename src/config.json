@@ -61,7 +61,7 @@
   "FP_SIZING": "absolute",
 
   "GRT_ALLOW_CONGESTION": 0,
-  "GRT_ADJUSTMENT": 0.15,
+  "GRT_ADJUSTMENT": 0.12,
 
   "//": "Timing (block 3 gate, 2026-12-05, DESIGN 15): physical timing optimisation. Without it the",
   "//": "resizer left weak cells driving long wires and even the typical corner failed at 60 MHz.",
