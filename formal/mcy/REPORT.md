@@ -125,13 +125,27 @@ Survivors (both benches PASS): 66 of 200 (33.0%).
 | cnot0 | 19 | 11 | 8 |
 | cnot1 | 19 | 12 | 7 |
 
-**Equivalence on the 66 survivors (lcu level, then sm level).** The lcu-level miters used zero initial state. That is not the reset state (three lcu flops reset to 1), so the lcu-level verdicts below are bounded checks from zero state. The coordinator's checker re-ran 12 mutants from reset (bounded 25, plus induction) and agrees with the counts below.
+**Equivalence on the 66 survivors (lcu level, unbounded).** The earlier equivalence verdicts in this block are void, and the bounded checks built on the same miter flow are void too. Two faults in that flow. First, the miter's assertion compared only six lcu outputs (`in_val`, `dm`, `level`, `coded`, `no_shift`, `stuff_out`), so `crc`, `vpins`, `cfg_rd` and the debug words were never compared. Second, `opt_merge` and `opt_clean` reduced the assertion to a tautology (`in_out_data0 === in_out_data0`) and removed about 48 flops. So every "PROVED" and every bounded result from that flow proved nothing. The zero-state wording is withdrawn as well.
 
-Induction verdicts are withdrawn. The positive control, mutant 6 (a cocotb-observable difference: the cocotb payload assertion fails on the real chip), was reported PROVED equivalent by k-induction at both lcu and sm level. So the k-induction runs in this block do not establish equivalence, and the "equivalent" class below rests on bounded checks only.
+Cause, shown on mutant 6 (the cocotb-observable positive control): its pair file does carry the change (`assign _543 = clr ? 32'd536870912 : _542`, against `32'd0` in the gold copy), and the two modules have distinct names. The miter then compared nothing that differs, so it reported equivalence. The first real difference is on `dbg_stage` after CLR at step 2, which the replacement harness reports.
 
-- Lcu level, bounded 40 cycles from zero state: 59 mutants show no difference. 7 show a difference within 40 cycles (9, 36, 69, 98, 111, 133, 171).
-- Sm level, bounded 40 cycles from reset (`in_rst_n` low at step 1, step-1 outputs excluded because they depend on the free initial state, other registers free): the 7 lcu-differing mutants show no difference within 40 cycles. The earlier sm-level DIFFERS for 9, 98 and 171 were step-1 artifacts on the debug output `dbg_t`.
-- Bounded depth is too shallow for some cocotb-observable differences. Mutant 6 shows no difference at depth 40 (lcu and sm, from reset), or at depth 140 (lcu, zero state). Its chip-level difference needs about 30 staged bits, roughly 120 cycles. The sm miter at depth 130 ran out of memory at 2.4 GB.
+Replacement harness (`eq/genwrap.py`, `eq/pdrrun.py`, `eq/pdrrun_nd.py`, `eq/smpdr.py`): gold and mutant lcu copies share inputs, every output is XOR-compared, and the assertion holds from step 2 on. Both copies start from a common zero state (`zinit`), with reset asserted at step 1 so the three reset-to-1 flops take their reset values. The checker is SBY with `abc pdr`, which is unbounded. The debug-excluded variant drops the `dbg_*` outputs from the comparison.
+
+Negative controls: all 19 killed mutants FAIL with a counterexample, on both the all-output and the debug-excluded comparison. They are the nine cocotb kills (6, 22, 62, 92, 96, 112, 124, 129, 155) and ten lockstep kills drawn at random (66, 80, 100, 101, 109, 128, 167, 180, 183, 185; `random.seed(20261213)`).
+
+Results for the 66 both-survivors, unbounded from reset:
+
+| Result | Count | Mutants |
+|---|---|---|
+| PROVED equivalent on every lcu output | 11 | 20, 52, 90, 118, 120, 123, 145, 166, 171, 182, 190 |
+| PROVED equivalent on every non-debug lcu output; differs only on a `dbg_*` output | 3 | 9, 61, 98 |
+| FAIL: differs on a non-debug lcu output | 52 | the rest, including 133 |
+
+The `dbg_*` outputs reach the SM only as the `lcu_flags/stage/p/t/i` bundle and then the chip's `dbg_lcu_*` ports (`src/polyglot.v`, SM instance near line 6097). `docs/chip.md` §8.1 has no host register for them, so the host bus cannot read them. Whether the chip pins expose them was not checked. A difference on a debug output alone does not show the mutant is chip-observable. The 3 mutants are reported as not reaching any non-debug lcu output.
+
+The 52 non-debug differences are not classified further. Sm-level PDR on mutant 133 hit its 25-minute limit without a verdict, so the sm-level question (masked inside the SM, or reaching a pin or host read) is open for all 52. Sm-level BMC from reset reaches only depth 40 in practice; depth 130 ran out of memory at 2.4 GB.
+
+The earlier sm-level results are withdrawn: the sm-level DIFFERS for 9, 98 and 171 were step-1 artifacts on `dbg_t`, and the sm-level "no difference within 40 cycles" results rest on the void miter flow.
 
 Final classification of the 200 mutants:
 
@@ -139,12 +153,13 @@ Final classification of the 200 mutants:
 |---|---|---|
 | Killed by lockstep | 125 | all except the 75 survivors |
 | Killed by cocotb (among the 75 survivors) | 9 | 6, 22, 62, 92, 96, 112, 124, 129, 155 |
-| Survives both benches; differs at lcu level within 40 cycles; no difference at sm level within 40 cycles from reset | 7 | 9, 36, 69, 98, 111, 133, 171 |
-| Survives both benches; no difference at lcu level within 40 cycles from zero state | 59 | the rest; equivalence not established |
+| Survives both benches; PROVED equivalent on every lcu output | 11 | 20, 52, 90, 118, 120, 123, 145, 166, 171, 182, 190 |
+| Survives both benches; equivalent on every non-debug lcu output; differs on a `dbg_*` output only | 3 | 9, 61, 98 |
+| Survives both benches; differs on a non-debug lcu output; sm-level and chip-level observability not established | 52 | the rest, including 133 |
 
-The seven lcu-differing survivors are not shown chip-observable, and not shown unobservable. Mutant 133 (an inverter on bit 24 of `in_val` when `in_right` is 1, in `sm_1.lcu`) was run as chip-level stimulus on the cut netlist through the host link only. On SM1 (block 0x240) the program is `in lcu, n` after an LCU RX stream of NRZ bits on pin 16, with IN_SHIFTDIR right and left, then `DBG_ISR` is read. Gold and mutant read the same value in each run: right, n = 25: `0xAAAAAA00`; left, n = 25: `0x00555555`. Runs on SM0 with n = 28, left and right, also match. The SM datapath in the RTL takes `shift_b_out`, not the LCU word, when IN_SHIFTDIR is right, which may explain the right-shift result; the left-shift result is not traced. No other lcu-differing survivor was run at chip level.
+Killed total: 134 of 200. Survivor total: 11 + 3 + 52 = 66.
 
-Earlier wording called 133 a real test gap. That is withdrawn. The lcu-level difference is real, but no chip-level observability has been shown.
+Mutant 133 (an inverter on bit 24 of `in_val` when `in_right` is 1, in `sm_1.lcu`) was run as chip-level stimulus on the cut netlist through the host link only. On SM1 (block 0x240) the program is `in lcu, n` after an LCU RX stream of NRZ bits on pin 16, with IN_SHIFTDIR right and left, then `DBG_ISR` is read. Gold and mutant read the same value in each run: right, n = 25: `0xAAAAAA00`; left, n = 25: `0x00555555`. Runs on SM0 with n = 28, left and right, also match. The SM datapath in the RTL takes `shift_b_out`, not the LCU word, when IN_SHIFTDIR is right, which may explain the right-shift result; the left-shift result is not traced. The earlier "real test gap" wording for 133 is withdrawn. The lcu-level difference is real, but no chip-level observability has been shown.
 
 Provenance of the lockstep verdicts. The 200 per-mutant lockstep verdicts survive only as the summary in `build/full200.log` (125 strict kills, 75 survivors, 0 ABORT, 0 errors) and the survivor rows of `build/summary.txt`. `build/project` has no database, and `build/lockstep_cases.log` lost the mutant ids. `build/bench_verdicts.txt` (indices 2 to 201) was reconstructed from `summary.txt` and the cocotb job logs. Next time, keep `mcy list --details` or an id-to-verdict file with the run.
 
