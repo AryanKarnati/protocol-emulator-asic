@@ -1,9 +1,13 @@
 [options]
 size 300
+seed 20261211
+select *lcu*/w:*
 tags KILLED KILLED_COCOTB KILLED_LOCKSTEP KILLED_BOTH ABORT SURVIVED ERRORS
 
 [script]
 read_verilog -sv chip_3_64.v
+hierarchy -top chip
+uniquify
 prep -top chip
 
 [files]
