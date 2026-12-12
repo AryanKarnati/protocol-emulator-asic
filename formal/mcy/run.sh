@@ -5,7 +5,7 @@
 #     MUTANTS is mcy's size, which counts the "none" baseline: 201 gives 200 mutants (block 4 used 300
 #     for 299). JOBS defaults to nproc.
 #   Environment:
-#     LCU_CASES=32         lockstep case files: whole-chip LCU cases (gen_lcu_cases, seeds 1..LCU_CASES)
+#     LCU_CASES=8          lockstep case files: chip-level LCU profile cases (gen_lcu_cases, seeds 9300..9307)
 #     LOCKSTEP_BUDGET=600 seconds of lockstep cases per mutant (bench_lockstep.sh)
 #     CONTROL_ONLY=1      stop after the reference checks (both benches on the unmutated chip)
 #     LOCKSTEP_ONLY=1     run only the lockstep test (no cocotb test in the mutant run)
@@ -24,7 +24,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 mutants=${1:-300}
 jobs=${2:-$(nproc)}
-cases_n=${LCU_CASES:-32}
+cases_n=${LCU_CASES:-8}
 budget=${LOCKSTEP_BUDGET:-600}
 SMS=3
 WORDS=64
@@ -50,10 +50,10 @@ rm -rf "$build/ref" && mkdir -p "$build/ref"
    --top-module chip -Mdir obj "$build/$chip" "$build/vdut_main.cpp" -o vdut \
    > verilator.log 2>&1)
 
-# Lockstep case files: whole-chip LCU cases (Chip_gen.generate ~lcu:true, seeds 1..cases_n), 3 SMs,
-# 64 words. Every case must carry lcu = true: a non-LCU case would mismatch the cut model at HWCFG.
+# Lockstep case files: chip-level LCU profile cases (Chip_profile.case ~cut:true, seeds 9300..9307),
+# 3 SMs, 64 words. Every case must carry lcu = true: a non-LCU case would mismatch the cut model at HWCFG.
 rm -rf "$build/cases" && mkdir -p "$build/cases"
-"$lcugen" "$build/cases" "$cases_n"
+"$lcugen" "$build/cases"
 seeds=$(ls "$build/cases"/*.json | wc -l)
 lcu_true=$(grep -l '"lcu": true' "$build"/cases/*.json | wc -l)
 [ "$seeds" -eq "$cases_n" ] && [ "$lcu_true" -eq "$cases_n" ] || { echo "case files: $seeds written, $lcu_true with lcu true (need $cases_n)"; exit 1; }

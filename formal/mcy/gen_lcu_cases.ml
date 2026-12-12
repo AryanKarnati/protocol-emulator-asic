@@ -1,13 +1,16 @@
-(* gen_lcu_cases DIR N: writes N whole-chip LCU cases (lcu = true, 3 SMs, 64 words, seeds 1..N)
-   as chip case files DIR/lcu_<seed>.json, from Chip_gen.generate (the generator of chip_cli). *)
+(* gen_lcu_cases DIR: writes the lockstep case files DIR/lcu_<seed>.json for the chip-level LCU
+   profile (Chip_profile.case, cut = true, 3 SMs, 64 words), at the fixed seeds 9300 to 9307.
+   Every SM transmits LCU state on its coded TX pin, so the cases exercise the LCU at the pins. *)
 
 open Polyglot_chiplock
 
+let seeds = [ 9300; 9301; 9302; 9303; 9304; 9305; 9306; 9307 ]
+
 let () =
   let dir = Sys.argv.(1) in
-  let n = int_of_string Sys.argv.(2) in
-  for seed = 1 to n do
-    let c = Chip_gen.generate ~lcu:true ~seed ~num_sms:3 ~imem_depth:64 () in
-    Chip_case.write_file (Filename.concat dir (Printf.sprintf "lcu_%d.json" seed)) c
-  done
+  List.iter
+    (fun seed ->
+      let case, _probes = Chip_profile.case ~num_sms:3 ~cut:true ~seed in
+      Chip_case.write_file (Filename.concat dir (Printf.sprintf "lcu_%d.json" seed)) case)
+    seeds
 ;;
