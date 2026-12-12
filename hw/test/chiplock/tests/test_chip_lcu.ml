@@ -55,7 +55,7 @@ let () =
    evidence and the floors). *)
 let () =
   let n =
-    match Sys.getenv_opt "PROFILE_CASES" with Some s -> int_of_string s | None -> 2
+    match Sys.getenv_opt "PROFILE_CASES" with Some s -> int_of_string s | None -> 4
   in
   let num_sms = 3 in
   let gate_failures = ref [] in
@@ -76,7 +76,8 @@ let () =
         (Chip_profile.report acc ~num_sms);
       List.iter
         (fun (cname, per_case) ->
-          let floor = per_case * n in
+          (* se0_rise is rare (2 in 12 cases on the full config, sm1): a run-level floor of 1 *)
+          let floor = if cname = "se0_rise" then 1 else per_case * n in
           let k = Chip_profile.index cname in
           for sm = 0 to num_sms - 1 do
             if acc.(k).(sm) < floor

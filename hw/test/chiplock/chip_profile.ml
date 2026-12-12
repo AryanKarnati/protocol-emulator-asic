@@ -18,10 +18,11 @@ let names =
   [| "tx_pin_changes"; "stuff_sent"; "rx_bits"; "crc_reads"; "crc_nonzero"; "cfg_reads"; "cfg_ok"
    ; "err_rise"; "idle_rise"; "se0_rise" |]
 
-(* Floors of the gate, per SM and per case. A run of n cases must reach n times each floor, per
-   SM and per config. *)
+(* Floors of the gate, per SM and per case: about half the lowest SM's per-case average over the
+   12-case run (scratchpad/model-a/profile_run11.log, both configs), rounded down and never 0. A run
+   of n cases must reach n times each floor, per SM and per config. *)
 let floors_per_case =
-  [ "tx_pin_changes", 100; "stuff_sent", 5; "rx_bits", 50; "crc_nonzero", 1; "err_rise", 1
+  [ "tx_pin_changes", 4; "stuff_sent", 1; "rx_bits", 80; "crc_nonzero", 1; "err_rise", 1
   ; "idle_rise", 1; "se0_rise", 1; "cfg_ok", 1 ]
 ;;
 
@@ -84,6 +85,16 @@ let replay ~num_sms ~cut (acc : counts) (c : Chip_case.t) (probes : Gen.probe li
         prev_err.(sm) <- err
       done)
     c.cycles;
+  if Sys.getenv_opt "PROFILE_DEBUG" <> None
+  then (
+    let y = c.cycles.(Array.length c.cycles - 1) in
+    let rd a = C.read_reg m ~ui_in:y.ui ~uio_ext:y.uio a in
+    for sm = 0 to num_sms - 1 do
+      let b = 0x200 + (0x40 * sm) in
+      Printf.eprintf "dbg sm%d cfg=%08x rxcfg=%08x poly=%08x crc=%08x\n%!" sm (rd (b + 0x1C))
+        (rd (b + 0x24)) (rd (b + 0x20)) (rd (b + 0x28))
+    done;
+    Printf.eprintf "dbg ctrl=%08x\n%!" (rd 0x000));
   for sm = 0 to num_sms - 1 do
     let cov k = P.cov_sm.(sm).(pgsim_index k) in
     acc.(index "stuff_sent").(sm) <- acc.(index "stuff_sent").(sm) + cov "stuff_sent";

@@ -478,7 +478,8 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       (* TX SMs cycle through all three TX codes across their four TX cases, and send CRC_DIR 0
          (the raw OUT feeds the TX CRC) *)
       let tx_code = (seed + sm) mod 3 in
-      let crc_dir = 0 in
+      (* CRC_DIR alternates per case (0 TX, 1 RX), so both the TX and the RX CRC reach the line *)
+      let crc_dir = seed mod 2 in
       let cfg =
         Polyglot_lockstep.Gen.lcu_cfg_word ~tx_code ~nrzi_ones:nrzi.(sm) ~manch_inv:inv.(sm) ~tx_diff:0
           ~stuff_n:stuff_n.(sm) ~stuff_same:same.(sm) ~rx_code:rx_code.(sm) ~se0:0 ~crc_dir
@@ -534,11 +535,18 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       |]
     in
     Array.iteri (fun k w -> write_op (0x100 + (4 * k)) w) prog;
+    (* The random prefix may have halted SMs (DBG_CTRL) or left an SM on IMEM page 1 (SMn_EXT, see
+       above), where the profile's program is not. Clear both, and the enables, before the setup. *)
+    write_op 0x060 0;
+    write_op 0x008 0;
     for sm = 0 to num_sms - 1 do
       let b = base sm in
+      write_op (b + 0x18) 0;
       write_op b (0x10000 lor 0);
       write_op (b + 4) 0x1F000;
-      write_op (b + 8) 0x000C_0000;
+      (* autopush of the IN side at 8 bits (SHIFTCTRL bit 16, threshold [24:20] = 8), so the IN
+         threshold is hit exactly (lcu_in_thresh) *)
+      write_op (b + 8) 0x008D_0000;
       write_op (b + 0x14) ((24 lsl 15) lor (1 lsl 20) lor (8 + sm))
     done;
     write_op 0x008 ((1 lsl num_sms) - 1);
@@ -561,6 +569,15 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
           Polyglot_lockstep.Gen.lcu_frame_encode ~code:(stim_code rx_code.(sm)) ~nrzi_ones:nrzi.(sm)
             ~manch_inv:inv.(sm) ~stuff_n:(if stuff_on then stuff_n.(sm) else 0) ~stuff_same:same.(sm)
           (Array.to_list bits)
+        in
+        (* Manchester violations (full config, RX_CODE 2): in a third of the frames one bit has no
+           mid-bit transition *)
+        let segs =
+          if (not cut) && rx_code.(sm) = 2 && chance 0.33
+          then (
+            let k = rint (max 1 (List.length segs)) in
+            List.mapi (fun i sub -> match sub with [ a; _ ] when i = k -> [ a; a ] | _ -> sub) segs)
+          else segs
         in
         let e =
           Polyglot_lockstep.Gen.lcu_frame_events ~pin:sm ~per16:per16.(sm) ~start:1
@@ -636,8 +653,13 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
         (* a forced set lcu on one SM (SMn INSTR, chip.md 8.2), with or without CLR, at a random
            point of the run *)
         let sm = sm_rand () in
+        (* STUFF_EN is drawn again here, so it can go off and on mid-run with runs pending
+           (lcu_tx_run_gate); the TXCODE_EN, CRC_EN and RX_EN enables stay on *)
         write_op (base sm + 0x10)
-          (ins (Isa.Set { delay_side = 0; dest = Set_lcu; data = (if chance 0.5 then 16 else 0) lor enables })))
+          (ins
+             (Isa.Set
+                { delay_side = 0; dest = Set_lcu
+                ; data = (if chance 0.5 then 16 else 0) lor 13 lor (if chance 0.5 then 2 else 0) })))
       else if r < 62
       then host_read (sm_rand ())
       else if r < 68
