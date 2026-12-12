@@ -1,6 +1,6 @@
-; The mutation run's tools (formal/mcy/README in REPORT.md): the chip netlist generator and
-; the Verilator lockstep replayer. The replayer compares the pgsim chip model with a child
-; process that runs the Verilator model of the netlist (vdut, built by run.sh).
+; The mutation run's tools (formal/mcy/README in REPORT.md): the chip netlist generator, the
+; Verilator lockstep replayer, and the LCU case generator. The replayer compares the pgsim chip
+; model with a child process that runs the Verilator model of the netlist (vdut, built by run.sh).
 
 (executable
  (name gen_chip)
@@ -11,3 +11,8 @@
  (name vlock)
  (modules vlock)
  (libraries polyglot_chiplock yojson unix))
+
+(executable
+ (name gen_lcu_cases)
+ (modules gen_lcu_cases)
+ (libraries polyglot_chiplock))

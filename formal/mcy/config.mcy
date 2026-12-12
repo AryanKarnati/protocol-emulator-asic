@@ -1,9 +1,16 @@
 [options]
 size 300
+seed 20261211
+select a:src=lcuinst_*
 tags KILLED KILLED_COCOTB KILLED_LOCKSTEP KILLED_BOTH ABORT SURVIVED ERRORS
 
 [script]
 read_verilog -sv chip_3_64.v
+hierarchy -top chip
+uniquify
+setattr -set src "lcuinst_sm0" chip.pio_block.sm_0.lcu/*
+setattr -set src "lcuinst_sm" chip.pio_block.sm.lcu/*
+setattr -set src "lcuinst_sm1" chip.pio_block.sm_1.lcu/*
 prep -top chip
 
 [files]
