@@ -89,6 +89,11 @@ def drive_idle(dut):
     dut.fdebug_set.value = 0  # block 3 (engine.md 3)
     dut.halt.value = 0  # block 4 (engine.md 3): undriven, HALT is X and so are the outputs
     dut.step.value = 0
+    # block 5 (lcu.md ruling 1): the shared LCU write port. Undriven, it is X, and the absent
+    # engines' zero outputs (a self-XOR of their inputs) go X with it; in the chip it is driven.
+    dut.lcu_write.value = 0
+    dut.lcu_reg.value = 0
+    dut.lcu_wdata.value = 0
     dut.dbg_sel.value = 0
     dut.txf_push.value = 0
     dut.rxf_pop.value = 0
