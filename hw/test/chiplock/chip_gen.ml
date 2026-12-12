@@ -463,15 +463,22 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       (per16.(sm) lsl 8) lor (16 + sm)
     in
     let base sm = 0x200 + (0x40 * sm) in
+    (* Roles, rotated with the seed and the SM, so that across 12 consecutive seeds every SM takes
+       every role four times: 0 TX (coded OUT from a host-fed FIFO), 1 RX (frames on its pin, host
+       reads of LCU_CRC), 2 mixed (register writes and random host operations). STUFF_EN is on in
+       two cases of three; the program is shared, so the enables are per case. *)
+    let role = Array.init num_sms (fun sm -> (seed + sm) mod 3) in
+    let stuff_on = seed mod 3 <> 0 in
     for sm = 0 to num_sms - 1 do
       rx_code.(sm) <- (seed / 3 + sm) mod 3;
       nrzi.(sm) <- rint 2;
       inv.(sm) <- rint 2;
-      stuff_n.(sm) <- 1 + rint 6;
+      stuff_n.(sm) <- (if role.(sm) = 0 then 1 + rint 2 else 1 + rint 6);
       same.(sm) <- rint 2;
-      (* the classes rotate with the seed and the SM, so every class recurs across cases *)
-      let tx_code = (seed + sm) mod 3 in
-      let crc_dir = rint 2 in
+      (* TX SMs cycle through all three TX codes across their four TX cases, and send CRC_DIR 0
+         (the raw OUT feeds the TX CRC) *)
+      let tx_code = if role.(sm) = 0 then ((seed / 3) + sm) mod 3 else (seed + sm) mod 3 in
+      let crc_dir = if role.(sm) = 0 then 0 else rint 2 in
       let cfg =
         Polyglot_lockstep.Gen.lcu_cfg_word ~tx_code ~nrzi_ones:nrzi.(sm) ~manch_inv:inv.(sm) ~tx_diff:0
           ~stuff_n:stuff_n.(sm) ~stuff_same:same.(sm) ~rx_code:rx_code.(sm) ~se0:0 ~crc_dir
@@ -491,18 +498,19 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     let ins = Isa.encode in
     (* CLR with the enables first, so the CRC is at its init value at the start of each frame
        and holds the frame's bits for the rest of the loop (where the host reads it). *)
+    let enables = 13 lor if stuff_on then 2 else 0 in
     let prog =
-      [| ins (Isa.Set { delay_side = 0; dest = Set_lcu; data = 16 lor 15 })
+      [| ins (Isa.Set { delay_side = 0; dest = Set_lcu; data = 16 lor enables })
        ; ins (Isa.Pull { delay_side = 0; if_empty = false; block = true })
        ; ins (Isa.Set { delay_side = 0; dest = Set_x; data = 7 })
        ; ins (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 })
        ; ins (Isa.Jmp { delay_side = 0; cond = X_dec; addr = 3 })
-       ; ins (Isa.Set { delay_side = 0; dest = Set_lcu; data = 15 })
+       ; ins (Isa.Set { delay_side = 0; dest = Set_lcu; data = enables })
        ; ins (Isa.In { delay_side = 0; source = In_lcu; bit_count = 8 })
        ; ins (Isa.Push { delay_side = 0; if_full = false; block = true })
        ; ins (Isa.Mov { delay_side = 0; dest = Mov_isr; op = Op_none; source = Ms_crc })
        ; ins (Isa.Push { delay_side = 0; if_full = false; block = true })
-       ; ins (Isa.Jmp { delay_side = 0; cond = Always; addr = 0 })
+       ; ins (Isa.Jmp { delay_side = 0; cond = Always; addr = 1 })
       |]
     in
     Array.iteri (fun k w -> write_op (0x100 + (4 * k)) w) prog;
@@ -531,7 +539,8 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
           done);
         let idle, segs =
           Polyglot_lockstep.Gen.lcu_frame_encode ~code:(stim_code rx_code.(sm)) ~nrzi_ones:nrzi.(sm)
-            ~manch_inv:inv.(sm) ~stuff_n:stuff_n.(sm) ~stuff_same:same.(sm) (Array.to_list bits)
+            ~manch_inv:inv.(sm) ~stuff_n:(if stuff_on then stuff_n.(sm) else 0) ~stuff_same:same.(sm)
+          (Array.to_list bits)
         in
         let e =
           Polyglot_lockstep.Gen.lcu_frame_events ~pin:sm ~per16:per16.(sm) ~start:1
@@ -578,7 +587,35 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     in
     let target_len = 4000 in
     let start = len () in
+    let tx_word () = match rint 4 with 0 -> 0 | 1 -> 0xFFFF_FFFF | 2 -> 0x0000_FFFF | _ -> r32 () in
+    let crc_probe sm =
+      let b = base sm in
+      probe sm (Crc_read { addr = b + 0x28; init = hw sm ((1 lsl w_of.(sm)) - 1) });
+      read_op ~fixed:false (b + 0x28) 1
+    in
+    (* Per-iteration traffic of the roles: a TX SM gets one FIFO word and a CRC read each
+       iteration, so the FIFO stays fed and the CRC is read while bits are going out; an RX SM
+       gets a frame window (half the time) and a CRC read. *)
+    let role_steps () =
+      if Array.exists (fun r -> r = 1) role && chance 0.5 then rx_window ();
+      for sm = 0 to num_sms - 1 do
+        match role.(sm) with
+        | 0 ->
+          (* two TX words per step: an RX window takes about a thousand cycles of the case, so
+             a single word per step would starve the TX line. The program pushes two words per TX
+             word (the ISR and the CRC), and a full RX FIFO would block the push, so the host pops
+             both of them. *)
+          write_words ~fixed:false (0x040 + (4 * sm)) [ tx_word (); tx_word () ];
+          for _ = 1 to 4 do
+            read_op ~fixed:false (0x050 + (4 * sm)) 1
+          done;
+          crc_probe sm
+        | 1 -> crc_probe sm
+        | _ -> ()
+      done
+    in
     while len () - start < target_len do
+      role_steps ();
       let r = rint 100 in
       if r < 15
       then rx_window ()

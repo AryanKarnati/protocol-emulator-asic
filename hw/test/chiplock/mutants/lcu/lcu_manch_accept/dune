@@ -1,0 +1,21 @@
+; Chip-level LCU mutant lcu_manch_accept: the chip model (chip.ml, unchanged) on the pgsim LCU mutant
+; pgsim_mut_lcu_manch_accept (hw/test/mutants/lcu_manch_accept). Only the Pgsim module differs.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../../sw/pgsim/chip.ml)
+ (action (copy ../../../../../../sw/pgsim/chip.ml chip.ml)))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../../sw/pgsim/chip.mli)
+ (action (copy ../../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(rule
+ (targets pgsim.ml)
+ (action (write-file pgsim.ml "include Pgsim_mut_lcu_manch_accept.Pgsim\n")))
+
+(library
+ (name chip_lcu_mut_lcu_manch_accept)
+ (modules chip pgsim)
+ (flags (:standard -w -a))
+ (libraries pgsim_mut_lcu_manch_accept polyglot_pgsim))

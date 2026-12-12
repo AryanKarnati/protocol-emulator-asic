@@ -18,6 +18,12 @@ let names =
   [| "tx_pin_changes"; "stuff_sent"; "rx_bits"; "crc_reads"; "crc_nonzero"; "cfg_reads"; "cfg_ok"
    ; "err_rise"; "idle_rise"; "se0_rise" |]
 
+(* Floors of the gate, per SM and per config, summed over the cases of a run. *)
+let floors =
+  [ "tx_pin_changes", 200; "stuff_sent", 20; "rx_bits", 500; "crc_nonzero", 10; "err_rise", 3
+  ; "idle_rise", 3; "se0_rise", 3; "cfg_ok", 10 ]
+;;
+
 let index n =
   let r = ref (-1) in
   Array.iteri (fun i m -> if m = n then r := i) names;
