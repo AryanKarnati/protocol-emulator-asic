@@ -473,12 +473,12 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       rx_code.(sm) <- (seed / 3 + sm) mod 3;
       nrzi.(sm) <- rint 2;
       inv.(sm) <- rint 2;
-      stuff_n.(sm) <- (if role.(sm) = 0 then 1 + rint 2 else 1 + rint 6);
+      stuff_n.(sm) <- 1 + rint 6;
       same.(sm) <- rint 2;
       (* TX SMs cycle through all three TX codes across their four TX cases, and send CRC_DIR 0
          (the raw OUT feeds the TX CRC) *)
-      let tx_code = if role.(sm) = 0 then ((seed / 3) + sm) mod 3 else (seed + sm) mod 3 in
-      let crc_dir = if role.(sm) = 0 then 0 else rint 2 in
+      let tx_code = (seed + sm) mod 3 in
+      let crc_dir = 0 in
       let cfg =
         Polyglot_lockstep.Gen.lcu_cfg_word ~tx_code ~nrzi_ones:nrzi.(sm) ~manch_inv:inv.(sm) ~tx_diff:0
           ~stuff_n:stuff_n.(sm) ~stuff_same:same.(sm) ~rx_code:rx_code.(sm) ~se0:0 ~crc_dir
@@ -499,18 +499,34 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     (* CLR with the enables first, so the CRC is at its init value at the start of each frame
        and holds the frame's bits for the rest of the loop (where the host reads it). *)
     let enables = 13 lor if stuff_on then 2 else 0 in
-    (* the TX source of the case: ~isr, isr (the CRC and the decoded bits, which vary), ~null
-       (all ones) and null (all zeros, which only stuffing changes) *)
-    let tx_src = seed mod 4 in
+    (* The shared loop (22 words). Every SM runs it, so every SM is TX and RX at once, and the
+       TX line carries LCU state: the decoded RX bits (block A), the LCU virtual pins through
+       IN_BASE 24 (block B, ERR, IDLE, SE0, STUFF_DUE, the RX level), the CRC (block C) and a run
+       of ones or zeros (block D, long equal runs for stuffing). *)
+    let null_op = if seed mod 2 = 0 then Isa.Op_invert else Isa.Op_none in
+    let mov_osr source op = ins (Isa.Mov { delay_side = 0; dest = Isa.Mov_osr; op; source }) in
+    let set_x data = ins (Isa.Set { delay_side = 0; dest = Isa.Set_x; data }) in
+    let out1 = ins (Isa.Out { delay_side = 0; dest = Isa.Out_pins; bit_count = 1 }) in
+    let jmp_x addr = ins (Isa.Jmp { delay_side = 0; cond = Isa.X_dec; addr }) in
     let prog =
       [| ins (Isa.Set { delay_side = 0; dest = Set_lcu; data = 16 lor enables })
-       ; ins (Isa.Mov { delay_side = 0; dest = Mov_osr; op = (if tx_src = 0 || tx_src = 2 then Op_invert else Op_none);
-                        source = (match tx_src with 0 | 1 -> Ms_isr | _ -> Ms_null) })
-       ; ins (Isa.Set { delay_side = 0; dest = Set_x; data = 7 })
-       ; ins (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 })
-       ; ins (Isa.Jmp { delay_side = 0; cond = X_dec; addr = 3 })
-       ; ins (Isa.Set { delay_side = 0; dest = Set_lcu; data = enables })
        ; ins (Isa.In { delay_side = 0; source = In_lcu; bit_count = 8 })
+       ; mov_osr Isa.Ms_isr Isa.Op_none
+       ; set_x 7
+       ; out1
+       ; jmp_x 4
+       ; mov_osr Isa.Ms_pins Isa.Op_none
+       ; set_x 7
+       ; out1
+       ; jmp_x 8
+       ; mov_osr Isa.Ms_crc Isa.Op_reverse
+       ; set_x 15
+       ; out1
+       ; jmp_x 12
+       ; mov_osr Isa.Ms_null null_op
+       ; set_x 15
+       ; out1
+       ; jmp_x 16
        ; ins (Isa.Push { delay_side = 0; if_full = false; block = false })
        ; ins (Isa.Mov { delay_side = 0; dest = Mov_isr; op = Op_none; source = Ms_crc })
        ; ins (Isa.Push { delay_side = 0; if_full = false; block = false })
@@ -523,7 +539,7 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       write_op b (0x10000 lor 0);
       write_op (b + 4) 0x1F000;
       write_op (b + 8) 0x000C_0000;
-      write_op (b + 0x14) ((1 lsl 20) lor (8 + sm))
+      write_op (b + 0x14) ((24 lsl 15) lor (1 lsl 20) lor (8 + sm))
     done;
     write_op 0x008 ((1 lsl num_sms) - 1);
     (* RX: one frame per SM in a window. The bits are random, with a run of 6 or 7 equal bits in
@@ -603,7 +619,9 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       if Array.exists (fun r -> r = 1) role && chance 0.5 then rx_window ();
       for sm = 0 to num_sms - 1 do
         match role.(sm) with
-        | 0 -> crc_probe sm
+        | 0 ->
+          read_op ~fixed:false (0x050 + (4 * sm)) 1;
+          crc_probe sm
         | 1 -> crc_probe sm
         | _ -> ()
       done
@@ -615,10 +633,11 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       then rx_window ()
       else if r < 30
       then (
+        (* a forced set lcu on one SM (SMn INSTR, chip.md 8.2), with or without CLR, at a random
+           point of the run *)
         let sm = sm_rand () in
-        for _ = 1 to 2 + rint 2 do
-          write_words ~fixed:(chance 0.5) (0x040 + (4 * sm)) [ r32 () ]
-        done)
+        write_op (base sm + 0x10)
+          (ins (Isa.Set { delay_side = 0; dest = Set_lcu; data = (if chance 0.5 then 16 else 0) lor enables })))
       else if r < 62
       then host_read (sm_rand ())
       else if r < 68
