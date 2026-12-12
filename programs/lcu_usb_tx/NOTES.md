@@ -63,12 +63,12 @@ the FIFO (the loopback trace, sync bit 0 at cycle 45). A header that arrives lat
 about 45 cycles after the put. So a packet starts about 1 bit time after its header is in the FIFO,
 and the bus is released for as long as the host takes to send the next packet's header.
 
-Packet types (the program's budget is 31 of 32 instructions, so the set below is the whole list):
+Packet types (the program uses all 32 of its instructions, so the set below is the whole list):
 - DATA0 and DATA1 with 1 to 8 payload bytes: supported, and tested at chip level.
 - Zero-length DATA (the control status stage): NOT supported. The host refuses n = 0. The program
   would mishandle it two ways: header 0 (one payload bit counted) sends one stray payload bit, and
   the header the encoding gives for 0 bytes (8 * 0 - 1 = -2) loads x = 2^31 - 1, so the loop never
-  finishes. The program has one free instruction (31 of 32); the zero case needs a second one for
+  finishes. The program has no free instruction (32 of 32); the zero case needs more than one for
   the payload-loop skip.
 - Handshakes (ACK, NAK, STALL: PID only, no CRC): NOT supported, for the same budget reason.
 - Tokens (CRC-5): not supported (one CRC configuration per pair).
@@ -156,7 +156,7 @@ access, which is 1280 cycles of data, so the host reads about a quarter as often
   its low nibble (`check_pid` refuses others).
 - Host order: the RX is armed first (`start`, then `expect`), then the packet is preloaded, then the
   TX starts. The RX waits for the first K, which the released bus does not give early.
-- The config's execctrl wrap field must match the assembled program (wrap 30 for the TX, 18 for the
+- The config's execctrl wrap field must match the assembled program (wrap 31 for the TX, 18 for the
   RX): the OCaml harness loads the config's execctrl, not the JSON's wrap.
 
 ## Tests
