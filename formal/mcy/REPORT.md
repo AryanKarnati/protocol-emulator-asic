@@ -88,3 +88,50 @@ The outputs go to `formal/mcy/build/` (git-ignored): `summary.txt`, `lockstep_ca
   - The mutation numbers describe the chip behind its pins. The wrapper itself is not mutated here. It is covered by the cocotb tests on the shipped top and by the gate-level tests.
 - **Abort rule.** A mutant that makes Verilator abort on a `parallel_case` violation is counted as an abort, not a kill. A mutant that aborts after an observed difference is a kill.
 - **Lockstep budget.** The lockstep stops at its 600 s budget. A slow mutant may therefore run fewer than 48 cases. The per-mutant counts are in `lockstep_cases.log`.
+
+
+## Block 5: LCU on the shipped chip (3 SMs, 64 words, LCU cuts 1 and 2)
+
+**Scope.** 200 mutants of the LCU instances `sm.lcu` (68), `sm_0.lcu` (66) and `sm_1.lcu` (66), mcy seed 20261211, default mutation kinds. The netlist is the shipped configuration from `gen_chip` (`circuit_with_database_cut ~lcu ~lcu_period_bits:16 ~lcu_manch_rx:false`, 3 SMs, 64 words). The core modules (decode, lcu, clkdiv_dbg, sm, fifo_join, pio_block) are byte-identical with `src/polyglot.v`. The pending read-back routing change moves the read-back mux into each engine and does not touch these cells.
+
+**Controls on the unmutated cut netlist.** Lockstep: 8 of 8 profile cases PASS (`Chip_profile.case ~num_sms:3 ~cut:true`, seeds 9300..9307). Cocotb: all 26 `test_lcu_*` tests in `test/test_proto_lcu.py` PASS (ran 26, kept 26, excluded 0), including the five from the Model-B round. An earlier cocotb control failed only because the `programs/` directory was missing from the bench copies; `run.sh` and `bench_cocotb.sh` now copy it, and the cocotb module is set by `COCOTB_MODULES` (default `test_proto_lcu`).
+
+**Strict kills** (a mutant is killed only on an observed output difference; ABORT, ERROR and UNKNOWN are not kills).
+
+| Bench | Strict kills | Rate |
+|---|---|---|
+| Lockstep (all 200) | 125 | 62.5% |
+| Cocotb (the 75 lockstep survivors) | 9 | 4.5% of 200 (12.0% of survivors) |
+| Combined | 134 of 200 | 67.0% |
+
+Survivors (both benches PASS): 66 of 200 (33.0%).
+
+**Survivors by instance** (killed = lockstep plus cocotb, of all mutants in the instance):
+
+| Instance | Mutants | Lockstep kills | Cocotb kills | Combined kills | Survive both |
+|---|---|---|---|---|---|
+| `sm.lcu` | 68 | 45 | 3 | 48 | 20 |
+| `sm_0.lcu` | 66 | 34 | 6 | 40 | 26 |
+| `sm_1.lcu` | 66 | 46 | 0 | 46 | 20 |
+| Total | 200 | 125 | 9 | 134 | 66 |
+
+**Survivors by mutation kind:**
+
+| Kind | Mutants | Combined kills | Survive both |
+|---|---|---|---|
+| const0 | 64 | 35 | 29 |
+| const1 | 50 | 35 | 15 |
+| inv | 48 | 41 | 7 |
+| cnot0 | 19 | 11 | 8 |
+| cnot1 | 19 | 12 | 7 |
+
+**Equivalence sample.** Ten of the 66 both-survivors were drawn at random (`random.sample`, seed 20261212): mutants 13, 18, 23, 33, 39, 48, 133, 141, 176, 200. Each mutated `lcu` module was mitered against the unmutated module of the same instance, with yosys `miter -equiv` and `sat`.
+
+- Equivalent (9): 13, 18, 23, 33, 39, 48, 141, 176, 200. Temporal induction at length 1 succeeds with a zero-initial base case, over all inputs, so the lcu outputs agree on every state reachable from zero initial state.
+- Not equivalent (1): mutant 133, an inverter on bit 24 of the `and` output that feeds `in_val` when `in_right` is 1. The miter gives a counterexample on the first cycle from reset with all inputs zero (`in_val[24]` is 1 in the mutant, 0 in the gold). That bit reaches the SM register `_221` through read-back select case 4. The lockstep and cocotb runs did not read the LCU read-back with `in_right` set, so this is a **real test gap**. Stimulus needed: after reset with the LCU idle, set `in_right` to 1, read the LCU read-back word and check that bit 24 is 0. The chip-level run of this stimulus is not done yet.
+
+Caveat on the equivalence result: the base case assumes zero initial state, not the power-up state of the chip. Reset is covered by the free `rst_n` input in the induction step.
+
+**Time per mutant.** Lockstep: mean 37.2 s per mutant (kills 20.5 s, survivors 65.0 s; min 3 s, max 95 s); wall about 97 min for 200 at 2 jobs. Cocotb: about 165 s per mutant (wall about 103 min for 75 at 2 jobs). Individual cocotb times were not recorded, but no run took near the 10 min stop.
+
+**Reproducing.** `formal/mcy/run.sh 201 2` runs the lockstep and cocotb controls and the mutant run (`SKIP_COCOTB=1` or `LOCKSTEP_ONLY=1` to skip either bench). Running `run.sh` overwrites `build/project`, so keep the mutant list from `build/summary.txt` or a fresh `mcy init` before any cocotb-only rerun.

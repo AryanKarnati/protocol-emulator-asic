@@ -25,6 +25,8 @@ repo=$(cd "$here/../.." && pwd)
 mutants=${1:-300}
 jobs=${2:-$(nproc)}
 cases_n=${LCU_CASES:-8}
+# The cocotb modules run by the control and the mutant bench (the LCU tests of block 5).
+COCOTB_MODULES=${COCOTB_MODULES:-test_proto_lcu}
 budget=${LOCKSTEP_BUDGET:-600}
 SMS=3
 WORDS=64
@@ -78,8 +80,9 @@ else
   cp "$repo/src/project.v" "$ref_co/src/"
   cat "$here/wrap_polyglot.v" "$build/$chip" > "$ref_co/src/polyglot.v"
   cp -r "$repo/test/." "$ref_co/test/"
+  cp -r "$repo/programs" "$ref_co/programs"
   (cd "$ref_co/test" && env PATH="$HOME/.local/venvs/cocotb/bin:$HOME/.local/polyglot-bin:/usr/local/bin:/usr/bin:/bin" \
-     LD_PRELOAD=/lib/x86_64-linux-gnu/libexpat.so.1 timeout 900 make SRC_DIR="$ref_co/src" > make.log 2>&1) || true
+     LD_PRELOAD=/lib/x86_64-linux-gnu/libexpat.so.1 timeout 900 make SRC_DIR="$ref_co/src" COCOTB_TEST_MODULES="$COCOTB_MODULES" > make.log 2>&1) || true
   ref_res=$ref_co/test/results.xml
   # The exclusion list: names of test functions (one per line, '#' comments allowed).
   names=$(grep -v '^[[:space:]]*\(#\|$\)' "$here/cocotb_exclude.txt" 2>/dev/null | tr -d ' \t' || true)
@@ -108,7 +111,7 @@ if [ "${CONTROL_ONLY:-0}" = 1 ]; then
   exit 0
 fi
 
-export POLY_REPO=$repo POLY_MCY=$here LOCKSTEP_BUDGET=$budget
+export POLY_REPO=$repo POLY_MCY=$here LOCKSTEP_BUDGET=$budget COCOTB_MODULES=$COCOTB_MODULES
 cd "$project"
 mcy init > mcy_init.log 2>&1
 mcy run -j "$jobs" > mcy_run.log 2>&1 || true

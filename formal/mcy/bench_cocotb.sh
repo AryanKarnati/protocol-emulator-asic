@@ -36,8 +36,9 @@ while read -r idx mut; do
   cp "$POLY_REPO/src/project.v" "$job/src/"
   cat "$POLY_MCY/wrap_polyglot.v" "$job/mutated.v" > "$job/src/polyglot.v"
   cp -r "$POLY_REPO/test/." "$job/test/"
+  cp -r "$POLY_REPO/programs" "$job/programs"
   rm -rf "$job/test/sim_build" "$job/test/results.xml"
-  (cd "$job/test" && timeout 900 make SRC_DIR="$job/src" COCOTB_TESTCASE="$tests" > make.log 2>&1)
+  (cd "$job/test" && timeout 900 make SRC_DIR="$job/src" COCOTB_TEST_MODULES="$COCOTB_MODULES" COCOTB_TESTCASE="$tests" > make.log 2>&1)
   rc=$?
   if [ $rc -eq 124 ]; then
     verdict=FAIL
