@@ -51,7 +51,7 @@ let () =
     | Some i -> !vals.(i)
   in
   let module M = (val Chip_lockstep.chip_model : Chip_lockstep.MODEL) in
-  let m = M.create ~num_sms ~imem_depth () in
+  let m = M.create ~num_sms ~imem_depth ~lcu:true ~cut1:true ~cut2:true () in
   (* The DUT starts in reset, as Chip_lockstep's Cyclesim does at creation. *)
   send "R\n";
   if recv () <> "ok" then die 2 "DUT did not acknowledge reset";

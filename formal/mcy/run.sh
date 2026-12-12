@@ -2,11 +2,13 @@
 # Mutation run (docs/protocols.md section 6, item 3) on the shipped chip: 3 SMs, 64 words.
 #
 #   formal/mcy/run.sh [MUTANTS] [JOBS]
-#     MUTANTS defaults to 300 (config.mcy `size`), JOBS to nproc.
+#     MUTANTS is mcy's size, which counts the "none" baseline: 201 gives 200 mutants (block 4 used 300
+#     for 299). JOBS defaults to nproc.
 #   Environment:
-#     SEEDS=48            lockstep case files (chip_cli gen seeds 1..SEEDS)
+#     LCU_CASES=32         lockstep case files: whole-chip LCU cases (gen_lcu_cases, seeds 1..LCU_CASES)
 #     LOCKSTEP_BUDGET=600 seconds of lockstep cases per mutant (bench_lockstep.sh)
 #     CONTROL_ONLY=1      stop after the reference checks (both benches on the unmutated chip)
+#     LOCKSTEP_ONLY=1     run only the lockstep test (no cocotb test in the mutant run)
 #
 # Steps: build the OCaml tools; write the chip netlist (gen_chip, 3 SMs, 64 words, debug ports);
 # write the Verilator driver and build the unmutated model; write the lockstep case files;
@@ -22,7 +24,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 mutants=${1:-300}
 jobs=${2:-$(nproc)}
-seeds=${SEEDS:-48}
+cases_n=${LCU_CASES:-32}
 budget=${LOCKSTEP_BUDGET:-600}
 SMS=3
 WORDS=64
@@ -33,10 +35,10 @@ export PATH="$HOME/.local/oss-cad-suite/bin:$PATH"
 
 cd "$repo"
 $OPAM_EXEC dune build --root . --display=quiet ./formal/mcy/gen_chip.exe ./formal/mcy/vlock.exe \
-  ./hw/test/chiplock/chip_cli.exe
+  ./formal/mcy/gen_lcu_cases.exe
 gen=$repo/_build/default/formal/mcy/gen_chip.exe
+lcugen=$repo/_build/default/formal/mcy/gen_lcu_cases.exe
 export POLY_VLOCK=$repo/_build/default/formal/mcy/vlock.exe
-cli=$repo/_build/default/hw/test/chiplock/chip_cli.exe
 
 mkdir -p "$build"
 "$gen" --num-sms $SMS --imem-depth $WORDS > "$build/$chip"
@@ -48,18 +50,20 @@ rm -rf "$build/ref" && mkdir -p "$build/ref"
    --top-module chip -Mdir obj "$build/$chip" "$build/vdut_main.cpp" -o vdut \
    > verilator.log 2>&1)
 
-# Lockstep case files: random chip cases (chip_cli gen), 3 SMs, 64 words.
+# Lockstep case files: whole-chip LCU cases (Chip_gen.generate ~lcu:true, seeds 1..cases_n), 3 SMs,
+# 64 words. Every case must carry lcu = true: a non-LCU case would mismatch the cut model at HWCFG.
 rm -rf "$build/cases" && mkdir -p "$build/cases"
-for s in $(seq 1 "$seeds"); do
-  "$cli" gen --seed "$s" --sms $SMS --imem-depth $WORDS --out "$build/cases/s$s.json" > /dev/null
-done
+"$lcugen" "$build/cases" "$cases_n"
+seeds=$(ls "$build/cases"/*.json | wc -l)
+lcu_true=$(grep -l '"lcu": true' "$build"/cases/*.json | wc -l)
+[ "$seeds" -eq "$cases_n" ] && [ "$lcu_true" -eq "$cases_n" ] || { echo "case files: $seeds written, $lcu_true with lcu true (need $cases_n)"; exit 1; }
 
 # The unmutated chip must pass the lockstep cases before a mutant result means anything.
 ref_ls=PASS
 for c in "$build"/cases/*.json; do
   "$POLY_VLOCK" "$c" "$build/ref/obj/vdut" > "$build/ref/vlock_$(basename "$c" .json).txt" || ref_ls=FAIL
 done
-echo "reference lockstep on $seeds cases: $ref_ls"
+echo "reference lockstep on $seeds LCU cases: $ref_ls"
 [ "$ref_ls" = PASS ] || { echo "reference lockstep failed"; exit 1; }
 
 # The unmutated chip behind the shipped pins, through the cocotb suite (no mutant). SKIP_COCOTB=1
@@ -97,6 +101,7 @@ rm -rf "$project" && mkdir -p "$project"
 cp -p "$here/config.mcy" "$here/bench_cocotb.sh" "$here/bench_lockstep.sh" "$here/mutate_one.sh" \
    "$here/wrap_polyglot.v" "$build/$chip" "$project/"
 sed -i "s/^size [0-9]*/size $mutants/" "$project/config.mcy"
+if [ "${LOCKSTEP_ONLY:-0}" = 1 ]; then python3 "$here/lockstep_only.py" "$project/config.mcy"; fi
 
 if [ "${CONTROL_ONLY:-0}" = 1 ]; then
   echo "CONTROL_ONLY: reference checks done"
