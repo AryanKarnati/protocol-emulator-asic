@@ -125,12 +125,15 @@ Survivors (both benches PASS): 66 of 200 (33.0%).
 | cnot0 | 19 | 11 | 8 |
 | cnot1 | 19 | 12 | 7 |
 
-**Equivalence sample.** Ten of the 66 both-survivors were drawn at random (`random.sample`, seed 20261212): mutants 13, 18, 23, 33, 39, 48, 133, 141, 176, 200. Each mutated `lcu` module was mitered against the unmutated module of the same instance, with yosys `miter -equiv` and `sat`.
+**Equivalence check on the 66 survivors.** Each mutated `lcu` module was mitered against the unmutated module of the same instance (yosys `miter -equiv`, `sat -tempinduct`, zero initial state, all inputs free). A bounded check to depth 40 from reset ran first.
 
-- Equivalent (9): 13, 18, 23, 33, 39, 48, 141, 176, 200. Temporal induction at length 1 succeeds with a zero-initial base case, over all inputs, so the lcu outputs agree on every state reachable from zero initial state.
-- Not equivalent (1): mutant 133, an inverter on bit 24 of the `and` output that feeds `in_val` when `in_right` is 1. The miter gives a counterexample on the first cycle from reset with all inputs zero (`in_val[24]` is 1 in the mutant, 0 in the gold). That bit reaches the SM register `_221` through read-back select case 4. The lockstep and cocotb runs did not read the LCU read-back with `in_right` set, so this is a **real test gap**. Stimulus needed: after reset with the LCU idle, set `in_right` to 1, read the LCU read-back word and check that bit 24 is 0. The chip-level run of this stimulus is not done yet.
+- Equivalent, proven by k-induction at length 1 (59): all survivors except the seven below.
+- Not equivalent (7): mutants 9, 36, 69, 98, 111, 133, 171. Each has a counterexample within 40 cycles from reset, so the lcu outputs differ on reachable states.
+- Unknown (0).
 
-Caveat on the equivalence result: the base case assumes zero initial state, not the power-up state of the chip. Reset is covered by the free `rst_n` input in the induction step.
+The seven not-equivalent survivors were not shown to be chip-observable. Mutant 133 (an inverter on bit 24 of `in_val` when `in_right` is 1, in `sm_1.lcu`) was run as chip-level stimulus on the cut netlist through the host link only: SM1 (block 0x240) runs `in lcu, n` with n = 25 or 28 after an LCU RX stream of 25 NRZ bits on pin 16, with IN_SHIFTDIR right and left, and then reads `DBG_ISR`. Gold and mutant read the same value in all four runs (for example, `0x00555555` with left shift and n = 25), so this stimulus does not expose 133. The SM datapath in the RTL takes `shift_b_out`, not the LCU word, when IN_SHIFTDIR is right. Whether bit 24 reaches the ISR in any left-shift case was not traced. The other six were not run at chip level.
+
+Earlier wording called 133 a real test gap. That is withdrawn: the lcu-level difference is real, but no chip-level observability has been shown.
 
 **Time per mutant.** Lockstep: mean 37.2 s per mutant (kills 20.5 s, survivors 65.0 s; min 3 s, max 95 s); wall about 97 min for 200 at 2 jobs. Cocotb: about 165 s per mutant (wall about 103 min for 75 at 2 jobs). Individual cocotb times were not recorded, but no run took near the 10 min stop.
 
