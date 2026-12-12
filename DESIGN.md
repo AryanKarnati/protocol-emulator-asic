@@ -617,6 +617,50 @@ The chip is signed off for setup at the typical and fast corners (hold at all th
 
 **SRAM result (2026-12-08): dropped.** The trial (`flow/SRAM.md` §0) placed the macro and routed the 3/32 chip around it at 48.5% utilisation (41.5% without it), with setup within the run-to-run spread of the signed-off chip. But the stock Tiny Tapeout flow cannot power it: this tile's power grid is Metal4 stripes only, so LibreLane's macro grid has nothing to connect, and the one known working integration adds custom flow steps and hardens off CI. The fit run also showed a −0.14 ns hold violation at the fast corner and 115,357 Magic DRC errors around the macro. Under the fallback order above the SRAM goes first: the chip keeps the 4 + 4 register FIFOs, and the Metal2–4 area the macro would block stays free for the 64-word IMEM and the LCUs. The reasoning is ruling 8 in [docs/ai-usage.md](docs/ai-usage.md).
 
+**Block 4 signed-off chip (2026-12-08, main `0e8eab5`).** 3 SMs, 64 words, no LCU. Utilisation 46.26%, cell area 0.559 mm². Setup worst slack is +1.872 ns typical, +6.974 ns fast and −6.942 ns slow (reported only). Hold is +0.099 ns, with 9 max-slew violations at the typical corner. GDS, precheck and the GL test pass.
+
+**LCU result (2026-12-10): cuts 1 and 2 ship.** Block 5 adds a Line Coding Unit (LCU) to each SM ([docs/lcu.md](docs/lcu.md)). Its contract has three optional cuts (§9):
+
+- **cut 1:** PERIOD in 12.4 instead of 16.4;
+- **cut 2:** no Manchester receiver; RX_CODE 2 decodes as NRZ;
+- **cut 3:** an LCU on fewer SMs.
+
+Synthesis areas at 3 SMs / 64 words:
+
+| LCU | Cell area (synthesis) |
+| --- | --- |
+| None (block 4) | 0.418 mm² |
+| Full LCU on 3 SMs | 0.516 mm² |
+| Cut 1 | 0.512 mm² |
+| Cut 2 | 0.504 mm² |
+| Cuts 1 and 2 | 0.500 mm² |
+| Cut 3 (full LCU on 2 SMs) | 0.481 mm² |
+| Cuts 1, 2 and 3 | 0.473 mm² |
+
+As in blocks 3 and 4, routing was the limit, not area. Every trial ran the unchanged Tiny Tapeout flow on CI, with the Metal3 adjustment at 0.15 unless stated:
+
+| Trial | Result |
+| --- | --- |
+| Full LCU, phase 1 RTL | Routed. Utilisation 58.6%, setup +0.98 ns typical, −8.39 ns slow |
+| Full LCU, phase 2 RTL (the complete contract) | Global routing failed: Metal3 83.8%, overflow 8,170 |
+| The same, adjustment 0.10 | Global routing failed: overflow 3,123 |
+| The same, congestion allowed | Still in detailed routing after 3 h 50 min; cancelled as unsafe for CI |
+| Cut 3 | Global routing failed by a small margin: overflow 27 (68 at adjustment 0.12). With congestion allowed, detailed routing did not finish within the 335-minute step limit |
+| Cuts 1, 2 and 3 | Global routing clean (Metal3 69.5%), but detailed routing did not finish within the step limit |
+| **Cuts 1 and 2** | **Passed GDS, precheck, Magic DRC and LVS, twice with identical metrics.** Utilisation 56.10%, cell area 0.678 mm², Metal3 72.6%. Setup +1.966 ns typical, +7.032 ns fast, −6.744 ns slow (reported only). Hold +0.046 ns at the fast corner. 74 max-slew violations at the slow corner |
+
+Cuts 1 and 2 were the only configuration that passed. The chip ships with them on all three SMs (ruling 19 in [docs/ai-usage.md](docs/ai-usage.md)). It keeps:
+
+- every line code for TX, Manchester included;
+- NRZ and NRZI receive, with stuffing, SE0 and CRC;
+- bit periods up to 4,095.9 cycles.
+
+Manchester receive on the shipped chip runs as a plain PIO program: pico-examples' `manchester_rx`, unmodified. `HWCFG` reports the cuts in bits 26 and 27 (`0x3D400304`).
+
+The timing is close to block 4's: typical slack +1.97 ns against +1.87 ns, slow −6.74 ns against −6.94 ns. The cost is hold margin, down to +0.046 ns from +0.099 ns, and utilisation, up to 56.1% from 46.3%.
+
+Run time is now a tapeout risk. The GDS job took 4 h 40 min on the first cuts 1 and 2 run and 3 h 30 min on the rerun, with detailed routing at about 2 h 7 min. That leaves little room under GitHub's 6-hour job limit, which the Tiny Tapeout submission build also runs under. The `Build GDS` step is therefore limited to 335 minutes, so the diagnostics step still reports when a run is slow (`flow/metrics_notice.py`).
+
 ### 16. Implementation languages and toolchain
 
 Everything except the host library and the Tiny Tapeout CI tests is written in OCaml.

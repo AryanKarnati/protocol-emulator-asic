@@ -38,6 +38,19 @@ jobs:
           opam exec -- dune exec --display=quiet hw/bin/gen_verilog.exe > "$out"
           diff -u src/polyglot.v "$out"
 
+      # The register tests read the pico-sdk headers and the pgasm tests compare against the
+      # official pioasm; both live in ~/.cache/polyglot (sw/pgasm/oracle/build_pioasm.sh, pinned
+      # to pico-sdk 2.3.1). Without them those tests skip, and a skip fails the next step.
+      - name: Cache pico-sdk and pioasm
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/polyglot
+          key: polyglot-oracle-${{ runner.os }}-${{ hashFiles('sw/pgasm/oracle/build_pioasm.sh') }}
+
+      - name: Fetch pico-sdk and build pioasm
+        shell: bash
+        run: bash sw/pgasm/oracle/build_pioasm.sh
+
       - name: Host tests (pytest, with cosim and chip-serve)
         shell: bash
         run: |

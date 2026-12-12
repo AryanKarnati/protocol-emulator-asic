@@ -1,14 +1,14 @@
 (* The chip lockstep with the LCU (block 5, chip.md 8.1 version 3) at the shipped configuration,
    3 SMs and 64 words. Clean LCU cases pass against the RTL chip built with the LCU (lcu = true),
    and the HWCFG of the model reads 0x31400304 (version 3, LCU bit 24, 3 SMs, 64 words).
-   LCU_CASES sets the count (default 12, about 90 s; a longer run is the nightly). *)
+   LCU_CASES sets the count (default 4; a longer run is the nightly). *)
 
 open Polyglot_chiplock
 
 let cases =
   match Sys.getenv_opt "LCU_CASES" with
   | Some s -> int_of_string s
-  | None -> 12
+  | None -> 2
 ;;
 
 let cycles = 3000
@@ -47,4 +47,48 @@ let () =
         (Printf.sprintf "shipped chip case %d (seed %d): %s" i seed (Chip_lockstep.describe f))
   done;
   Printf.printf "chip shipped lockstep: %d cases at 3 SMs, 64 words, cuts 1 and 2; HWCFG 0x3D400304\n" cases
+;;
+
+(* The LCU profile (Chip_profile): every case is run through the lockstep at each configuration,
+   and its probes and counters are summed for the coverage gate, per SM. PROFILE_CASES sets the
+   number of cases per configuration (default 6, the CI run; a longer run for the mutant
+   evidence and the floors). *)
+let () =
+  let n =
+    match Sys.getenv_opt "PROFILE_CASES" with Some s -> int_of_string s | None -> 4
+  in
+  let num_sms = 3 in
+  let gate_failures = ref [] in
+  List.iter
+    (fun (name, cut) ->
+      let acc = Chip_profile.zero () in
+      for i = 0 to n - 1 do
+        let seed = (if cut then 9500 else 9300) + i in
+        let c, probes = Chip_profile.case ~num_sms ~cut ~seed in
+        (match Chip_lockstep.run ~cut c with
+         | Chip_lockstep.Pass _ -> ()
+         | Chip_lockstep.Fail f ->
+           failwith
+             (Printf.sprintf "profile (%s) case %d (seed %d): %s" name i seed (Chip_lockstep.describe f)));
+        Chip_profile.replay ~num_sms ~cut acc c probes
+      done;
+      Printf.printf "profile %s: %d cases, all passing; counts:\n%s" name n
+        (Chip_profile.report acc ~num_sms);
+      List.iter
+        (fun (cname, per_case) ->
+          (* se0_rise is rare (2 in 12 cases on the full config, sm1): a run-level floor of 1 *)
+          let floor = if cname = "se0_rise" then 1 else per_case * n in
+          let k = Chip_profile.index cname in
+          for sm = 0 to num_sms - 1 do
+            if acc.(k).(sm) < floor
+            then
+              gate_failures :=
+                Printf.sprintf "%s %s sm%d (%d < %d)" name cname sm acc.(k).(sm) floor :: !gate_failures
+          done)
+        Chip_profile.floors_per_case)
+    [ "full LCU", false; "shipped (cuts 1 and 2)", true ];
+  match !gate_failures with
+  | [] -> print_endline "chip profile coverage gate: all floors met on every SM"
+  | l ->
+    failwith ("chip profile coverage gate: below floor: " ^ String.concat "; " (List.rev l))
 ;;

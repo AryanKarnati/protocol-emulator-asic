@@ -1,0 +1,6 @@
+; The LCU model mutants on the chip lockstep (evidence run, not CI): every pgsim LCU mutant
+; (hw/test/mutants) under the chip model, counted over the old ~lcu:true cases and the profile.
+(executable
+ (name lcu_mut_run)
+ (modules lcu_mut_run)
+ (libraries polyglot_chiplock chip_lcu_mut_lcu_can_stuff_value chip_lcu_mut_lcu_clr_vs_set chip_lcu_mut_lcu_crc_dir chip_lcu_mut_lcu_crc_tap chip_lcu_mut_lcu_dbg_field_shift chip_lcu_mut_lcu_idle_x3 chip_lcu_mut_lcu_in_thresh chip_lcu_mut_lcu_manch_accept chip_lcu_mut_lcu_manch_viol chip_lcu_mut_lcu_nrzi_rx_polarity chip_lcu_mut_lcu_nrzi_tx_polarity chip_lcu_mut_lcu_overrun_early chip_lcu_mut_lcu_stuff_due_half chip_lcu_mut_lcu_stuff_out_shifts_osr chip_lcu_mut_lcu_stuff_thresh chip_lcu_mut_lcu_tx_run_gate))

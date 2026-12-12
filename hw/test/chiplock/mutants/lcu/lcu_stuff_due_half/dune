@@ -1,0 +1,21 @@
+; Chip-level LCU mutant lcu_stuff_due_half: the chip model (chip.ml, unchanged) on the pgsim LCU mutant
+; pgsim_mut_lcu_stuff_due_half (hw/test/mutants/lcu_stuff_due_half). Only the Pgsim module differs.
+(rule
+ (targets chip.ml)
+ (deps ../../../../../../sw/pgsim/chip.ml)
+ (action (copy ../../../../../../sw/pgsim/chip.ml chip.ml)))
+
+(rule
+ (targets chip.mli)
+ (deps ../../../../../../sw/pgsim/chip.mli)
+ (action (copy ../../../../../../sw/pgsim/chip.mli chip.mli)))
+
+(rule
+ (targets pgsim.ml)
+ (action (write-file pgsim.ml "include Pgsim_mut_lcu_stuff_due_half.Pgsim\n")))
+
+(library
+ (name chip_lcu_mut_lcu_stuff_due_half)
+ (modules chip pgsim)
+ (flags (:standard -w -a))
+ (libraries pgsim_mut_lcu_stuff_due_half polyglot_pgsim))

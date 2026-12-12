@@ -36,6 +36,7 @@ GL_SUBSET = {
     "test_reset_mid_program",
     "test_program_page1_runs",
     "test_sm3_absent",
+    "test_lcu_usb_tx_data0_1byte",  # block 5: one USB packet from the LCU (test_proto_lcu.py)
 }
 
 # ---------------------------------------------------------------------------
@@ -92,7 +93,7 @@ def sm(n, off):
 
 # Reset values (chip.md 8.1, engine.md R0)
 ID_VALUE = 0x504C4754
-HWCFG_VALUE = 0x2040_0304  # FIFO depth 4, 3 SMs, IMEM depth 64, no LCU, no SRAM, version 2 (chip.md 8.1)
+HWCFG_VALUE = 0x3D40_0304  # FIFO depth 4, 3 SMs, IMEM depth 64, LCU (cuts 1 and 2), no SRAM, version 3 (chip.md 8.1, lcu.md 1 and 9)
 # SM3 is absent (chip.md 8.1, 9.3): its bits in STATUS and FSTAT read 0.
 STATUS_RESET = 0x70  # TXNFULL[2:0] = 1 (TX empty), TXNFULL[3] = 0 (absent), RXNEMPTY = 0
 FSTAT_RESET = 0x0700_0700  # TXEMPTY and RXEMPTY for SMs 0 to 2
@@ -646,8 +647,10 @@ async def test_rw_masks_and_unmapped(dut):
     check(link, "IMEM[5] reads 0 after a write", await link.reg(imem(5)), 0)
 
     # Unmapped and write-only registers: reads 0, writes ignored.
-    # 0x064 follows DBG_CTRL (0x060, block 4) and is unmapped in block 4 (chip.md 8.1).
-    for addr in [0x0FC, 0x064, sm(0, O_LCU), sm(0, O_LCU + 0x0C), 0x300, 0x3FC]:
+    # 0x064 follows DBG_CTRL (0x060, block 4) and is unmapped in block 4 (chip.md 8.1). The LCU
+    # registers at +0x1C to +0x28 are real at lcu = true (block 5, test_proto_lcu.py), and every
+    # other offset inside an SM block is used, so the SM-block checks are the LCU ones.
+    for addr in [0x0FC, 0x064, 0x300, 0x3FC]:
         await link.write(addr, 0xFFFF_FFFF)
         check(link, f"unmapped/absent {addr:#05x} reads 0", await link.reg(addr), 0)
     for addr in [A_IRQ_FORCE, txf(0), imem(0)]:
