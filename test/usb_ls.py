@@ -2,10 +2,23 @@
 #
 # USB low-speed host bus-functional model, pure Python (protocols block 6, tests lane B).
 #
-# Written from the USB 2.0 specification, chapters 7 (signalling, NRZI, bit stuffing, EOP,
-# bus states) and 8 (packet formats, sync, PID, CRC5 and CRC16). The spec text was not
-# available when this was written, so every section number here is UNVERIFIED and must be
-# checked against the document before the tests are relied on.
+# Written from the USB 2.0 specification (Revision 2.0), read from the text in
+# orchestrator/specs/usb_20.txt. Section numbers below are checked against that text:
+#   7.1.7.1  signalling levels: J is differential "0" at low speed (D+ low, D- high); K is
+#            differential "1"; the idle state is J; SE0 is D+ and D- both low (Table 7-2)
+#   7.1.8    NRZI: a 1 is no change in level, a 0 is a change (Figure 7-31)
+#   7.1.9    bit stuffing: a 0 after six consecutive 1s, enabled from the sync pattern; the
+#            final 1 of the sync counts as the first 1 of the run; stuffing applies even just
+#            before an EOP
+#   7.1.13.2.1 low-speed EOP: SE0 about 2 bit times (the J after it is the bus returning to idle)
+#   7.1.18.1 inter-packet delay (see test_proto_usb_host.py)
+#   7.1.19.1 device response timeout window (see test_proto_usb_host.py)
+#   8.2      SYNC: 8 bits at low speed, marker is the last two bits (sync byte 0x80 LSB first)
+#   8.3.1    PID: 4-bit type, then the 4-bit complement; the type values are in the table there
+#   8.3.5    CRC: seeded with ones, each bit shifted in MSb first, the CRC inverted and sent
+#            MSb first; the residual is the value left after the CRC bits are shifted through
+#   8.3.5.1  token CRC5, G(X) = X^5 + X^2 + 1 (00101B); residual 01100B
+#   8.3.5.2  data CRC16, G(X) = X^16 + X^15 + X^2 + 1 (1000000000000101B); residual 1000000000001101B
 #
 # No cocotb and no simulator dependency. The encoder produces symbol lists, the decoder reads
 # symbol lists, and the bus driver (test_proto_usb_host.py) plays them on the pins.
@@ -19,6 +32,7 @@ SE0 = (0, 0)
 
 LS_BIT_CYC = 40  # 60 MHz / 1.5 Mbit/s
 
+# PID type values, 8.3.1 table
 PID_OUT, PID_IN, PID_SOF, PID_SETUP = 0x1, 0x9, 0x5, 0xD
 PID_DATA0, PID_DATA1, PID_DATA2, PID_MDATA = 0x3, 0xB, 0x7, 0xF
 PID_ACK, PID_NAK, PID_STALL, PID_NYET = 0x2, 0xA, 0xE, 0x6
@@ -28,41 +42,58 @@ PID_NAMES = {
     PID_ACK: "ACK", PID_NAK: "NAK", PID_STALL: "STALL", PID_NYET: "NYET",
 }
 
+# Generator polynomials without the x^n term (8.3.5.1, 8.3.5.2)
+CRC5_POLY = 0x05        # 00101B
+CRC16_POLY = 0x8005     # 1000000000000101B
+CRC5_RESIDUAL = 0x0C    # 01100B
+CRC16_RESIDUAL = 0x800D  # 1000000000001101B
+# The lcu_usb_rx CRC register holds this value: the bit reverse of CRC16_RESIDUAL (the
+# reflected form in programs/lcu_usb_tx/NOTES.md). usb_ls checks the two are reverses.
+CRC16_RESIDUE_REFLECTED = 0xB001
+
+SYNC_BITS = [0, 0, 0, 0, 0, 0, 0, 1]  # 8.2: the sync byte 0x80, sent LSB first
+
 
 def lsb_bits(value, n):
-    """n bits of value, least significant first (USB sends bytes LSB first, 8.3)."""
+    """n bits of value, least significant first (the byte order of 8.3)."""
     return [(value >> i) & 1 for i in range(n)]
 
 
 def bits_to_int(bits):
+    """Inverse of lsb_bits: bits[0] is the least significant bit."""
     return sum(b << i for i, b in enumerate(bits))
 
 
-def crc5_usb(bits):
-    """CRC5 over the 11 token bits (8.3.5.2): x^5 + x^2 + 1, init ones, final complement.
-    Normal (MSB-first) form. Returns the 5-bit value; token_bits sends it MSB first."""
-    crc = 0x1F
+def crc_register(bits, poly, width):
+    """The shift register of 8.3.5: seeded with ones; for each bit the high-order bit is XORed
+    with the data bit, the register shifts left with a zero in, and if the XOR was 1 the
+    register is XORed with the polynomial. Returns the register, not inverted."""
+    mask = (1 << width) - 1
+    reg = mask
+    top = 1 << (width - 1)
     for b in bits:
-        fb = ((crc >> 4) & 1) ^ b
-        crc = (crc << 1) & 0x1F
+        fb = (1 if reg & top else 0) ^ b
+        reg = (reg << 1) & mask
         if fb:
-            crc ^= 0x05
-    return (~crc) & 0x1F
+            reg ^= poly
+    return reg
 
 
-def crc16_usb(bits):
-    """CRC16 over the data bits (8.3.5.1): x^16 + x^15 + x^2 + 1, init ones, final complement.
-    Bit-serial, reflected form. Returns the value sent low byte first."""
-    crc = 0xFFFF
-    for b in bits:
-        fb = (crc & 1) ^ b
-        crc >>= 1
-        if fb:
-            crc ^= 0xA001
-    return (~crc) & 0xFFFF
+def crc5_bits(data_bits_):
+    """The 5 CRC bits to send after the 11 token bits: the inverted register, MSb first."""
+    inv = crc_register(data_bits_, CRC5_POLY, 5) ^ 0x1F
+    return [(inv >> (4 - i)) & 1 for i in range(5)]
 
 
-CRC16_RESIDUE = 0xB001  # register after payload and CRC bytes, no final XOR (8.3.5.3)
+def crc16_bits(data_bits_):
+    """The 16 CRC bits to send after the data bits: the inverted register, MSb first."""
+    inv = crc_register(data_bits_, CRC16_POLY, 16) ^ 0xFFFF
+    return [(inv >> (15 - i)) & 1 for i in range(16)]
+
+
+def residual_ok(bits_with_crc, poly, width, residual):
+    """Shifting the data and the CRC bits through the register leaves the residual (8.3.5)."""
+    return crc_register(bits_with_crc, poly, width) == residual
 
 
 def nrzi_encode(bits, line=J):
@@ -78,8 +109,8 @@ def nrzi_encode(bits, line=J):
 
 
 def stuff(bits):
-    """Bit stuffing (7.1.9): after six consecutive 1s a 0 is inserted. Applied from the first
-    bit after the sync through the CRC; the sync itself is passed in unstuffed."""
+    """Bit stuffing (7.1.9): after six consecutive 1s a 0 is inserted. The sync's final 1 is
+    the first 1 of the count, so the caller passes SYNC_BITS + body in one list."""
     out = []
     ones = 0
     for b in bits:
@@ -94,28 +125,23 @@ def stuff(bits):
     return out
 
 
-SYNC_BITS = lsb_bits(0x80, 8)  # KJKJKJKK from J (8.3.1)
-
-
 def pid_byte(pid):
+    """8.3.1: the 4-bit type in bits 3..0 and its complement in bits 7..4 (sent LSB first)."""
     return (pid & 0xF) | (((~pid) & 0xF) << 4)
 
 
 def token_bits(pid, addr, endp):
-    """IN, OUT, SETUP or SOF token body bits (PID, addr, endp, CRC5), before stuffing."""
+    """IN, OUT, SETUP or SOF token bits after the sync: PID, ADDR, ENDP, CRC5 (8.4.1)."""
     data = lsb_bits(addr, 7) + lsb_bits(endp, 4)
-    crc = crc5_usb(data)
-    # CRC5 is sent MSB first in the normal form (8.3.5.2)
-    return lsb_bits(pid_byte(pid), 8) + data + [(crc >> (4 - i)) & 1 for i in range(5)]
+    return lsb_bits(pid_byte(pid), 8) + data + crc5_bits(data)
 
 
 def data_bits(pid, payload):
-    """DATA0 or DATA1 body bits (PID, payload, CRC16 low byte then high byte)."""
+    """DATA0 or DATA1 bits after the sync: PID, the payload, CRC16 (8.4.4)."""
     body = []
     for byte in payload:
         body += lsb_bits(byte, 8)
-    crc = crc16_usb(body)
-    return lsb_bits(pid_byte(pid), 8) + body + lsb_bits(crc, 8) + lsb_bits(crc >> 8, 8)
+    return lsb_bits(pid_byte(pid), 8) + body + crc16_bits(body)
 
 
 def handshake_bits(pid):
@@ -123,12 +149,12 @@ def handshake_bits(pid):
 
 
 def packet_symbols(bits, line=J):
-    """Sync and stuffed body on the wire, from idle line `line`. No EOP."""
-    return nrzi_encode(SYNC_BITS + stuff(bits), line)
+    """Sync, then the body, stuffed from the sync on, NRZI encoded from idle `line`. No EOP."""
+    return nrzi_encode(stuff(SYNC_BITS + list(bits)), line)
 
 
 def eop_symbols():
-    """End of packet (7.1.13): SE0 for two bit times, then J for one bit time."""
+    """End of packet (7.1.13.2.1): SE0 for about two bit times, then the bus returns to J."""
     return [SE0, SE0, J]
 
 
@@ -138,7 +164,7 @@ def packet_with_eop(bits, line=J):
 
 # ---------------------------------------------------------------------------
 # Decoder. Input: (D+, D-) symbols, one per bit time, sampled at the bit centre. It runs the
-# reverse steps of the encoder above (NRZI, unstuff, field split, CRC check).
+# reverse steps of the encoder (NRZI, unstuff from the sync on, sync check, field split, CRC).
 # ---------------------------------------------------------------------------
 class DecodeError(Exception):
     pass
@@ -163,7 +189,7 @@ def nrzi_decode(symbols, prev):
 
 
 def unstuff(bits):
-    """Drop the stuffed 0 after each run of six 1s. A seventh 1 is a stuffing error."""
+    """Drop the stuffed 0 after each run of six 1s (7.1.9). A seventh 1 is a stuffing error."""
     out = []
     ones = 0
     i = 0
@@ -182,9 +208,9 @@ def unstuff(bits):
 
 
 def decode_packet(symbols):
-    """Decode one packet from its symbols (sync through the last data bit; the EOP, starting
-    at the first SE0, is ignored). Raises DecodeError on a bad sync, a bad PID check, a
-    stuffing error, or a bad CRC. Returns a dict with the PID and its fields."""
+    """Decode one packet from its symbols (from J before the sync through the last data bit;
+    the EOP, starting at the first SE0, is ignored). Raises DecodeError on a bad sync, a bad
+    PID check, a stuffing error, or a bad CRC (the residual of 8.3.5 is checked)."""
     end = len(symbols)
     for i, s in enumerate(symbols):
         if s == SE0:
@@ -194,7 +220,11 @@ def decode_packet(symbols):
     start = find_sync(syms)
     if start is None:
         raise DecodeError("no sync")
-    bits = unstuff(nrzi_decode(syms[start:], K))  # the sync's last symbol is K
+    first = start - len(SYNC_BITS)  # the sync's first symbol
+    bits = unstuff(nrzi_decode(syms[first:], J))  # the sync starts from the idle J
+    if bits[:8] != SYNC_BITS:
+        raise DecodeError("sync bits %s" % bits[:8])
+    bits = bits[8:]
     if len(bits) < 8:
         raise DecodeError("packet shorter than a PID")
     pid_raw = bits_to_int(bits[:8])
@@ -206,16 +236,15 @@ def decode_packet(symbols):
     if pid in (PID_OUT, PID_IN, PID_SETUP, PID_SOF):
         if len(body) != 16:
             raise DecodeError("token length %d" % len(body))
-        if bits_to_int(body[11:16][::-1]) != crc5_usb(body[0:11]):
-            raise DecodeError("CRC5 wrong")
+        if not residual_ok(body, CRC5_POLY, 5, CRC5_RESIDUAL):
+            raise DecodeError("CRC5 residual wrong")
         out.update(addr=bits_to_int(body[0:7]), endp=bits_to_int(body[7:11]))
     elif pid in (PID_DATA0, PID_DATA1):
         if len(body) < 16 or len(body) % 8:
             raise DecodeError("data length %d" % len(body))
+        if not residual_ok(body, CRC16_POLY, 16, CRC16_RESIDUAL):
+            raise DecodeError("CRC16 residual wrong")
         payload_bits = body[:-16]
-        crc_val = bits_to_int(body[-16:-8]) | (bits_to_int(body[-8:]) << 8)
-        if crc_val != crc16_usb(payload_bits):
-            raise DecodeError("CRC16 wrong")
         out["payload"] = bytes(bits_to_int(payload_bits[i:i + 8])
                                for i in range(0, len(payload_bits), 8))
     elif pid in (PID_ACK, PID_NAK, PID_STALL, PID_NYET):
@@ -224,15 +253,3 @@ def decode_packet(symbols):
     else:
         raise DecodeError("unsupported PID 0x%X" % pid)
     return out
-
-
-def residue_of(bits_after_pid):
-    """Feed payload and CRC bits through the CRC16 register with no final XOR. A good packet
-    leaves CRC16_RESIDUE (8.3.5.3). Used to cross-check the chip's CRC register."""
-    crc = 0xFFFF
-    for b in bits_after_pid:
-        fb = (crc & 1) ^ b
-        crc >>= 1
-        if fb:
-            crc ^= 0xA001
-    return crc

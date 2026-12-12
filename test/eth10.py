@@ -2,13 +2,12 @@
 #
 # 10BASE-T receiver model, pure Python (protocols block 6, tests lane B).
 #
-# Written from IEEE 802.3 clause 14 (10BASE-T) and clause 3 (frame format). Subclause numbers
-# are the ones the author recalls and are UNVERIFIED: the standard text was not available
-# when this was written. The Manchester polarity used here is the one that IEEE 802.3 is
+# Written from IEEE 802.3 (10BASE-T and the frame format). The standard is not available
+# offline: no subclause numbers are cited, and every 10BASE-T number here is UNVERIFIED. The Manchester polarity used here is the one that IEEE 802.3 is
 # quoted as using (Wikipedia, "Manchester code", "Conventions for representation of data"):
 # a logic 1 is a low-to-high transition at the middle of the bit cell, a logic 0 is a
 # high-to-low transition. This is stated in the docstring of manchester_decode and is the
-# first thing to check against clause 14 when the text is available.
+# first thing to check against the standard when the text is available.
 #
 # Nothing here reads the programs, pgsim or the RTL. The FCS is checked with zlib.crc32, and
 # the IPv4 and UDP parsers are written from RFC 791 and RFC 768.
@@ -19,13 +18,13 @@
 
 import zlib
 
-PREAMBLE_BYTE = 0xAA  # 7 of these, then the SFD (802.3 clause 3.2.3? unverified)
+PREAMBLE_BYTE = 0xAA  # 7 of these, then the SFD (IEEE 802.3 frame format; unverified against the standard)
 SFD_BYTE = 0xD5
 
 
 def diff_levels(td_plus, td_minus):
     """Differential level from TD+ and TD-: +1 when TD+ is high and TD- is low, -1 the reverse,
-    0 when they are equal (802.3 clause 14, the two-wire drive). Returns a list of -1, 0, 1."""
+    0 when they are equal (the two-wire 10BASE-T drive). Returns a list of -1, 0, 1."""
     return [(p - m) for p, m in zip(td_plus, td_minus)]
 
 
@@ -93,7 +92,7 @@ def manchester_decode(levels, cell_samples, start=None):
 
 def find_frame_start(bits):
     """Index of the first bit after the SFD, or None. The SFD is the byte 0xD5 sent LSB first,
-    after at least one 0xAA byte (the preamble, 802.3 clause 3.2.3? unverified)."""
+    after at least one 0xAA byte (the preamble, IEEE 802.3 frame format; unverified against the standard)."""
     sfd = bytes_to_bits_lsb([SFD_BYTE])
     n = len(bits)
     for i in range(0, n - 8 + 1):
@@ -120,7 +119,7 @@ def bits_to_bytes_lsb(bits):
 def check_fcs(frame_bytes):
     """frame_bytes = everything from the first byte after the SFD to the end of the FCS.
     The last 4 bytes are the FCS, sent LSB first, equal to zlib.crc32 of the covered bytes
-    (802.3 clause 3.2.9, CRC-32 with the complement, the zlib definition). Returns (ok, body)."""
+    (IEEE 802.3 FCS: CRC-32, the zlib definition). Returns (ok, body)."""
     if len(frame_bytes) < 4:
         return False, b""
     body, fcs = frame_bytes[:-4], frame_bytes[-4:]
@@ -143,7 +142,7 @@ def ipv4_checksum(header):
 
 
 def parse_ethernet_ii(body):
-    """Ethernet II header (802.3 clause 3 and the DIX format): destination, source (6 each),
+    """Ethernet II header (IEEE 802.3 frame format and the Ethernet II (DIX) header): destination, source (6 each),
     EtherType (2, big endian). Returns a dict."""
     if len(body) < 14:
         raise ValueError("frame shorter than an Ethernet II header")
@@ -220,7 +219,7 @@ def decode_frame(levels, cell_samples):
 
 
 # ---------------------------------------------------------------------------
-# Link test pulses (802.3 clause 14.2 normal link pulse, unverified numbers): one NLP is a
+# Link test pulses (IEEE 802.3 10BASE-T normal link pulse, unverified numbers): one NLP is a
 # positive pulse of about 100 ns, repeated about every 16 ms. Measured here from a level
 # stream of `sample_ns` nanoseconds per sample.
 # ---------------------------------------------------------------------------
@@ -246,7 +245,7 @@ def pulse_measure(levels, sample_ns):
 
 def gaps_between_frames(levels, sample_ns, min_idle_ns):
     """Idle gaps (ns) of at least min_idle_ns with no transition: the inter-frame gap and TP_IDL
-    style idles (802.3 clause 14.2, 9.6 us interpacket gap, unverified). Returns the list."""
+    style idles (IEEE 802.3 interpacket gap of 9.6 us, unverified). Returns the list."""
     gaps = []
     last = None
     for i in range(1, len(levels)):

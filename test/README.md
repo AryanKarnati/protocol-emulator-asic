@@ -29,11 +29,11 @@ The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.p
 ## Block 6 checks: USB low speed and 10BASE-T (tests lane B, phase 1)
 
 - `usb_ls.py` is a USB low-speed host bus-functional model with no simulator dependency: the
-  encoder (sync, PID, NRZI, bit stuffing, EOP, CRC5 for tokens, CRC16 for data), and a decoder
-  that runs the reverse steps. Written from USB 2.0 chapters 7 and 8. The spec text was not
-  available when it was written, so its section numbers, and the response bound in
-  `test_proto_usb_host.py` (`RESPONSE_MAX_BITS`, 7.5 bit times, and `TIMEOUT_BITS`, 16), are
-  unverified and must be checked against the document.
+  encoder (sync, PID, NRZI, bit stuffing from the sync on, EOP, CRC5 for tokens, CRC16 for data)
+  and a decoder that runs the reverse steps. Written from USB 2.0 chapters 7 and 8, checked against
+  the spec text (orchestrator/specs/usb_20.txt): the section numbers in the module header are the
+  ones the text gives. The response window is 2 to 6.5 bit times (7.1.18.1) and the device timeout
+  window is 16 to 18 bit times (7.1.19.1), both in `test_proto_usb_host.py`.
 - `test_proto_usb_host.py` drives D+ and D- through the pad vector (the pull-up on D- is
   modelled, so an undriven bus idles at J). It decodes the chip's `lcu_usb_tx` packets with
   the decoder, sends DATA packets to `lcu_usb_rx` and checks the CRC residue and the EOP word,
@@ -41,7 +41,7 @@ The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.p
   (`usb_signalling`, `usb_packet`) in `make proto-sigrok`.
 - `eth10.py` is a 10BASE-T receiver model with no simulator dependency: Manchester decode with
   the IEEE 802.3 polarity (1 is low then high, as Wikipedia states the 802.3 convention;
-  clause 14 text not checked), SFD search, FCS by `zlib.crc32`, Ethernet II, IPv4 header
+  the standard was not available, so no subclause is cited and the numbers are unverified), SFD search, FCS by `zlib.crc32`, Ethernet II, IPv4 header
   checksum, UDP, and link-pulse and idle measurements.
 - `test_proto_eth.py` checks the model with a synthetic UDP broadcast frame and a bad FCS, and
   decodes the frame `programs/lcu_manch_tx` sends on pin 11 (1 Mbit/s here: no 10 Mbit/s

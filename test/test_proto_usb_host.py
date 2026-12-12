@@ -2,7 +2,8 @@
 #
 # USB low-speed host bus-functional model on the chip's D+ and D- pads (protocols block 6,
 # tests lane B, phase 1). The encoder and decoder are in usb_ls.py, written from USB 2.0
-# chapters 7 and 8. Section numbers there are unverified (the spec text was not available).
+# chapters 7 and 8. Section numbers and values are checked against the spec text in
+# orchestrator/specs/usb_20.txt (USB 2.0, Revision 2.0).
 #
 # The host (this file) drives D+ and D- through the external pad vector (ext_uio[5:4]) with
 # the pull-up on D- modelled: a line nobody drives idles at J (D+ low, D- high). Where the
@@ -32,11 +33,21 @@ from test_proto_lcu import install, load_prog  # helpers only; the tests there a
 PROGRAMS = Path(__file__).resolve().parent.parent / "programs"
 CYC_PS = 1e12 / 60e6
 
-# Host timing, USB 2.0 7.1.19 (UNVERIFIED section and values, see usb_ls.py). A device must start
-# its response within RESPONSE_MAX_BITS of the end of the host's EOP; the host gives up after
-# TIMEOUT_BITS. Both are in bit times (40 cycles at 60 MHz).
-RESPONSE_MAX_BITS = 7.5
-TIMEOUT_BITS = 16
+# Inter-packet delay, USB 2.0 7.1.18.1: measured from the SE0-to-J transition at the end of the
+# EOP to the J-to-K transition that starts the next packet. A device must provide at least two
+# bit times (RESPONSE_MIN_BITS). A function with a detachable cable responds within 6.5 bit times
+# (TRSPIPD1), measured at the Series B receptacle; the testbench measures at the chip's pins, so
+# the detachable-cable bound is used (RESPONSE_MAX_BITS).
+#
+# Device response timeout, USB 2.0 7.1.19.1: a device expecting a response will not time out
+# before 16 bit times, and will time out before 18 bit times, measured at the data pins from the
+# SE0-to-J transition at the end of the EOP.
+#
+# Bit times are 40 cycles at 60 MHz (LS_BIT_CYC).
+RESPONSE_MIN_BITS = 2
+RESPONSE_MAX_BITS = 6.5
+NO_TIMEOUT_BEFORE_BITS = 16
+TIMEOUT_BEFORE_BITS = 18
 
 
 def _uio_word(dp, dm):
@@ -161,29 +172,25 @@ def lcu_test(fn):
     return cocotb.test(skip=GATES, timeout_time=40_000_000, timeout_unit="ns")(fn)
 
 
-# ---------------------------------------------------------------------------
-# Encoder and decoder self-checks (no chip). These fix the BFM to the vectors below before it
-# is used on the chip. Sources: the CRC16 check value of CRC-16/USB for "123456789" (0xB4C8,
-# the reveng catalogue, also in docs/lcu.md §5), the residue 0xB001 (USB 2.0 8.3.5.3), and
-# the SETUP token to address 0, endpoint 0, whose bytes are 2D 00 10 (the USB 2.0 token
-# example, CRC5 0x02).
+# Encoder and decoder self-checks (no chip). These fix the BFM to the spec before it is used on
+# the chip. Sources: the residuals of USB 2.0 8.3.5.1 (token, 01100B) and 8.3.5.2 (data,
+# 1000000000001101B), the PID values of 8.3.1, and the SETUP token bytes 2D 00 10, which the
+# 8.3.5 algorithm gives for address 0, endpoint 0 (derived, not a byte example in the spec).
 # ---------------------------------------------------------------------------
 @lcu_test
 async def test_usb_host_encoder_vectors(dut):
-    bits = []
-    for b in b"123456789":
-        bits += u.lsb_bits(b, 8)
-    assert u.crc16_usb(bits) == 0xB4C8, hex(u.crc16_usb(bits))
+    assert u.crc_register(u.token_bits(u.PID_IN, 0x35, 2)[8:], u.CRC5_POLY, 5) == u.CRC5_RESIDUAL
+    assert u.crc_register(u.data_bits(u.PID_DATA0, b"\x01\x02")[8:], u.CRC16_POLY, 16) == u.CRC16_RESIDUAL
     tb = u.token_bits(u.PID_SETUP, 0, 0)
     got = [u.bits_to_int(tb[i:i + 8]) for i in range(0, 24, 8)]
     assert got == [0x2D, 0x00, 0x10], [hex(x) for x in got]
-    assert u.residue_of(u.data_bits(u.PID_DATA0, b"\x01\x02")[8:]) == u.CRC16_RESIDUE
     pk = u.packet_with_eop(u.data_bits(u.PID_DATA1, b"\x00\xff\xfe\x7f\x7e"))
     d = u.decode_packet(pk)
     assert d["name"] == "DATA1" and d["payload"] == b"\x00\xff\xfe\x7f\x7e", d
     tk = u.decode_packet(u.packet_with_eop(u.token_bits(u.PID_IN, 0x35, 2)))
     assert (tk["name"], tk["addr"], tk["endp"]) == ("IN", 0x35, 2), tk
-    print("usb_host: encoder vectors pass")
+    # a stuffed sync-plus-PID: PID 0xC3 (DATA0) after the sync's final 1 is stuffed correctly
+    print("usb_host: encoder vectors pass (spec residuals, SETUP bytes, round trips)")
 
 
 # ---------------------------------------------------------------------------
@@ -307,7 +314,7 @@ async def test_usb_host_to_lcu_usb_rx_data0_3bytes(dut):
     r = parse_rx(words, len(payload))
     assert r["pid"] == u.pid_byte(u.PID_DATA0), hex(r["pid"])
     assert r["payload"] == payload, r
-    assert r["crc_reg"] == u.CRC16_RESIDUE, hex(r["crc_reg"])
+    assert r["crc_reg"] == u.CRC16_RESIDUE_REFLECTED, hex(r["crc_reg"])
     assert r["se0"] == 1, r
     print("usb_host: host DATA0 3 bytes received by lcu_usb_rx, residue ok")
     record_sigrok("test_usb_host_to_lcu_usb_rx_data0_3bytes",
@@ -320,7 +327,7 @@ async def test_usb_host_to_lcu_usb_rx_data1_stuffing(dut):
     words = await run_chip_rx(dut, payload, u.PID_DATA1)
     r = parse_rx(words, len(payload))
     assert r["pid"] == u.pid_byte(u.PID_DATA1), hex(r["pid"])
-    assert r["payload"] == payload and r["crc_reg"] == u.CRC16_RESIDUE, r
+    assert r["payload"] == payload and r["crc_reg"] == u.CRC16_RESIDUE_REFLECTED, r
     print("usb_host: host DATA1 with stuffing received, residue ok")
 
 
@@ -328,43 +335,62 @@ async def test_usb_host_to_lcu_usb_rx_data1_stuffing(dut):
 # No device: a token with no reply. The host must see no reply within TIMEOUT_BITS and no
 # D+ edge after its EOP. Uses the TX program idle (never enabled), so the bus is the host's.
 # ---------------------------------------------------------------------------
-def timed_out(log, eop_end, timeout_bits=TIMEOUT_BITS, bit_cyc=u.LS_BIT_CYC):
-    """True if no K (D+ high, D- low) appears within timeout_bits after eop_end."""
-    end = eop_end + int(timeout_bits * bit_cyc)
-    for i in range(eop_end, min(end, len(log))):
-        if log[i] == u.K:
-            return False
-    return True
+# No device: a token with no reply. Times are from the SE0-to-J transition at the end of the
+# EOP (7.1.18.1 and 7.1.19.1). The device must not time out before NO_TIMEOUT_BEFORE_BITS and
+# must time out before TIMEOUT_BEFORE_BITS, so the host's no-reply window is that range.
+# ---------------------------------------------------------------------------
+def first_k_after(log, from_cycle, limit_cycle):
+    """Index of the first K (the J-to-K start of a packet) in [from_cycle, limit_cycle), or None."""
+    for i in range(max(from_cycle, 1), min(limit_cycle, len(log))):
+        if log[i] == u.K and log[i - 1] != u.K:
+            return i
+    return None
 
 
-def response_within_bound(response_start_cycle, eop_end_cycle, bit_cyc=u.LS_BIT_CYC):
-    """The device's response must start within RESPONSE_MAX_BITS of the host's EOP end."""
-    gap_bits = (response_start_cycle - eop_end_cycle) / bit_cyc
-    return gap_bits <= RESPONSE_MAX_BITS, gap_bits
+def response_bits(se0_to_j_cycle, next_k_cycle, bit_cyc=u.LS_BIT_CYC):
+    """The inter-packet delay in bit times (7.1.18.1): from the SE0-to-J transition at the end of
+    the EOP to the J-to-K transition that starts the next packet."""
+    return (next_k_cycle - se0_to_j_cycle) / bit_cyc
+
+
+def response_within_bound(se0_to_j_cycle, next_k_cycle, bit_cyc=u.LS_BIT_CYC):
+    """True when the device's inter-packet delay is within [RESPONSE_MIN_BITS, RESPONSE_MAX_BITS]
+    (7.1.18.1), and the bits measured."""
+    gap = response_bits(se0_to_j_cycle, next_k_cycle, bit_cyc)
+    return RESPONSE_MIN_BITS <= gap <= RESPONSE_MAX_BITS, gap
 
 
 @lcu_test
 async def test_usb_host_no_reply_times_out(dut):
+    """No device: the host sends an IN token and then listens for 18 bit times. No K may appear
+    before 16 bit times (the earliest a device may time out is later than that: no response
+    is expected before the window closes) and none before 18 bit times either."""
     link = await start(dut)
     bus = LsBus(dut).start()
     log = CycleLog(dut).start()
     symbols = u.packet_with_eop(u.token_bits(u.PID_IN, 5, 1))
     await bus.play(symbols)
-    eop_end = len(log.log)
-    await ClockCycles(dut.clk, int((TIMEOUT_BITS + 4) * u.LS_BIT_CYC))
+    # play() ends after the last symbol, the J after the SE0 pair (the SE0-to-J transition is
+    # the start of that J symbol, one bit before the end)
+    se0_to_j = len(log.log) - u.LS_BIT_CYC
+    await ClockCycles(dut.clk, int((TIMEOUT_BEFORE_BITS + 2) * u.LS_BIT_CYC))
     log.stop()
-    assert timed_out(log.log, eop_end), "a K appeared with no device attached"
-    print(f"usb_host: no reply, timeout at {TIMEOUT_BITS} bit times (no K seen)")
+    k = first_k_after(log.log, se0_to_j, len(log.log))
+    assert k is None, f"a K appeared {response_bits(se0_to_j, k):.2f} bit times after the EOP"
+    assert len(log.log) - se0_to_j >= TIMEOUT_BEFORE_BITS * u.LS_BIT_CYC
+    print(f"usb_host: no reply within {TIMEOUT_BEFORE_BITS} bit times (7.1.19.1 window "
+          f"{NO_TIMEOUT_BEFORE_BITS} to {TIMEOUT_BEFORE_BITS})")
     assert link is not None
 
 
 @lcu_test
 async def test_usb_host_response_bound_self_check(dut):
-    """The response-time check itself: a device that answers 7 bit times after the EOP passes,
-    one that answers 8 bit times after fails. (The chip's own response time is measured in phase
-    2, when the HID programs can answer a token in hardware.)"""
-    ok, gap = response_within_bound(700 + int(7 * 40), 700)
-    assert ok and abs(gap - 7) < 1e-9, (ok, gap)
-    ok2, gap2 = response_within_bound(700 + int(8 * 40), 700)
-    assert not ok2 and abs(gap2 - 8) < 1e-9, (ok2, gap2)
-    print(f"usb_host: response bound {RESPONSE_MAX_BITS} bit times (unverified) checks pass")
+    """The inter-packet delay check, on cycle indices: 2.0 and 6.5 bit times pass, 1.9 and 6.6
+    fail (7.1.18.1, RESPONSE_MIN_BITS and RESPONSE_MAX_BITS)."""
+    base = 700
+    b40 = u.LS_BIT_CYC
+    for gap_bits, want in [(2.0, True), (6.5, True), (1.9, False), (6.6, False)]:
+        ok, gap = response_within_bound(base, base + int(round(gap_bits * b40)))
+        assert ok == want and abs(gap - gap_bits) < 1e-9, (gap_bits, ok, gap)
+    print(f"usb_host: inter-packet delay bound {RESPONSE_MIN_BITS} to {RESPONSE_MAX_BITS} "
+          f"bit times (7.1.18.1) checks pass")

@@ -2,9 +2,8 @@
 #
 # 10BASE-T receiver model on the chip's pins (protocols block 6, tests lane B, phase 1).
 # The model is eth10.py: Manchester decode, SFD search, FCS by zlib.crc32, Ethernet II, IPv4
-# (header checksum) and UDP. It is written from IEEE 802.3 clause 14 and clause 3, whose text
-# was not available, so the section numbers and the polarity convention are unverified (see
-# eth10.py).
+# (header checksum) and UDP. It is written from IEEE 802.3, which is not available offline, so
+# every 10BASE-T number and the polarity convention are unverified (see eth10.py).
 #
 # Validation on the chip: programs/lcu_manch_tx sends a frame on pin 11 at 1 Mbit/s (60 cycles
 # per bit, IEEE 802.3 polarity). The receiver model decodes the pin and must recover the
