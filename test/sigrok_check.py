@@ -84,12 +84,34 @@ def probe_names(options):
     return set(re.findall(r"=(probe_\w+)", options))
 
 
+def decoder_names(check):
+    """The decoders a check runs: its stack (e.g. usb_signalling under usb_packet), then its own."""
+    names = [check["decoder"]]
+    if check.get("stack"):
+        names.insert(0, check["stack"].split(":", 1)[0])
+    return names
+
+
+def installed_decoders(cli):
+    """The decoder names sigrok-cli -L lists (the second word of each decoder line)."""
+    res = subprocess.run([cli, "-L"], capture_output=True, text=True, timeout=120)
+    names = set()
+    for line in (res.stdout + res.stderr).splitlines():
+        m = re.match(r"^\s{2}([a-z0-9_]+)\s{2,}\S", line)
+        if m:
+            names.add(m.group(1))
+    return names
+
+
 def decode(cli, vcd, check):
     """Return the list of annotation texts the decoder produced for this check."""
+    proto = f"{check['decoder']}:{check['options']}"
+    if check.get("stack"):
+        proto = f"{check['stack']},{proto}"
     cmd = [
         cli,
         "-i", str(vcd), "-I", "vcd",
-        "-P", f"{check['decoder']}:{check['options']}",
+        "-P", proto,
         "-A", f"{check['decoder']}={check['annotation']}",
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
@@ -125,21 +147,42 @@ def main():
         print(f"SKIP {name}: {msg}")
         return 0
 
-    checks = json.loads(Path("proto_expect", f"{name}.json").read_text())
+    expect_file = Path("proto_expect", f"{name}.json")
+    if not expect_file.exists():
+        # The test writes this only after its own checks pass, so a missing file is a failed test.
+        print(f"FAIL {name}: no sigrok expectation ({expect_file}); the test did not reach its record_sigrok call")
+        return 1
+    checks = json.loads(expect_file.read_text())
     vcd = Path("proto_vcd", f"{name}.vcd")
     if not vcd.exists():
         print(f"FAIL {name}: {vcd} is missing (run the test with PROTO=1 first)")
         return 1
 
+    # A decoder that sigrok-cli does not have is a failure under REQUIRE_SIGROK=1, never a skip.
+    installed = installed_decoders(cli)
     ok = True
     for i, c in enumerate(checks):
+        missing = [d for d in decoder_names(c) if d not in installed]
+        if missing:
+            msg = f"sigrok-cli has no decoder {', '.join(missing)}"
+            if require:
+                print(f"FAIL {name}: {c['decoder']} {c['annotation']}: {msg}; REQUIRE_SIGROK=1")
+                ok = False
+            else:
+                print(f"SKIP {name}: {c['decoder']} {c['annotation']}: {msg}")
+            continue
         reduced = Path("proto_vcd", f"{name}.{i}.{c['decoder']}.vcd")
-        names = probe_names(c["options"])
+        names = probe_names(c["options"] + " " + c.get("stack", ""))
         if not names or not reduce_vcd(vcd, names, reduced):
             print(f"FAIL {name}: no probe of {c['options']} in {vcd}")
             ok = False
             continue
-        got = decode(cli, reduced, c)
+        try:
+            got = decode(cli, reduced, c)
+        except RuntimeError as e:
+            print(f"FAIL {name}: {c['decoder']} {c['annotation']}: {e}")
+            ok = False
+            continue
         want = [want_text(v) for v in c["expect"]]
         if got != want:
             ok = False
