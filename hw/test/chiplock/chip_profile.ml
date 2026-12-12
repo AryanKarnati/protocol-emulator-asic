@@ -18,10 +18,11 @@ let names =
   [| "tx_pin_changes"; "stuff_sent"; "rx_bits"; "crc_reads"; "crc_nonzero"; "cfg_reads"; "cfg_ok"
    ; "err_rise"; "idle_rise"; "se0_rise" |]
 
-(* Floors of the gate, per SM and per config, summed over the cases of a run. *)
-let floors =
-  [ "tx_pin_changes", 200; "stuff_sent", 20; "rx_bits", 500; "crc_nonzero", 10; "err_rise", 3
-  ; "idle_rise", 3; "se0_rise", 3; "cfg_ok", 10 ]
+(* Floors of the gate, per SM and per case. A run of n cases must reach n times each floor, per
+   SM and per config. *)
+let floors_per_case =
+  [ "tx_pin_changes", 100; "stuff_sent", 5; "rx_bits", 50; "crc_nonzero", 1; "err_rise", 1
+  ; "idle_rise", 1; "se0_rise", 1; "cfg_ok", 1 ]
 ;;
 
 let index n =

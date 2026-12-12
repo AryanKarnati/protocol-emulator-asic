@@ -499,17 +499,21 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     (* CLR with the enables first, so the CRC is at its init value at the start of each frame
        and holds the frame's bits for the rest of the loop (where the host reads it). *)
     let enables = 13 lor if stuff_on then 2 else 0 in
+    (* the TX source of the case: ~isr, isr (the CRC and the decoded bits, which vary), ~null
+       (all ones) and null (all zeros, which only stuffing changes) *)
+    let tx_src = seed mod 4 in
     let prog =
       [| ins (Isa.Set { delay_side = 0; dest = Set_lcu; data = 16 lor enables })
-       ; ins (Isa.Pull { delay_side = 0; if_empty = false; block = true })
+       ; ins (Isa.Mov { delay_side = 0; dest = Mov_osr; op = (if tx_src = 0 || tx_src = 2 then Op_invert else Op_none);
+                        source = (match tx_src with 0 | 1 -> Ms_isr | _ -> Ms_null) })
        ; ins (Isa.Set { delay_side = 0; dest = Set_x; data = 7 })
        ; ins (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 })
        ; ins (Isa.Jmp { delay_side = 0; cond = X_dec; addr = 3 })
        ; ins (Isa.Set { delay_side = 0; dest = Set_lcu; data = enables })
        ; ins (Isa.In { delay_side = 0; source = In_lcu; bit_count = 8 })
-       ; ins (Isa.Push { delay_side = 0; if_full = false; block = true })
+       ; ins (Isa.Push { delay_side = 0; if_full = false; block = false })
        ; ins (Isa.Mov { delay_side = 0; dest = Mov_isr; op = Op_none; source = Ms_crc })
-       ; ins (Isa.Push { delay_side = 0; if_full = false; block = true })
+       ; ins (Isa.Push { delay_side = 0; if_full = false; block = false })
        ; ins (Isa.Jmp { delay_side = 0; cond = Always; addr = 1 })
       |]
     in
@@ -585,9 +589,8 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       | 3 -> read_op ~fixed:false (0x050 + (4 * sm)) 1
       | _ -> read_op ~fixed:false (b + 0x28) 1
     in
-    let target_len = 4000 in
+    let target_len = 16000 in
     let start = len () in
-    let tx_word () = match rint 4 with 0 -> 0 | 1 -> 0xFFFF_FFFF | 2 -> 0x0000_FFFF | _ -> r32 () in
     let crc_probe sm =
       let b = base sm in
       probe sm (Crc_read { addr = b + 0x28; init = hw sm ((1 lsl w_of.(sm)) - 1) });
@@ -600,16 +603,7 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       if Array.exists (fun r -> r = 1) role && chance 0.5 then rx_window ();
       for sm = 0 to num_sms - 1 do
         match role.(sm) with
-        | 0 ->
-          (* two TX words per step: an RX window takes about a thousand cycles of the case, so
-             a single word per step would starve the TX line. The program pushes two words per TX
-             word (the ISR and the CRC), and a full RX FIFO would block the push, so the host pops
-             both of them. *)
-          write_words ~fixed:false (0x040 + (4 * sm)) [ tx_word (); tx_word () ];
-          for _ = 1 to 4 do
-            read_op ~fixed:false (0x050 + (4 * sm)) 1
-          done;
-          crc_probe sm
+        | 0 -> crc_probe sm
         | 1 -> crc_probe sm
         | _ -> ()
       done

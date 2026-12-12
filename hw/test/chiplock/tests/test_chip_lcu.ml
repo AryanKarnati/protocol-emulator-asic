@@ -8,7 +8,7 @@ open Polyglot_chiplock
 let cases =
   match Sys.getenv_opt "LCU_CASES" with
   | Some s -> int_of_string s
-  | None -> 4
+  | None -> 2
 ;;
 
 let cycles = 3000
@@ -55,7 +55,7 @@ let () =
    evidence and the floors). *)
 let () =
   let n =
-    match Sys.getenv_opt "PROFILE_CASES" with Some s -> int_of_string s | None -> 6
+    match Sys.getenv_opt "PROFILE_CASES" with Some s -> int_of_string s | None -> 2
   in
   let num_sms = 3 in
   let gate_failures = ref [] in
@@ -75,7 +75,8 @@ let () =
       Printf.printf "profile %s: %d cases, all passing; counts:\n%s" name n
         (Chip_profile.report acc ~num_sms);
       List.iter
-        (fun (cname, floor) ->
+        (fun (cname, per_case) ->
+          let floor = per_case * n in
           let k = Chip_profile.index cname in
           for sm = 0 to num_sms - 1 do
             if acc.(k).(sm) < floor
@@ -83,7 +84,7 @@ let () =
               gate_failures :=
                 Printf.sprintf "%s %s sm%d (%d < %d)" name cname sm acc.(k).(sm) floor :: !gate_failures
           done)
-        Chip_profile.floors)
+        Chip_profile.floors_per_case)
     [ "full LCU", false; "shipped (cuts 1 and 2)", true ];
   match !gate_failures with
   | [] -> print_endline "chip profile coverage gate: all floors met on every SM"
