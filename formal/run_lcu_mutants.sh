@@ -30,7 +30,7 @@ JOBS=${JOBS:-4}
 
 # Base tasks (sby file and task, "file:task") that the unmutated netlist must pass.
 BASE_FULL="lcu_inv.sby:prove lcu_inv.sby:bmc lcu_stuff.sby:prove lcu_loop.sby:man lcu_loop.sby:nrzi lcu_crc_check.sby:crc5 lcu_crc_check.sby:crc16 lcu_rxerr.sby:bmc lcu_rxlong.sby:bmc lcu_feed.sby:tx lcu_feed.sby:rx lcu_stuff.sby:bmc lcu_idle.sby:bmc"
-BASE_CUT="lcu_cut.sby:cut1 lcu_cut.sby:cut2"
+BASE_CUT="lcu_cut.sby:cut1 lcu_cut.sby:cut1p lcu_cut.sby:cut2"
 
 # Tasks for each full-set mutant (the first task that ends in DONE (FAIL kills it).
 tasks_for() {
@@ -55,6 +55,8 @@ cut_tasks_for() {
   case "$1" in
     cut1_mask)            echo "lcu_cut.sby:cut1" ;;
     rxcode2_as_nrzi)      echo "lcu_cut.sby:cut2" ;;
+    cut2_manch_inv_leak)  echo "lcu_cut.sby:cut2" ;;
+    cut1_p_bit16_lost)    echo "lcu_cut.sby:cut1p" ;;
     *)                    echo "lcu_cut.sby:cut1 lcu_cut.sby:cut2" ;;
   esac
 }
@@ -145,16 +147,23 @@ mkdir -p "$OUT/results"
 
 # Stage 1: the unmutated netlist must pass every base task.
 for ft in $BASE; do echo "base $ft"; done | xargs -P "$JOBS" -L 1 sh "$here/run_lcu_mutants.sh" --job "$SET"
+xs=$?
+[ "$xs" -eq 0 ] || { echo "xargs failed in the baseline stage (status $xs)" >&2; exit 2; }
 bad=0
 for ft in $BASE; do
   tag=$(echo "$ft" | tr ':' '_')
   r=$(cut -d' ' -f2 "$OUT/results/base_$tag.res" 2>/dev/null)
-  [ "$r" = ok ] || { echo "BASELINE FAILED: $ft is $r" >&2; bad=1; }
+  [ "$r" = ok ] || { echo "BASELINE FAILED: $ft is ${r:-no result}" >&2; bad=1; }
 done
 if [ "$bad" -ne 0 ]; then exit 2; fi
 
-# Stage 2: the mutants, one job each.
+# Stage 2: the mutants, one job each. Every mutant must produce a result file.
+expect=$(ls $SEDGLOB | grep -c .)
 for sedf in $(ls $SEDGLOB); do echo "mut $sedf"; done | xargs -P "$JOBS" -L 1 sh "$here/run_lcu_mutants.sh" --job "$SET"
+xs=$?
+[ "$xs" -eq 0 ] || { echo "xargs failed in the mutant stage (status $xs)" >&2; exit 2; }
+got=$(ls "$OUT/results"/mut_*.res 2>/dev/null | grep -c .)
+[ "$got" -eq "$expect" ] || { echo "only $got of $expect mutants produced a result" >&2; exit 2; }
 
 killed=0
 survived=0
@@ -170,7 +179,8 @@ for sedf in $(ls $SEDGLOB); do
     *)         bad=$((bad + 1)); echo "BAD $short: ${res:-no result}" >&2 ;;
   esac
 done
-echo "killed $killed, survived $survived"
+echo "killed $killed, survived $survived, of $expect mutants"
 [ "$bad" -eq 0 ] || exit 2
 [ "$survived" -eq 0 ] || exit 1
+[ "$killed" -eq "$expect" ] || exit 1
 exit 0

@@ -40,7 +40,7 @@ lcu_rxlong.sby:bmc lcu_rxlong.sby:cover
 lcu_idle.sby:bmc lcu_idle.sby:cover
 lcu_rxerr.sby:bmc lcu_rxerr.sby:cover
 lcu_loop.sby:nrzi lcu_loop.sby:nrz5 lcu_loop.sby:cover_nrzi lcu_loop.sby:cover_nrz5
-lcu_cut.sby:cut1 lcu_cut.sby:cut2 lcu_cut.sby:cover_cut2"
+lcu_cut.sby:cut1 lcu_cut.sby:cut1p lcu_cut.sby:cut2 lcu_cut.sby:cover_cut2"
 
 # One job: prepare build/lcu_prove/<set>/<tag> with the set's netlist as build/lcu.v, run one task.
 job() {
@@ -77,10 +77,16 @@ esac
 OUT="$here/build/lcu_prove/$SET"
 rm -rf "$OUT"
 mkdir -p "$OUT"
+expect=$(echo "$TASKS" | tr ' ' '\n' | grep -c .)
 echo "$TASKS" | tr ' ' '\n' | grep -v '^$' | xargs -P "$JOBS" -L 1 sh "$here/run_lcu_prove.sh" --job "$SET" > "$OUT/results.txt"
+xs=$?
 cat "$OUT/results.txt"
 n=$(grep -c "^PASS" "$OUT/results.txt")
 bad=$(grep -c "^NOT PASS" "$OUT/results.txt")
-echo "$SET netlist: $n PASS, $bad not PASS"
+echo "$SET netlist: $n PASS, $bad not PASS, of $expect tasks (xargs status $xs)"
+# Fail unless every task reported PASS and xargs itself succeeded: a job whose shell was killed
+# prints no line, so the count of PASS lines is the test, not the absence of NOT PASS lines.
+[ "$xs" -eq 0 ] || { echo "xargs failed (status $xs)" >&2; exit 1; }
+[ "$n" -eq "$expect" ] || { echo "only $n of $expect tasks reported PASS" >&2; exit 1; }
 [ "$bad" -eq 0 ] || exit 1
 exit 0

@@ -1,11 +1,14 @@
 [tasks]
 cut1
+cut1p
 cut2
 cover_cut2
 
 [options]
 cut1: mode bmc
 cut1: depth 6
+cut1p: mode bmc
+cut1p: depth 6
 cut2: mode bmc
 cut2: depth 48
 cover_cut2: mode cover
@@ -16,14 +19,17 @@ smtbmc boolector
 
 [script]
 cut1: read_verilog -formal lcu_cut1_harness.v
+cut1p: read_verilog -formal lcu_cut1p_harness.v
 cut2: read_verilog -formal lcu_cut2_harness.v
 cover_cut2: read_verilog -formal -DCOVER lcu_cut2_harness.v
 read_verilog -formal lcu.v
 cut1: prep -top lcu_cut1_harness
+cut1p: prep -top lcu_cut1p_harness
 cut2: prep -top lcu_cut2_harness
 cover_cut2: prep -top lcu_cut2_harness
 
 [files]
 build/lcu.v
 lcu_cut1_harness.v
+lcu_cut1p_harness.v
 lcu_cut2_harness.v
