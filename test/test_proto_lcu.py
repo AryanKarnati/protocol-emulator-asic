@@ -785,6 +785,14 @@ async def timed_lcu_read(dut, link, cs_log, t_ref, target_bits, bit_ps):
     if not falls:
         raise AssertionError("no CS_N fall recorded for the LCU_CFG read")
     sample = falls[0] + READ_SAMPLE_CYC * CYC_PS
+    intended = t_ref + target_bits * bit_ps
+    # The margin that matters: the read lands within 20 cycles (half a 40-cycle USB bit) of the
+    # instant computed from the bit timing. The sample offset is calibrated on the RTL, so this
+    # check is on the landing, not on the calibration itself.
+    if abs(sample - intended) > 20 * CYC_PS:
+        raise AssertionError(
+            f"LCU_CFG read sampled {(sample - t_ref) / bit_ps:.2f} bit times after the reference, "
+            f"intended {target_bits} (more than 20 cycles off)")
     return v, (sample - t_ref) / bit_ps
 
 
@@ -830,8 +838,6 @@ async def test_lcu_cut2_idle_rise_matches_count(dut):
             v, f, at = rows[(code, tb)]
             if (v >> 27) & 1 != 1:
                 raise AssertionError(f"RX_EN (LCU_CFG[27]) not set by the forced set lcu: {v:#010x}")
-            if abs(at - tb) > 1.0:
-                raise AssertionError(f"read sampled {at:.2f} bit times after the edge, wanted {tb}")
     for code in (0, 2):
         if rows[(code, 15)][1]["IDLE"]:
             raise AssertionError(
@@ -888,8 +894,6 @@ async def test_lcu_usb_eop_err_clear_at_5_bits(dut):
     )
     if lcu_flags(v)["ERR"]:
         raise AssertionError(f"ERR set {at:.2f} bit times after the EOP end, before the stuffing limit")
-    if abs(at - 5) > 1.0:
-        raise AssertionError(f"read sampled {at:.2f} bit times after the EOP, wanted 5")
 
 
 @lcu_test
@@ -907,8 +911,6 @@ async def test_lcu_usb_eop_err_set_by_6_bits(dut):
     )
     if not lcu_flags(v)["ERR"]:
         raise AssertionError(f"ERR not set {at:.2f} bit times after the EOP end, on an idle J line")
-    if abs(at - 6) > 1.0:
-        raise AssertionError(f"read sampled {at:.2f} bit times after the EOP, wanted 6")
 
 
 def _check_usb_rx(got, payload, pid):
@@ -1021,7 +1023,19 @@ async def run_manch_tx(dut, payload):
 async def test_lcu_manch_tx_4bytes_crc(dut):
     """lcu_manch_tx: a frame of four payload bytes. Decoded here from the pin (each bit a low and
     high half, 1 = low then high): the preamble, SFD, length, payload and CRC-32 (zlib) match."""
-    payload = [0x01, 0x02, 0x03, 0xFE]
+    await check_manch_frame(dut, "test_lcu_manch_tx_4bytes_crc", [0x01, 0x02, 0x03, 0xFE])
+
+
+@lcu_test
+async def test_lcu_manch_tx_bytes_00_ff_55_aa(dut):
+    """lcu_manch_tx: a second payload, 00 FF 55 AA, with the byte patterns that stress the bit
+    order and the preamble-like 55 in the payload. Decoded as the first test is."""
+    await check_manch_frame(dut, "test_lcu_manch_tx_bytes_00_ff_55_aa", [0x00, 0xFF, 0x55, 0xAA])
+
+
+async def check_manch_frame(dut, name, payload):
+    """Send payload with lcu_manch_tx and decode pin 11 as IEEE 802.3 Manchester (the checks as in
+    test_lcu_manch_tx_4bytes_crc)."""
     pin = await run_manch_tx(dut, payload)
     bit_ps = MANCH_BIT * CYC_PS
     half_ps = bit_ps / 2
@@ -1038,7 +1052,7 @@ async def test_lcu_manch_tx_4bytes_crc(dut):
             raise AssertionError(f"Manchester bit {k}: no mid-bit transition (halves {first}, {second})")
         bits.append(second)  # a 1 is low then high: the second half is 1
     # the edge grid: every edge is within 6 cycles of a half-bit boundary
-    check_grid("test_lcu_manch_tx_4bytes_crc", pin, t0, half_ps, 6, "pin 11")
+    check_grid(name, pin, t0, half_ps, 6, "pin 11")
     stream = [sum(bits[8 * i + j] << j for j in range(8)) for i in range(len(bits) // 8)]
     if stream[:8] != [0x55] * 7 + [0xD5]:
         raise AssertionError(f"preamble and SFD {[hex(x) for x in stream[:8]]}")
@@ -1097,6 +1111,11 @@ async def test_lcu_regs_reset_and_masks(dut):
     got = await link.reg(sm(0, O_LCU_CFG))
     if got & 0x0F00_0000 != 0 or got & 0x00FF_FFFF != 0x00FF_FFFF:
         raise AssertionError(f"LCU_CFG after 0xFFFFFFFF reads {got:#010x}")
+    # [31:28] are the virtual pins 24 to 27. With RX off, nothing staged and no CLR yet, all four
+    # read 0: SE0 (RX_SE0_EN is set, but pins 0 and 1 read high through the pad path), BITRDY, ERR,
+    # IDLE (needs RX_EN).
+    if got >> 28 != 0:
+        raise AssertionError(f"LCU_CFG[31:28] after 0xFFFFFFFF reads {got >> 28:#x}, expected 0")
     await link.write(sm(0, O_LCU_CFG), 0)
     await link.write(sm(0, O_LCU_POLY), 0)
     await link.write(sm(0, O_LCU_RXCFG), 0)
@@ -1104,3 +1123,257 @@ async def test_lcu_regs_reset_and_masks(dut):
         v = await link.reg(sm(0, off))
         if v != 0:
             raise AssertionError(f"SM0 register {off:#04x} did not clear: {v:#010x}")
+
+
+# ===========================================================================
+# f. Staging, BITRDY and ERR, the DPLL sample instant, SE0 mid-packet, pin 11 at reset
+# ===========================================================================
+# `in lcu, n` is IN (000 + 100 source) with count n: 0x4000 | (0b100 << 5) | n (lcu.md 4.3)
+IN_LCU_1 = 0x4081
+# set lcu with imm5 = RX_EN (bit 3) and CLR (bit 4), then RX_EN only, CLR without RX_EN, and RX off
+SET_LCU_RX_CLR = SET_LCU_OP | 0b11000
+SET_LCU_RX_OFF = SET_LCU_OP | 0b00000
+SET_LCU_CLR_RX_OFF = SET_LCU_OP | 0b10000
+
+
+async def lcu_rx_idle_setup(dut):
+    """lcu_can_rx on SM1 with the SM left disabled, so nothing consumes the staging. Its RX is
+    turned on by a forced set lcu (engine.md F1: a forced instruction runs with the SM disabled)."""
+    link = await start(dut)
+    prog = load_prog("lcu_can_rx")
+    await install(link, 1, prog)
+    dut.can_loop.value = 0
+    dut.ext_ui.value = 16  # pin 20 recessive
+    return link
+
+
+@lcu_test
+async def test_lcu_bitrdy_follows_staging(dut):
+    """Virtual pin 25, BITRDY = staging count >= 1 (lcu.md 4.7), read as LCU_CFG[29]. With RX_EN on
+    and a recessive line the RX stages one bit per bit time, so BITRDY must read 1. The RX is then
+    turned off (set lcu with RX_EN 0, no CLR, so the staging stays) and `in lcu, 1` takes the bits
+    one at a time: BITRDY must read 1 while any are staged and 0 once the last is taken, and stay 0
+    (no bit arrives with RX off)."""
+    link = await lcu_rx_idle_setup(dut)
+    await force(link, 1, SET_LCU_RX_CLR)
+    await ClockCycles(dut.clk, 10 * CAN_BIT)  # about 10 bits staged, under the 32 limit
+    v = await link.reg(sm(1, O_LCU_CFG))
+    if not lcu_flags(v)["BITRDY"]:
+        raise AssertionError(f"BITRDY 0 with RX_EN on and bits arriving: LCU_CFG {v:#010x}")
+    await force(link, 1, SET_LCU_RX_OFF)
+    drained = 0
+    while True:
+        v = await link.reg(sm(1, O_LCU_CFG))
+        if not lcu_flags(v)["BITRDY"]:
+            break
+        if drained == 32:
+            raise AssertionError("BITRDY still 1 after 32 bits were taken")
+        await force(link, 1, IN_LCU_1)
+        drained += 1
+    if drained < 1:
+        raise AssertionError("no bit was staged to take")
+    await ClockCycles(dut.clk, 20 * CAN_BIT)
+    v = await link.reg(sm(1, O_LCU_CFG))
+    if lcu_flags(v)["BITRDY"] or (v >> 27) & 1:
+        raise AssertionError(f"after the staging drained: BITRDY set or RX_EN set, LCU_CFG {v:#010x}")
+    print(f"test_lcu_bitrdy_follows_staging: {drained} bits taken, BITRDY 1 before, 0 after")
+
+
+@lcu_test
+async def test_lcu_staging_overrun_sets_err(dut):
+    """Staging holds 32 bits. A bit delivered into a full staging register is dropped and sets ERR
+    (lcu.md 4.6 step 3, pin 26 in 4.7, sticky until CLR). Nothing runs `in lcu` here, so the
+    recessive line fills the staging after 33 bit times: ERR must be 0 at 20 bit times and 1 at 40.
+    CLR (set lcu with CLR, RX off) clears ERR and the staging."""
+    link = await lcu_rx_idle_setup(dut)
+    await force(link, 1, SET_LCU_RX_CLR)
+    await ClockCycles(dut.clk, 20 * CAN_BIT)
+    v20 = await link.reg(sm(1, O_LCU_CFG))
+    await ClockCycles(dut.clk, 20 * CAN_BIT)
+    v40 = await link.reg(sm(1, O_LCU_CFG))
+    if lcu_flags(v20)["ERR"]:
+        raise AssertionError(f"ERR set at 20 bit times, before the 33rd bit: LCU_CFG {v20:#010x}")
+    if not lcu_flags(v40)["ERR"]:
+        raise AssertionError(f"ERR not set at 40 bit times, after the staging overran: LCU_CFG {v40:#010x}")
+    await force(link, 1, SET_LCU_CLR_RX_OFF)
+    v = await link.reg(sm(1, O_LCU_CFG))
+    if lcu_flags(v)["ERR"] or lcu_flags(v)["BITRDY"]:
+        raise AssertionError(f"after CLR: ERR or BITRDY still set, LCU_CFG {v:#010x}")
+    print(f"test_lcu_staging_overrun_sets_err: ERR {lcu_flags(v20)['ERR']} at 20, "
+          f"{lcu_flags(v40)['ERR']} at 40, {lcu_flags(v)['ERR']} after CLR")
+
+
+def _first_both_low(dp, dm, after):
+    """The first time after `after` (ps) that D+ and D- are both low: the start of SE0."""
+    for t in sorted({t for t, _ in dp.changes + dm.changes if t > after}):
+        if dp.level_at(t + 1) == 0 and dm.level_at(t + 1) == 0:
+            return t
+    return None
+
+
+@lcu_test
+async def test_lcu_usb_se0_low_mid_packet_eop_word_after_se0(dut):
+    """lcu_usb_rx, a packet held in its EOP. (a) SE0 (LCU_CFG[28], virtual pin 24) reads 0 in the
+    middle of the packet: a USB packet never has D+ and D- both low, so a stuck-1 SE0 shows here.
+    (b) The EOP word captures the pins after SE0 has begun, so it arrives with SE0 = 1 and ERR = 0."""
+    payload = [0x42, 0x17]
+    link = await start(dut)
+    prog = load_prog("lcu_usb_rx")
+    await install(link, 1, prog)
+    dut.ext_uio.value = _uio_word(*J)
+    cs = EdgeLog(dut.spi_cs_n).start()
+    dp = EdgeLog(dut.probe_usb_dp).start()
+    dm = EdgeLog(dut.probe_usb_dm).start()
+    await enable(link, 1 << 1)
+    await push_tx(link, 1, len(payload) + 2)
+    symbols, _ = usb_rx_drive(payload, PID_DATA0, True, hold=True)
+    hold = Hold()
+    hold.on = True
+    bit_ps = USB_BIT * CYC_PS
+    t_drive = get_sim_time("ps")
+    drv = cocotb.start_soon(drive_usb(dut, symbols, USB_BIT, hold))
+    # (a) mid-packet: 30 bit times in, inside the PID and the payload
+    v_mid, at_mid = await timed_lcu_read(dut, link, cs, t_drive, 30, bit_ps)
+    if lcu_flags(v_mid)["SE0"]:
+        raise AssertionError(f"SE0 set 30 bit times into the packet: LCU_CFG {v_mid:#010x}")
+    n_words = (len(payload) + 3) // 4 + 3
+    # (b) The EOP word takes the pins at its push, after `wait 1 pin 24` (SE0 has begun). Its SE0 bit
+    # is therefore 1 only if the push came once SE0 had begun: a push before SE0 reads 0. The push
+    # time itself is not visible on the host link (a FIFO read takes about 17 bit times, so the words
+    # are read with SE0 held), so the SE0 bit is the evidence, and _check_usb_rx requires it.
+    words = await pop_words(link, 1, n_words)
+    hold.on = False
+    await drv
+    t_se0 = _first_both_low(dp, dm, t_drive)
+    if t_se0 is None:
+        raise AssertionError("D+ and D- were never both low (no SE0 at the EOP)")
+    got = parse_usb_rx(words, len(payload))
+    _check_usb_rx(got, payload, PID_DATA0)
+    print(f"test_lcu_usb_se0_low_mid_packet_eop_word_after_se0: mid-packet SE0 "
+          f"{lcu_flags(v_mid)['SE0']} at {at_mid:.2f} bit times; SE0 starts "
+          f"{(t_se0 - t_drive) / bit_ps:.2f} bit times into the packet; EOP word SE0 {got['se0']}")
+
+
+# The DPLL test. PERIOD is 40 cycles (16.4 in LCU_RXCFG). Bits of 40 cycles, except the first data
+# bit (21 cycles, one cycle past the first sample at edge + 20) and the second (60 cycles).
+DPLL_BASE = [1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0, 1]
+DPLL_DATA = [(DPLL_BASE[0], 21), (DPLL_BASE[1], 60)] + [(b, 40) for b in DPLL_BASE[2:]]
+
+
+def dpll_levels(data, lead=4):
+    """The pin levels: `lead` recessive bits, a SOF (dominant, one bit), then the data bits."""
+    lv = [1] * (40 * lead) + [0] * 40
+    for bit, dur in data:
+        lv += [bit] * dur
+    return lv
+
+
+def contract_samples(levels, start, period_cyc):
+    """lcu.md 4.6 steps 1 to 4 for NRZ with RX_RESYNC = 1, from the start cycle (a SOF edge, P = 0).
+    Returns the sampled bits. The first sample is at start + ceil(PERIOD/2) = start + 20 for 40."""
+    per = period_cyc * 16
+    half = per >> 1
+    out = []
+    P = 0
+    se = 0
+    for k in range(start, len(levels)):
+        if k == start or levels[k] != levels[k - 1]:
+            Pe, se = 0, 0  # step 1: an edge restarts the phase
+        else:
+            Pe = P
+        if se == 0 and Pe >= half:  # step 2
+            out.append(levels[k])
+            se = 1
+        Pn = Pe + 16  # step 3
+        if Pn >= per:
+            Pn -= per
+            se = 0
+        P = Pn  # step 4
+    return out
+
+
+async def drive_levels(dut, levels):
+    """Drive pin 20 (ext_ui[4]) with one level per clock cycle, from the next falling edge."""
+    for lv in levels:
+        await FallingEdge(dut.clk)
+        dut.ext_ui.value = 16 if lv else 0
+
+
+@lcu_test
+async def test_lcu_dpll_sample_instant_within_one_cycle(dut):
+    """lcu_can_rx at PERIOD 40 cycles (NRZ, RX_RESYNC = 1). The sample of a bit is at the first
+    cycle with phase >= PERIOD/2 after its edge: edge + 20. A data bit that lasts 21 cycles is
+    sampled at edge + 20, so a sample one cycle late (PERIOD + 1) would read the next bit instead.
+    A data bit that lasts 60 cycles gets one sample at edge + 20 and the wrap at edge + 39 starts a
+    second phase whose sample is at edge + 60; that sample is taken only if no edge comes first, and
+    a sample one cycle early (PERIOD - 1, wrap at 38, sample at 59) reads the same level and adds a
+    bit. The expected bits are the contract model (contract_samples) of the pin levels, which is
+    the stimulus bits. The model must differ at PERIOD 39 and 41, so the stimulus can see a
+    one-cycle move."""
+    link = await start(dut)
+    prog = load_prog("lcu_can_rx")
+    await install(link, 1, prog)
+    await link.write(sm(1, O_LCU_RXCFG), 20 | (40 * 16) << 8)  # RX_PIN 20, PERIOD 40.0 cycles
+    levels = dpll_levels(DPLL_DATA)
+    sof_at = 4 * 40
+    want = contract_samples(levels, sof_at, 40)
+    if want != [0] + DPLL_BASE:
+        raise AssertionError(f"the contract model gives {want}, not the stimulus bits")
+    for per in (39, 41):
+        if contract_samples(levels, sof_at, per) == want:
+            raise AssertionError(f"the stimulus does not change at PERIOD {per}; it cannot see a one-cycle move")
+    n = len(want)
+    dut.can_loop.value = 0
+    dut.ext_ui.value = 16
+    await enable(link, 1 << 1)
+    await push_tx(link, 1, n)
+    drv = cocotb.start_soon(drive_levels(dut, levels + [1] * 40))
+    words = await pop_words(link, 1, n // 32 + 3)
+    await drv
+    got = parse_can_rx(words, n)
+    if got["bits"] != want:
+        raise AssertionError(f"decoded {got['bits']}, the contract gives {want}")
+    if got["err"]:
+        raise AssertionError("ERR set in the DPLL stimulus (no stuffing error is expected)")
+
+
+# ===========================================================================
+# g. CAN pin 11 at reset
+# ===========================================================================
+@lcu_test
+async def test_lcu_can_pin11_recessive_before_sof(dut):
+    """The hazard: probe_can_bus (tb.v) masks pin 11 until its first rise, because pin 11 is
+    uo_out[3] and resets to 0, which is dominant. A CAN bus read from reset would decode SOFs before
+    the program runs. The reset level is 0 by design: the engine's reset sets pins_out 0 (engine.md
+    R0). So this test reads pin 11 from reset through enable and requires: 0 at reset and with the SM
+    disabled; then the first change after enable is the program's `set pins, 1` (recessive), and only
+    after it the SOF (the first dominant level)."""
+    link = await start(dut)
+    pin = EdgeLog(dut.probe_pin11).start()
+    if _int(dut.probe_pin11) != 0:
+        raise AssertionError(f"pin 11 at reset is {_int(dut.probe_pin11)}, engine.md R0 gives pins_out 0")
+    prog = load_prog("lcu_can_tx")
+    await install(link, 0, prog)
+    await ClockCycles(dut.clk, 200)
+    if len(pin.changes) != 1:
+        raise AssertionError(f"pin 11 changed before the program was enabled: {pin.changes}")
+    wire, full, _ = can_frame(0x123, [0x01])
+    words = can_tx_words(full[:-15])
+    t_en = get_sim_time("ps")
+    await enable(link, 1)
+    for w in words:
+        await push_tx(link, 0, w)
+    await ClockCycles(dut.clk, int((len(wire) + 30) * CAN_BIT))
+    pin.stop()
+    after = [(t, v) for t, v in pin.changes if t >= t_en]
+    if not after:
+        raise AssertionError("pin 11 did not change after enable")
+    if after[0][1] != 1:
+        raise AssertionError(f"the first change after enable is to {after[0][1]}, expected the recessive set")
+    falls = [t for t, v in after if v == 0]
+    if not falls:
+        raise AssertionError("no SOF on pin 11")
+    if falls[0] <= after[0][0]:
+        raise AssertionError("SOF before the recessive set")
+    print(f"test_lcu_can_pin11_recessive_before_sof: recessive set {(after[0][0] - t_en) / CYC_PS:.0f} "
+          f"cycles after enable, SOF {(falls[0] - after[0][0]) / CYC_PS:.0f} cycles after it")
