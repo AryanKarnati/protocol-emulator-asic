@@ -362,3 +362,34 @@ val debug : t -> int -> debug
 val stall_code : stall -> int
 
 val stall_name : stall -> string
+
+(** The source of an instruction attempt: IMEM fetch, an EXEC latch, or a host (INSTR) write. *)
+type src =
+  | Imem
+  | Exec
+  | Host
+
+(** One instruction attempt, for the functional coverage of hw/test/coverage.ml. Fields are
+    read before the cycle's updates: [at_lcfg], [at_rxcfg] and [at_en] are the LCU configuration
+    (LCU_CFG, LCU_RXCFG) and enables, [at_stall] is the outcome, [at_jump] tells a PC write, [at_stuff] a stuff-bit OUT. *)
+type attempt =
+  { at_sm : int
+  ; at_src : src
+  ; at_word : int
+  ; at_ins : Isa.t
+  ; at_cfg : Config.t
+  ; at_lcu_on : bool
+  ; at_lcfg : int
+  ; at_en : int
+  ; at_rxcfg : int
+  ; at_cut1 : bool
+  ; at_cut2 : bool
+  ; at_side : int option
+  ; at_delay : int
+  ; at_stall : stall option
+  ; at_jump : bool
+  ; at_stuff : bool
+  }
+
+(** Called for every instruction attempt when set (None by default). *)
+val attempt_observer : (attempt -> unit) option ref

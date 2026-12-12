@@ -1193,6 +1193,30 @@ let lcu_word = function
   | _ -> false
 ;;
 
+(* Functional coverage (hw/test/coverage.ml): one record per instruction attempt, with the
+   configuration and LCU enables from before the cycle. [attempt_observer] is None outside
+   coverage runs, so the model is the same for every other caller. *)
+type attempt =
+  { at_sm : int
+  ; at_src : src
+  ; at_word : int
+  ; at_ins : Isa.t (** [Isa.Illegal] when the word does not run (reserved, or LCU with lcu off) *)
+  ; at_cfg : Config.t
+  ; at_lcu_on : bool
+  ; at_lcfg : int
+  ; at_en : int
+  ; at_rxcfg : int
+  ; at_cut1 : bool
+  ; at_cut2 : bool
+  ; at_side : int option
+  ; at_delay : int
+  ; at_stall : stall option (** [None]: the attempt completed *)
+  ; at_jump : bool
+  ; at_stuff : bool
+  }
+
+let attempt_observer : (attempt -> unit) option ref = ref None
+
 (* Execute [word] once. [src] decides PC, delay and latch handling. Returns true if the
    instruction is an OUT. *)
 let attempt sm ~src ~word ~synced ~irq_snap ~bodyw ~sidew ~setw ~clrw =
@@ -1214,8 +1238,30 @@ let attempt sm ~src ~word ~synced ~irq_snap ~bodyw ~sidew ~setw ~clrw =
   let ins_body = if legal then ins else Isa.Illegal word in
   (* A stuff-bit OUT counts as a non-OUT tick for R5 (lcu.md 4.4, ruling 3). *)
   sm.lc.stuff_out <- false;
+  let lcfg0 = sm.lc.lcfg and en0 = sm.lc.en and rxcfg0 = sm.lc.rxcfg in
   let outcome = body sm ins_body ~src ~synced ~irq_snap ~bodyw ~setw ~clrw in
   let is_out = (match ins with Isa.Out _ -> true | _ -> false) && not sm.lc.stuff_out in
+  (match !attempt_observer with
+   | None -> ()
+   | Some f ->
+     f
+       { at_sm = sm.index
+       ; at_src = src
+       ; at_word = word
+       ; at_ins = ins_body
+       ; at_cfg = c
+       ; at_lcu_on = sm.lcu_on
+       ; at_lcfg = lcfg0
+       ; at_en = en0
+       ; at_rxcfg = rxcfg0
+       ; at_cut1 = sm.lc.cut1
+       ; at_cut2 = sm.lc.cut2
+       ; at_side = side
+       ; at_delay = delay
+       ; at_stall = (match outcome with Stalled r -> Some r | Done _ -> None)
+       ; at_jump = (match outcome with Done { jump = Some _; _ } -> true | _ -> false)
+       ; at_stuff = sm.lc.stuff_out
+       });
   (* Side-set is applied on the first attempt, even if the instruction stalls
      (datasheet 3.2.4 note, 3.5.1). It is written after the body, so it wins on a pin. *)
   (match side with

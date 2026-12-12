@@ -20,7 +20,17 @@ let history_len = 16
 (* Run [case] (normalised by the caller, see [Case.normalise]) on both. *)
 let run ~(reference : Dut.port_dut) ~(dut : Dut.port_dut) (case : Case.t) : outcome =
   let inputs = Case.dense case in
+  (* LOCKSTEP_VCD_DIR: the stimulus of every clocked cycle goes to a VCD file (vcd_export.ml).
+     Only the RTL's runs are exported: pins_in depends on the DUT's outputs, so a model's run would
+     write another stimulus under the same name. *)
+  let vcd =
+    if dut.Dut.name = "rtl"
+    then Vcd_export.start_pio ~case_text:(fun () -> Case.to_text case)
+    else None
+  in
+  let record inp = Option.iter (fun t -> Vcd_export.pio_frame t inp) vcd in
   let rst = Ports.idle ~rst_n:false in
+  record rst;
   ignore (reference.cycle rst);
   ignore (dut.cycle rst);
   let hist = Queue.create () in
@@ -63,11 +73,13 @@ let run ~(reference : Dut.port_dut) ~(dut : Dut.port_dut) (case : Case.t) : outc
        let inp = { (inputs.(!n)) with Ports.pins_in } in
        if Queue.length hist = history_len then ignore (Queue.pop hist);
        Queue.push (!n, rf) hist;
+       record inp;
        (* rxf_data was compared with the other ports above (every cycle, engine.md 7). *)
        ignore (reference.cycle inp);
        ignore (dut.cycle inp);
        incr n)
   done;
+  Option.iter (fun t -> ignore (Vcd_export.finish t)) vcd;
   match !result with
   | Some f -> f
   | None -> Pass { cycles = total }

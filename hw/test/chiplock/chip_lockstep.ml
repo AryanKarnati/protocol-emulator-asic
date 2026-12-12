@@ -106,6 +106,10 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
   let lcu = c.Chip_case.lcu in
   let m = M.create ~num_sms ~imem_depth ~lcu ~cut1:cut ~cut2:cut () in
   let sim = rtl_create ~cut ~lcu ~num_sms ~imem_depth in
+  (* LOCKSTEP_VCD_DIR: the pins of every clocked cycle go to a VCD file (vcd_export.ml). *)
+  let vcd =
+    Polyglot_lockstep.Vcd_export.start_chip ~case_text:(fun () -> Yojson.Safe.to_string (Chip_case.to_json c))
+  in
   let n = Array.length c.Chip_case.cycles in
   let result = ref None in
   let k = ref 0 in
@@ -113,11 +117,17 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
     let y = c.Chip_case.cycles.(!k) in
     if y.Chip_case.rst
     then (
+      Option.iter (fun t -> Polyglot_lockstep.Vcd_export.chip_frame t ~rst:true ~ui:0 ~uio:0) vcd;
       M.reset m;
       rtl_reset sim)
     else (
       let mobs = M.observe m in
       rtl_drive sim ~ui:y.Chip_case.ui ~uio:y.Chip_case.uio;
+      Option.iter
+        (fun t ->
+          Polyglot_lockstep.Vcd_export.chip_frame t ~rst:false ~ui:y.Chip_case.ui
+            ~uio:(to_int !(Sim.in_port sim "uio_in")))
+        vcd;
       let robs =
         List.map (fun (name, _) -> name, out sim name) mobs
       in
@@ -135,6 +145,7 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
           | None -> rtl_clock sim)));
     incr k
   done;
+  Option.iter (fun t -> ignore (Polyglot_lockstep.Vcd_export.finish t)) vcd;
   match !result with
   | Some o -> o
   | None -> Pass { cycles = n }
@@ -178,6 +189,23 @@ let shrink ?model ?(limit = 400) (c : Chip_case.t) (f : failure) : Chip_case.t *
    is compared by the model, and the model compares nothing that is not an output. A mismatch is
    reported by name, before any case runs. *)
 let check_port_list () =
+  (* The VCD export's chip port list is the RTL's input ports, in both the shipped and the
+     block 4 builds (vcd_export.ml). *)
+  List.iter
+    (fun (cut, lcu) ->
+      let sim = rtl_create ~cut ~lcu ~num_sms:3 ~imem_depth:64 in
+      let got =
+        Sim.in_ports sim
+        |> List.map (fun (n, r) -> n, Hardcaml.Bits.width !r)
+        |> List.filter (fun (n, _) -> n <> "clock")
+        |> List.sort compare
+      in
+      let want = List.sort compare Polyglot_lockstep.Vcd_export.chip_ports in
+      if got <> want
+      then
+        failwith
+          (Printf.sprintf "VCD chip port list differs from the RTL inputs (cut %b lcu %b)" cut lcu))
+    [ true, true; false, false ];
   let rtl = Polyglot_hw.Chip.O.to_list (Polyglot_hw.Chip.O.map Polyglot_hw.Chip.O.port_names_and_widths ~f:(fun (name, _) -> name)) in
   let m = Chip.create ~num_sms:4 () in
   let model_obs = List.map fst (Chip.observe m) in
