@@ -43,18 +43,24 @@ VERILOG_SOURCES += $(PWD)/tb.v
 TOPLEVEL = tb
 
 # List test modules to run, separated by commas and without the .py suffix:
-COCOTB_TEST_MODULES = test,test_debug,test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la,test_proto_lcu
+COCOTB_TEST_MODULES = test,test_debug,test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la,test_proto_lcu,test_proto_usb_host,test_proto_eth
+
+# COVERAGE_VCD=1 records the top-level inputs of each chip test to cov_vcd/<test>.vcd (cov_vcd.py).
+# Off by default; the runs are unchanged without it.
+ifeq ($(COVERAGE_VCD),1)
+export COVERAGE_VCD
+endif
 
 # Protocol tests (protocols.md section 5). PROTO=1 builds with VCD dumping of the testbench's
 # own signals (tb.vcd), for the sigrok-cli decodes. `make proto-sigrok` runs each test that
 # records a sigrok expectation on its own (one VCD per test), then decodes its VCD with
 # sigrok_check.py. Without sigrok-cli the decode is skipped; with REQUIRE_SIGROK=1 it fails.
 PROTO_SIM_BUILD = sim_build/proto
-PROTO_SIGROK_TESTS ?= test_uart_tx_115200 test_uart_tx_1000000 test_ws2812_800k test_ws2812_reset test_uart_rx_115200 test_spi_controller_mode0_1mhz test_spi_controller_mode1_1mhz test_spi_controller_mode2_1mhz test_spi_controller_mode3_1mhz test_spi_target_mode0_1mhz test_i2c_controller_write_100k test_i2c_target_write_100k test_lcu_usb_tx_data0_1byte test_lcu_usb_tx_data1_3bytes_stuffing test_lcu_usb_tx_data0_8bytes test_lcu_can_tx_id123_dlc1 test_lcu_can_tx_crc_stuffing test_lcu_can_tx_back_to_back
+PROTO_SIGROK_TESTS ?= test_uart_tx_115200 test_uart_tx_1000000 test_ws2812_800k test_ws2812_reset test_uart_rx_115200 test_spi_controller_mode0_1mhz test_spi_controller_mode1_1mhz test_spi_controller_mode2_1mhz test_spi_controller_mode3_1mhz test_spi_target_mode0_1mhz test_i2c_controller_write_100k test_i2c_target_write_100k test_lcu_usb_tx_data0_1byte test_lcu_usb_tx_data1_3bytes_stuffing test_lcu_usb_tx_data0_8bytes test_lcu_can_tx_id123_dlc1 test_lcu_can_tx_crc_stuffing test_lcu_can_tx_back_to_back test_usb_host_decodes_lcu_usb_tx_data0_1byte test_usb_host_decodes_lcu_usb_tx_data1_stuffing test_usb_host_to_lcu_usb_rx_data0_3bytes
 ifeq ($(PROTO),1)
 COMPILE_ARGS += -DVCD_DUMP
 FST =
-COCOTB_TEST_MODULES = test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la,test_proto_lcu
+COCOTB_TEST_MODULES = test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la,test_proto_lcu,test_proto_usb_host,test_proto_eth
 SIM_BUILD = $(PROTO_SIM_BUILD)
 endif
 

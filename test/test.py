@@ -21,6 +21,7 @@
 import os
 
 import cocotb
+import cov_vcd
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 from cocotbext.spi import SpiBus, SpiConfig, SpiMaster
@@ -381,6 +382,7 @@ async def start(dut, sck_half=4, cs_high=4, clock=True):
     """Reset, release, and return a Link. clock=False when a clock already runs."""
     if clock:
         cocotb.start_soon(Clock(dut.clk, CLK_PERIOD_PS, unit="ps").start())
+    cov_vcd.maybe_start(dut)  # COVERAGE_VCD=1 only (block 6 ruling 3)
     dut.ena.value = 1
     dut.spi_sck.value = 0
     dut.spi_mosi.value = 0
