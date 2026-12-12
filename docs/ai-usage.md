@@ -231,3 +231,17 @@ Rulings 10 to 12 and the other fixes in the contract's second version came from 
   - `ocaml` skipped host tests that need the Pico SDK and `pioasm`. The workflow now caches the SDK and builds `pioasm`.
 - **Gate failure after a merge.** A Model-A coverage change in `pgsim.ml` moved the line one mutant anchor matched in `hw/test/mutants`, and `dune test` failed on the integration branch. Model-A fixed the anchor and checked all 87.
 
+
+## Block 6 rulings (delegated)
+
+Block 6 started on 2026-12-12, ahead of the plan's Dec 24, while the block 5 shipping candidate was in the GDS flow. The lanes that change no netlist started first.
+
+1. **Timing ruling 7 stands, and the IMEM read is not pipelined.** The competition sets no target clock and asks for a clean Tiny Tapeout flow and precheck as signoff ([COMPETITION.md](../COMPETITION.md)). The chip routes with little margin, and placement moves Metal3 demand by about 2.5 points whenever the netlist changes, so an extra pipeline stage risks the GDS for a corner the demo board does not run at. The slow corner gets flow-only trials (resizer corners, slew repair), which are accepted only if the GDS still routes and setup at the typical and fast corners and hold at all three corners stay met. Each run reports the slow corner's frequency.
+2. **The USB and Ethernet checks belong to the tests lane (Model & tests B), not Flow & proofs.** They are cocotb tests in `test/`, which the Flow & proofs lane must not read.
+3. **Coverage is split along the firewalls.**
+   - Model & tests A measures the functional bins (opcode × field × stall reason × configuration) on `pgsim`'s side of the lockstep, without reading the RTL.
+   - Flow & proofs measures line and toggle coverage with Verilator on the generated Verilog. It replays the input ports recorded from the lockstep and cocotb runs.
+   - Holes go back to the test lanes as descriptions in the contract's terms, not as RTL.
+4. **The nightly long runs use the existing Cyclesim lockstep** in a scheduled CI workflow with a time budget. Verilator is used for coverage only.
+5. **The USB showcase is a low-speed HID boot keyboard.** It has endpoint 0 (control) and endpoint 1 (interrupt IN). A PC enumerates it without a driver, and SET_REPORT (the LED byte) exercises a control OUT data stage. The chip does the time-critical work: token decoding, address and endpoint match, CRC5 and CRC16, the ACK and NAK handshakes, and DATA replies the host has staged. The RP2350 runs the descriptors, the device state and the data toggles (DESIGN §14).
+6. **The 10BASE-T showcase sends UDP over IPv4 broadcast frames.** The host builds the headers and the checksums and streams the frame. The LCU appends the FCS, and the program sends the link pulses while idle.
