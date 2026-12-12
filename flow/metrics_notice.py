@@ -14,6 +14,7 @@ exits 0. A missing key is reported with the list of keys that do exist.
 Usage: python3 flow/metrics_notice.py [repo_root]
 """
 
+import collections
 import csv
 import glob
 import json
@@ -175,6 +176,220 @@ def compact_path(rpt):
     return out[:120]
 
 
+def net_group(name):
+    """A net's instance path without bit indices or generated wire numbers, for counting which
+    blocks' wires cross a congested region."""
+    name = re.sub(r"^net:", "", name.strip().replace("\\", ""))
+    name = re.sub(r"\[\d+\]", "", name)
+    parts = [p for p in re.split(r"[./]", name) if p]
+    keep = [p for p in parts if not re.fullmatch(r"_?\d+_?", p)]
+    return ".".join(keep[:3]) if keep else "(generated)"
+
+
+def congestion_regions(step_dir):
+    """Where global routing overflowed and whose wires cross there (block 5 trials sat at the
+    edge of Metal3 capacity). Reads OpenROAD's congestion report in the DRC text format:
+    'violation type:', 'srcs: net:...', 'bbox = ( x1, y1 ) - ( x2, y2 ) on Layer ...'."""
+    files = [f for f in glob.glob(os.path.join(step_dir, "**", "*"), recursive=True) if os.path.isfile(f)]
+    listing = [f"{os.path.relpath(f, step_dir)} {os.path.getsize(f)} B" for f in sorted(files)]
+    reports = [f for f in files if "congestion" in os.path.basename(f).lower()]
+    out = []
+    if not reports:
+        out.append("no congestion report file (" + ", ".join(os.path.basename(f) for f in sorted(files))[:300] + ")")
+    for path in reports:
+        with open(path, errors="replace") as fh:
+            text = fh.read()
+        blocks = re.split(r"(?m)^\s*violation type:\s*", text)[1:]
+        if not blocks:
+            out.append(f"-- {os.path.basename(path)} (unparsed, first lines):")
+            out.extend(text.splitlines()[:40])
+            continue
+        regions = []
+        for b in blocks:
+            kind = b.splitlines()[0].strip()
+            box = re.search(r"bbox\s*=\s*\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)\s*-\s*\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)(.*)", b)
+            ovf = re.search(r"overflow:?\s*(-?\d+)", b)
+            nets = re.findall(r"net:(\S+)", b)
+            regions.append((int(ovf.group(1)) if ovf else 1, kind,
+                            tuple(float(box.group(i)) for i in range(1, 5)) if box else None,
+                            box.group(5).strip() if box else "", nets))
+        lines = [f"{len(regions)} regions; by type: " +
+                 ", ".join(f"{k} {n}" for k, n in collections.Counter(r[1] for r in regions).most_common())]
+        boxes = [r[2] for r in regions if r[2]]
+        if boxes:
+            lines.append("union bbox: (%.0f, %.0f) - (%.0f, %.0f) um" % (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                                                                   max(b[2] for b in boxes), max(b[3] for b in boxes)))
+            grid = collections.Counter()
+            for r in regions:
+                if r[2]:
+                    grid[(int(r[2][0] // 100) * 100, int(r[2][1] // 100) * 100)] += r[0]
+            lines.append("overflow by 100 um bin (x, y lower-left): " +
+                         ", ".join(f"({x},{y}) {n}" for (x, y), n in grid.most_common(15)))
+        groups = collections.Counter(net_group(n) for r in regions for n in set(r[4]))
+        lines.append("net groups crossing congested regions (count of region-net pairs): " +
+                     ", ".join(f"{g} {n}" for g, n in groups.most_common(25)))
+        for r in sorted(regions, key=lambda r: -r[0])[:12]:
+            where = "(%.0f, %.0f)-(%.0f, %.0f) %s" % (r[2] + (r[3],)) if r[2] else "no bbox"
+            lines.append(f"overflow {r[0]} {r[1]} at {where}; {len(r[4])} nets, e.g. {' '.join(r[4][:6])}")
+        out.append(f"-- congestion regions from {os.path.basename(path)}:")
+        out.extend(lines)
+    return out
+
+
+def read_def(path):
+    """Cell origins, die box and nets (name, use, cells) from a placed DEF, in microns."""
+    with open(path, errors="replace") as fh:
+        text = fh.read()
+    unit = float((re.search(r"UNITS DISTANCE MICRONS (\d+)", text) or [0, 1000])[1])
+    die = re.search(r"DIEAREA\s*\(\s*(-?\d+)\s+(-?\d+)\s*\)\s*\(\s*(-?\d+)\s+(-?\d+)\s*\)", text)
+    die = tuple(int(v) / unit for v in die.groups()) if die else None
+    pos = {}
+    comp = re.search(r"(?s)\nCOMPONENTS \d+ ;(.*?)\nEND COMPONENTS", text)
+    for m in re.finditer(r"-\s+(\S+)\s+\S+[^;]*?\+\s+(?:PLACED|FIXED)\s+\(\s*(-?\d+)\s+(-?\d+)\s*\)", comp.group(1) if comp else ""):
+        pos[m.group(1)] = (int(m.group(2)) / unit, int(m.group(3)) / unit)
+    pins = re.search(r"(?s)\nPINS \d+ ;(.*?)\nEND PINS", text)
+    for m in re.finditer(r"-\s+(\S+)\s+\+\s+NET[^;]*?\+\s+(?:PLACED|FIXED)\s+\(\s*(-?\d+)\s+(-?\d+)\s*\)", pins.group(1) if pins else ""):
+        pos["PIN " + m.group(1)] = (int(m.group(2)) / unit, int(m.group(3)) / unit)
+    nets = []
+    sec = re.search(r"(?s)\nNETS \d+ ;(.*?)\nEND NETS", text)
+    for entry in (sec.group(1) if sec else "").split(";"):
+        m = re.match(r"\s*-\s+(\S+)", entry)
+        if not m:
+            continue
+        use = re.search(r"\+\s+USE\s+(\w+)", entry)
+        conns = re.findall(r"\(\s*(PIN\s+\S+|\S+)\s+\S*\s*\)", entry.split("+", 1)[0])
+        nets.append((m.group(1), use.group(1) if use else "SIGNAL",
+                     [("PIN " + c[4:].strip()) if c.startswith("PIN ") else c for c in conns]))
+    return die, pos, nets
+
+
+def inst_label(name):
+    """The instance path of a named net or cell ('u_polyglot.pio_block.sm_0'), None for names the
+    synthesis or resizer generated. Numbered copies (imem_17) count as one block."""
+    name = name.replace("\\", "")
+    if re.fullmatch(r"_?\d+_?|net\d+|.*\$.*|ANTENNA.*|FILLER.*|TAP.*|PHY.*|.*tie.*", name, re.I):
+        return None
+    parts = re.sub(r"\[\d+\]", "", name).split(".")
+    if len(parts) < 2:
+        return None
+    path = [re.sub(r"_\d+$", "_N", p) if p.startswith("imem") else p for p in parts[:-1]]
+    path = [p for p in path if p != "u_polyglot"] or ["top"]
+    return ".".join(path[:3])
+
+
+def propagate_labels(nets):
+    """Cells take the majority label of the named nets they touch; unnamed nets then take the
+    majority label of their cells; three rounds."""
+    net_lab = {i: inst_label(n) for i, (n, use, conns) in enumerate(nets)}
+    cell_lab = {}
+    for _ in range(3):
+        votes = collections.defaultdict(collections.Counter)
+        for i, (n, use, conns) in enumerate(nets):
+            lab = net_lab.get(i)
+            if lab and 1 < len(conns) <= 64:
+                for c in conns:
+                    votes[c][lab] += 1.0 / len(conns)
+        cell_lab = {c: v.most_common(1)[0][0] for c, v in votes.items()}
+        for i, (n, use, conns) in enumerate(nets):
+            if inst_label(n) is None:
+                v = collections.Counter(cell_lab[c] for c in conns if c in cell_lab)
+                net_lab[i] = v.most_common(1)[0][0] if v else None
+    return net_lab, cell_lab
+
+
+def placement_demand(run_dir, gr_step):
+    """Where the placed design wants horizontal wire, from the last placed DEF before global
+    routing (RUDY estimate: each net's horizontal span spread over its bounding box), and which
+    blocks' nets make the hottest bins. OpenROAD's own congestion map is not written by this
+    flow, and Metal3 is the only horizontal routing layer."""
+    num = int(os.path.basename(gr_step).split("-", 1)[0])
+    steps = sorted((d for d in glob.glob(os.path.join(run_dir, "[0-9]*-*")) if os.path.isdir(d)
+                    and int(os.path.basename(d).split("-", 1)[0]) < num),
+                   key=lambda d: int(os.path.basename(d).split("-", 1)[0]))
+    defs = [f for d in reversed(steps) for f in sorted(glob.glob(os.path.join(d, "*.def")))]
+    if not defs:
+        return ["placement demand: no placed DEF before " + os.path.basename(gr_step)]
+    die, pos, nets = read_def(defs[0])
+    if not die or not pos:
+        return [f"placement demand: could not parse {os.path.relpath(defs[0], run_dir)}"]
+    BIN, PITCH = 50.0, 0.48
+    nx, ny = int((die[2] - die[0]) // BIN) + 1, int((die[3] - die[1]) // BIN) + 1
+    dem = collections.defaultdict(float)
+    contrib = collections.defaultdict(collections.Counter)
+    total = collections.Counter()
+    count = collections.Counter()
+    longest = []
+    used = 0
+    net_lab, cell_lab = propagate_labels(nets)
+    cells_in = collections.defaultdict(collections.Counter)
+    for c, (x, y) in pos.items():
+        cells_in[(int((x - die[0]) // BIN), int((y - die[1]) // BIN))][cell_lab.get(c, "(unlabelled)")] += 1
+    for idx, (name, use, conns) in enumerate(nets):
+        if use in ("CLOCK", "POWER", "GROUND"):
+            continue
+        pts = [pos[c] for c in conns if c in pos]
+        if len(pts) < 2:
+            continue
+        used += 1
+        x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
+        y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
+        w = x1 - x0
+        if w <= 0:
+            continue
+        g = net_lab.get(idx) or "(unlabelled)"
+        total[g] += w
+        count[g] += 1
+        longest.append((w, len(pts), name))
+        h = max(y1 - y0, 1e-3)
+        bx0, bx1 = int((x0 - die[0]) // BIN), int((x1 - die[0]) // BIN)
+        by0, by1 = int((y0 - die[1]) // BIN), int((y1 - die[1]) // BIN)
+        for bx in range(bx0, bx1 + 1):
+            ox = min(x1, die[0] + (bx + 1) * BIN) - max(x0, die[0] + bx * BIN)
+            for by in range(by0, by1 + 1):
+                oy = (min(y1, die[1] + (by + 1) * BIN) - max(y0, die[1] + by * BIN)) if y1 > y0 else 1.0
+                share = (ox / w) * (oy / h if y1 > y0 else 1.0) * w
+                if share > 0:
+                    dem[(bx, by)] += share
+                    contrib[(bx, by)][g] += share
+    cap = BIN / PITCH  # Metal3 tracks across one bin, before any adjustment or blockage
+    usage = {b: (d / BIN) / cap for b, d in dem.items()}
+    out = [f"placement demand (RUDY, horizontal) from {os.path.relpath(defs[0], run_dir)}: die {die[2] - die[0]:.0f} x {die[3] - die[1]:.0f} um, "
+           f"{len(pos)} placed cells and pins, {used} signal nets, {BIN:.0f} um bins; usage = tracks wanted / Metal3 tracks (pitch {PITCH} um, raw)"]
+    vals = sorted(usage.values(), reverse=True)
+    if vals:
+        out.append("bin usage percentiles: max %.0f%%, p99 %.0f%%, p90 %.0f%%, p50 %.0f%%" % (
+            100 * vals[0], 100 * vals[len(vals) // 100], 100 * vals[len(vals) // 10], 100 * vals[len(vals) // 2]))
+        # Row profile: congestion in a horizontal-only layer often lines up along y.
+        rows = [sum(usage.get((bx, by), 0) for bx in range(nx)) / nx for by in range(ny)]
+        out.append("mean usage by row (y bins bottom to top): " + " ".join(f"{100 * r:.0f}" for r in rows))
+        cols = [sum(usage.get((bx, by), 0) for by in range(ny)) / ny for bx in range(nx)]
+        out.append("mean usage by column (x bins left to right): " + " ".join(f"{100 * c:.0f}" for c in cols))
+    hot = sorted(usage, key=lambda b: -usage[b])[:12]
+    out.append("hottest bins (x0,y0 um: usage): " + ", ".join(
+        f"({die[0] + b[0] * BIN:.0f},{die[1] + b[1] * BIN:.0f}): {100 * usage[b]:.0f}%" for b in hot))
+    for b in hot[:4]:
+        tot = sum(contrib[b].values())
+        out.append(f"  bin ({die[0] + b[0] * BIN:.0f},{die[1] + b[1] * BIN:.0f}) wire by block: " + ", ".join(
+            f"{g} {100 * v / tot:.0f}%" for g, v in contrib[b].most_common(8)) + "; cells placed: " + ", ".join(
+            f"{g} {n}" for g, n in cells_in[b].most_common(6)))
+    # Where each block sits: centroid and spread of its labelled cells.
+    where = collections.defaultdict(list)
+    for c, (x, y) in pos.items():
+        if c in cell_lab:
+            where[cell_lab[c]].append((x, y))
+    out.append("block placement (cells, centroid x,y, x range p10-p90 um): " + "; ".join(
+        f"{g} {len(v)} ({sum(p[0] for p in v) / len(v):.0f},{sum(p[1] for p in v) / len(v):.0f}) "
+        f"{sorted(p[0] for p in v)[len(v) // 10]:.0f}-{sorted(p[0] for p in v)[9 * len(v) // 10]:.0f}"
+        for g, v in sorted(where.items(), key=lambda kv: -len(kv[1]))[:14]))
+    grand = sum(total.values())
+    out.append(f"total horizontal span {grand / 1000:.0f} mm by block (share, nets): " + ", ".join(
+        f"{g} {100 * v / grand:.1f}% ({count[g]})" for g, v in total.most_common(20)))
+    out.append("longest horizontal nets (um, pins, name): " + "; ".join(
+        f"{w:.0f} {n} {nm}" for w, n, nm in sorted(longest, reverse=True)[:12]))
+    out.append("sample net names: " + " ".join(nm for _, _, nm in longest[::max(1, len(longest) // 12)][:12]))
+    return out
+
+
 def routing_report(run_dir):
     """Where the time went and how hard routing was, on success, failure or step timeout.
 
@@ -207,6 +422,12 @@ def routing_report(run_dir):
         idx = [i for i, l in enumerate(text) if "Final congestion report" in l]
         block = text[idx[-1]:idx[-1] + 12] if idx else ["no congestion report in " + os.path.basename(log)]
         block += [l for l in text if ("GRT-0704" in l or "GRT-0116" in l) and l not in block][:3]
+        # In the same annotation: GitHub keeps about 10 per step, and a passing run already has 10.
+        block += congestion_regions(os.path.dirname(log))
+        try:
+            block += placement_demand(run_dir, os.path.dirname(log))
+        except Exception as exc:  # diagnostics must never fail the job
+            block.append(f"placement demand: {type(exc).__name__}: {exc}")
         emit("notice", f"Global routing: {os.path.basename(os.path.dirname(log))}", block)
 
     for log in sorted(glob.glob(os.path.join(run_dir, "*-openroad-detailedrouting", "*.log"))):
