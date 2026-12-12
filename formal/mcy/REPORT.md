@@ -54,6 +54,9 @@ The equivalence checks have two limits, both described in `equiv/README.md`:
 
 - Asynchronous resets are converted to synchronous ones.
 - Both designs start from all flops at 0, so an equivalence holds only for sequences from that state.
+- The dsec log itself warns that 8066 registers have don't-care init values, assumed to be 0, and that the result may not verify. The BLIFs also read 3513 (reference) and 3340 (mutant) undriven nets as constant 0.
+
+**Re-check of the dsec classification (block 6 control).** The block 4 mutant database and `equiv/results.txt` were lost in the block 5 rebuild, so ids 103, 125, 181 and 187 cannot be re-run. As a stand-in, the same flow (`dsec_one.sh`, 900 s per run, full outputs then pins) was run on five killed mutants of the block 5 database against the current chip netlist: ids 55, 104, 140, 188 and 198, drawn at random from the 134 kills. All five came out FULL=TIMEOUT PINS=TIMEOUT. None was EQUIV, but none was NOT_EQUIV either, so the control does not show the flow reaching a NOT_EQUIV verdict on a killed mutant. Two planted changes show that dsec does find differences when it can: an inversion of `uo_out[0]` gives FULL=NOT_EQUIV PINS=NOT_EQUIV, and an inversion of `dbg_irq[0]` gives FULL=NOT_EQUIV PINS=EQUIV, so the full check compares the debug outputs and the pins check does not. In the full reference there are 1103 outputs and 4033 latches; ABC `strash` keeps all 1103 outputs and 4033 latches (155938 nodes before, 62033 AND nodes after). The four EQUIV ids stay as reported, unverified, and the adjusted kill rate is unchanged until they are regenerated.
 
 ## Compared with the block 3 run
 
@@ -143,7 +146,7 @@ Results for the 66 both-survivors, unbounded from reset:
 
 The `dbg_*` outputs reach the SM only as the `lcu_flags/stage/p/t/i` bundle and then the chip's `dbg_lcu_*` ports (`src/polyglot.v`, SM instance near line 6097). `docs/chip.md` §8.1 has no host register for them, so the host bus cannot read them. Whether the chip pins expose them was not checked. A difference on a debug output alone does not show the mutant is chip-observable. The 3 mutants are reported as not reaching any non-debug lcu output.
 
-The 52 non-debug differences are not classified further. Sm-level PDR on mutant 133 hit its 25-minute limit without a verdict, so the sm-level question (masked inside the SM, or reaching a pin or host read) is open for all 52. Sm-level BMC from reset reaches only depth 40 in practice; depth 130 ran out of memory at 2.4 GB.
+The 52 non-debug differences are not classified further. The worklist for block 6, grouped by first differing output with the cycle from reset, is in `formal/mcy/b5_worklist.md`. Sm-level PDR on mutant 133 hit its 25-minute limit without a verdict, so the sm-level question (masked inside the SM, or reaching a pin or host read) is open for all 52. Sm-level BMC from reset reaches only depth 40 in practice; depth 130 ran out of memory at 2.4 GB.
 
 The earlier sm-level results are withdrawn: the sm-level DIFFERS for 9, 98 and 171 were step-1 artifacts on `dbg_t`, and the sm-level "no difference within 40 cycles" results rest on the void miter flow.
 
