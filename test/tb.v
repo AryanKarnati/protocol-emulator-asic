@@ -90,7 +90,11 @@ module tb ();
   // probe_can_bus is that pin with the far end's drive on it (the CAN wired AND, ACK dominant);
   // probe_usb_dp and probe_usb_dm are D+ and D- (uio 4 and 5) after the pad model.
   wire probe_pin11 = uo_out[3];
-  wire probe_can_bus = uo_out[3] & ext_ui[4];
+  // Before the first TX drive (the first rise of pin 11) there is no transmitter, so the bus
+  // reads recessive; otherwise the pad's reset level 0 would decode as SOFs before the frame.
+  reg can_tx_seen = 1'b0;
+  always @(posedge uo_out[3]) can_tx_seen <= 1'b1;
+  wire probe_can_bus = (uo_out[3] & ext_ui[4]) | ~can_tx_seen;
   wire probe_usb_dp = uio_in[4];
   wire probe_usb_dm = uio_in[5];
   // spi_target (protocols.md 3): SCK 16, MOSI 17, CS_N 18 (ui_in[2:0]), MISO 10 (uo_out[2])

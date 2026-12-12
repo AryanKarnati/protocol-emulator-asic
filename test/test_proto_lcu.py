@@ -30,6 +30,7 @@ from proto_common import (
     EdgeLog,
     configure_sm,
     enable,
+    force,
     load_program,
     pull_rx,
     push_tx,
@@ -565,7 +566,7 @@ def can_checks(frames):
     ids, dlcs, datas, crcs, acks = [], [], [], [], []
     for ident, data in frames:
         _, _, crc = can_frame(ident, data)
-        ids.append(f"Identifier: {ident} (0x{ident:03x})")
+        ids.append(f"Identifier: {ident} (0x{ident:x})")  # sigrok prints the hex without padding
         dlcs.append(f"Data length code: {len(data)}")
         datas += [f"Data byte {i}: 0x{b:02x}" for i, b in enumerate(data)]
         crcs.append(f"CRC-15 sequence: 0x{crc:04x}")
@@ -595,7 +596,8 @@ async def run_can_tx(dut, name, frames):
     for ident, data in frames:
         wire, full, _ = can_frame(ident, data)
         plans.append((len(wire), wire))
-        words += can_tx_words(full)
+        # The program sends the CRC itself, so the FIFO carries SOF..last data bit only (full[:-15]).
+        words += can_tx_words(full[:-15])
     await enable(link, 1)
     # Words in order: each frame's header and bits. The TX takes them as it needs them.
     watch = cocotb.start_soon(_watch_can(dut, plans, bit_ps))
@@ -640,7 +642,9 @@ async def _watch_can(dut, plans, bit_ps):
     s = t_sof
     for n, _ in plans:
         ack = s + (n + 1) * bit_ps  # SOF..CRC is n bits; CRC delimiter at n, ACK slot at n + 1
-        windows.append((ack + 0.3 * bit_ps, ack + 0.7 * bit_ps))
+        # dominant across the whole ACK slot: a decoder samples anywhere in the bit (sigrok's
+        # sample point is late in it), and a 30 to 70% window read as NACK there
+        windows.append((ack + 0.05 * bit_ps, ack + 0.95 * bit_ps))
         s += (n + 13) * bit_ps
     start_can_ack_model(dut, windows)
     return t_sof
@@ -761,95 +765,150 @@ async def test_lcu_usb_rx_bitrate_minus_1pct(dut):
     _check_usb_rx(got, payload, PID_DATA0)
 
 
-async def usb_rx_then_idle(dut, payload, pid, *, rx_code=None, idle_bits=None, samples=20, step_bits=2):
-    """Receive a good USB packet, then read LCU_CFG while the line sits at idle J. Returns the
-    parsed words and a list of (time in ps from the end of the EOP, flags) samples. The samples
-    are taken one after another, since the host link cannot be used while the RX is popped.
-    rx_code None keeps the program's RX_CODE (NRZI for USB)."""
+# The host link samples LCU_CFG this many cycles after CS_N falls. Calibrated on the RTL with a
+# forced SE0 across a read on the RTL: SE0 was seen from 304 cycles after the fall and not from
+# 320, so the sample is at about 312 cycles.
+READ_SAMPLE_CYC = 312
+SET_LCU_OP = 0xE000 | (0b011 << 5)  # SET, destination lcu (011); the low 5 bits are imm5
+
+
+async def timed_lcu_read(dut, link, cs_log, t_ref, target_bits, bit_ps):
+    """Read LCU_CFG so that the chip samples it target_bits after t_ref (a sim time in ps).
+    Returns (the register value, the sample time in bit times after t_ref, from the CS_N fall)."""
+    want = t_ref + target_bits * bit_ps - READ_SAMPLE_CYC * CYC_PS
+    wait = int((want - get_sim_time("ps")) // CYC_PS)
+    if wait > 0:
+        await ClockCycles(dut.clk, wait)
+    n0 = len(cs_log.changes)
+    v = await link.reg(sm(1, O_LCU_CFG))
+    falls = [t for t, lv in cs_log.changes[n0:] if lv == 0]
+    if not falls:
+        raise AssertionError("no CS_N fall recorded for the LCU_CFG read")
+    sample = falls[0] + READ_SAMPLE_CYC * CYC_PS
+    return v, (sample - t_ref) / bit_ps
+
+
+async def can_idle_probe(dut, rx_code, target_bits):
+    """lcu_can_rx with RX_EN forced on (a forced set lcu, RX and CLR) and the SM disabled. The
+    line is recessive, with one falling and then rising edge on pin 20; the rising edge is the
+    last edge and t_e. Returns (LCU_CFG value, sample time in bit times after t_e)."""
+    link = await start(dut)
+    prog = load_prog("lcu_can_rx")
+    cfg = prog["lcu"]["LCU_CFG"]
+    cfg = (cfg & ~(3 << 9)) | (rx_code << 9)  # RX_CODE, lcu.md 10.1
+    cfg = (cfg & ~(7 << 21)) | (7 << 21)  # IDLE_BITS 7: threshold (7 + 1) * 2 = 16 bit times
+    await install(link, 1, prog, lcu_cfg=cfg)
+    dut.can_loop.value = 0
+    cs = EdgeLog(dut.spi_cs_n).start()
+    dut.ext_ui.value = 16
+    await force(link, 1, SET_LCU_OP | 0b11000)  # imm5 = RX_EN (bit 3) and CLR (bit 4)
+    await ClockCycles(dut.clk, 200)
+    dut.ext_ui.value = 0
+    await ClockCycles(dut.clk, CAN_BIT // 2)
+    dut.ext_ui.value = 16
+    t_e = get_sim_time("ps")
+    return await timed_lcu_read(dut, link, cs, t_e, target_bits, CAN_BIT * CYC_PS)
+
+
+@lcu_test
+async def test_lcu_cut2_idle_rise_matches_count(dut):
+    """Cut 2 (lcu.md 10, ruling 19): RX_CODE 2 decodes as NRZ with no Manchester receiver. With
+    RX_EN on and a recessive line from the last edge, IDLE must not rise before the idle count
+    reaches (IDLE_BITS + 1) * 2 = 16 bit times, and must rise by then (+-1 bit). The same holds
+    under RX_CODE 0, at the same time. A Manchester violation would set IDLE within a few bits."""
+    rows = {}
+    for code in (0, 2):
+        for tb in (15, 17):
+            v, at = await can_idle_probe(dut, code, tb)
+            rows[(code, tb)] = (v, lcu_flags(v), at)
+    print(
+        "test_lcu_cut2_idle_rise_matches_count: (RX_CODE, target bit times, sample bit times, "
+        f"RX_EN, IDLE) {[(c, t, round(a, 2), (v >> 27) & 1, f['IDLE']) for (c, t), (v, f, a) in rows.items()]}"
+    )
+    for code in (0, 2):
+        for tb in (15, 17):
+            v, f, at = rows[(code, tb)]
+            if (v >> 27) & 1 != 1:
+                raise AssertionError(f"RX_EN (LCU_CFG[27]) not set by the forced set lcu: {v:#010x}")
+            if abs(at - tb) > 1.0:
+                raise AssertionError(f"read sampled {at:.2f} bit times after the edge, wanted {tb}")
+    for code in (0, 2):
+        if rows[(code, 15)][1]["IDLE"]:
+            raise AssertionError(
+                f"RX_CODE {code}: IDLE set 15 bit times after the last edge, before the threshold of 16"
+            )
+        if not rows[(code, 17)][1]["IDLE"]:
+            raise AssertionError(
+                f"RX_CODE {code}: IDLE not set 17 bit times after the last edge, past the threshold of 16"
+            )
+    if rows[(0, 15)][1] != rows[(2, 15)][1] or rows[(0, 17)][1] != rows[(2, 17)][1]:
+        raise AssertionError("IDLE differs between RX_CODE 0 and RX_CODE 2 at the same time")
+
+
+async def usb_eop_probe(dut, payload, pid, target_bits):
+    """Receive a good packet with lcu_usb_rx, then read LCU_CFG so that the chip samples it
+    target_bits after the EOP ends. The EOP end is the last rising edge of D- (the line goes to J).
+    Returns (parsed words, LCU_CFG value, sample time in bit times after the predicted EOP end,
+    the pop finish in bit times after it, the measured EOP end minus the prediction in cycles)."""
     link = await start(dut)
     prog = load_prog("lcu_usb_rx")
-    cfg = prog["lcu"]["LCU_CFG"]
-    if rx_code is not None:
-        cfg = (cfg & ~(3 << 9)) | (rx_code << 9)  # RX_CODE, lcu.md 10.1
-    if idle_bits is not None:
-        cfg = (cfg & ~(7 << 21)) | (idle_bits << 21)  # IDLE_BITS 23:21
-    await install(link, 1, prog, lcu_cfg=cfg)
+    await install(link, 1, prog)
     dut.ext_uio.value = _uio_word(*J)
+    cs = EdgeLog(dut.spi_cs_n).start()
+    dm = EdgeLog(dut.probe_usb_dm).start()
     await enable(link, 1 << 1)
     await push_tx(link, 1, len(payload) + 2)
     symbols, _ = usb_rx_drive(payload, pid, True, hold=False)
-    drv = cocotb.start_soon(drive_usb(dut, symbols, USB_BIT, Hold()))
-    words = await pop_words(link, 1, (len(payload) + 3) // 4 + 3)
-    await drv
-    t_eop_end = get_sim_time("ps")  # the far end is at idle J from here (the last 6 symbols)
-    out = []
-    for _ in range(samples):
-        await ClockCycles(dut.clk, int(step_bits * USB_BIT))
-        v = await link.reg(sm(1, O_LCU_CFG))
-        out.append((get_sim_time("ps") - t_eop_end, lcu_flags(v)))
-    return parse_usb_rx(words, len(payload)), out
-
-
-@lcu_test
-async def test_lcu_usb_rx_idle_after_eop(dut):
-    """lcu_usb_rx: after a good DATA0 packet the far end leaves the line at idle J. The contract
-    (lcu.md 4.7) says IDLE comes from the idle count, and ERR only from a stuffing error or a
-    staging overrun, so ERR stays 0 and IDLE rises some bit times after the EOP."""
-    payload = [0x42]
-    got, out = await usb_rx_then_idle(dut, payload, PID_DATA0)
-    _check_usb_rx(got, payload, PID_DATA0)  # ERR is 0 at the EOP itself
     bit_ps = USB_BIT * CYC_PS
-    print(
-        "test_lcu_usb_rx_idle_after_eop: samples after the EOP (bit times, flags) "
-        f"{[(round(dt / bit_ps, 1), f['IDLE'], f['ERR']) for dt, f in out]}"
-    )
-    rises = [dt for dt, f in out if f["IDLE"]]
-    if not rises:
-        raise AssertionError(f"IDLE never set on the idle line: {[(round(dt / bit_ps, 1), f) for dt, f in out]}")
+    t_drive = get_sim_time("ps")
+    drv = cocotb.start_soon(drive_usb(dut, symbols, USB_BIT, Hold()))
+    t_eop_pred = t_drive + (len(symbols) - 6) * bit_ps  # the last 6 symbols are the idle tail
+    # The read comes before the pops: popping the packet finishes about 70 bit times after the EOP,
+    # too late for a read 6 to 8 bit times after it. The packet's words wait in the FIFO.
+    v, at = await timed_lcu_read(dut, link, cs, t_eop_pred, target_bits, bit_ps)
+    words = await pop_words(link, 1, (len(payload) + 3) // 4 + 3)
+    got = parse_usb_rx(words, len(payload))
+    pop_done = (get_sim_time("ps") - t_eop_pred) / bit_ps
+    await drv
+    t_eop = [t for t, lv in dm.changes if lv == 1][-1]
+    return got, v, at, pop_done, (t_eop - t_eop_pred) / CYC_PS
 
 
 @lcu_test
-async def test_lcu_cut2_idle_only_from_count(dut):
-    """Cut 2 (lcu.md 10, ruling 19): RX_CODE = 2 decodes as NRZ with no Manchester receiver, so
-    IDLE comes only from the idle count. The USB RX program is enabled with RX_CODE 2 and IDLE_BITS
-    7 and the line is held at idle J with no edges, which is a Manchester violation in the
-    Manchester code. The count threshold is (7 + 1) * 2 = 16 bit times, so IDLE must stay 0 for
-    the first samples (about 3 bit times) and must not be 1 before the threshold."""
-    bit_ps = CAN_BIT * CYC_PS
-
-    async def idle_line(rx_code):
-        link = await start(dut)
-        prog = load_prog("lcu_can_rx")  # NRZ at RX_CODE 0
-        cfg = prog["lcu"]["LCU_CFG"]
-        cfg = (cfg & ~(3 << 9)) | (rx_code << 9)  # RX_CODE, lcu.md 10.1
-        cfg = (cfg & ~(7 << 21)) | (7 << 21)  # IDLE_BITS 7: threshold (7 + 1) * 2 = 16 bit times
-        await install(link, 1, prog, lcu_cfg=cfg)
-        dut.can_loop.value = 0
-        dut.ext_ui.value = 16  # pin 20 recessive: an idle line with no edges
-        await enable(link, 1 << 1)
-        t0 = get_sim_time("ps")
-        out = []
-        for _ in range(12):
-            v = await link.reg(sm(1, O_LCU_CFG))  # each read takes about 5.4 bit times at 120 cycles
-            out.append((get_sim_time("ps") - t0, lcu_flags(v)))
-        return out
-
-    out = await idle_line(2)
-    ref = await idle_line(0)
+async def test_lcu_usb_eop_err_clear_at_5_bits(dut):
+    """lcu_usb_rx: a good DATA0 packet. The EOP word's ERR is 0, and a read sampled 5 bit times
+    after the EOP end still sees ERR 0 (the stuffing limit is reached later, see the set test)."""
+    payload = [0x42]
+    got, v, at, pop_done, eop_err_cyc = await usb_eop_probe(dut, payload, PID_DATA0, 5)
+    _check_usb_rx(got, payload, PID_DATA0)
     print(
-        "test_lcu_cut2_idle_only_from_count: RX_CODE 2 (bit times, IDLE, ERR) "
-        f"{[(round(d / bit_ps, 1), f['IDLE'], f['ERR']) for d, f in out]}; "
-        f"RX_CODE 0 {[(round(d / bit_ps, 1), f['IDLE'], f['ERR']) for d, f in ref]}"
+        f"test_lcu_usb_eop_err_clear_at_5_bits: LCU_CFG {v:#010x} {lcu_flags(v)} sampled {at:.2f} "
+        f"bit times after the EOP end; pops done {pop_done:.2f} bit times after it; "
+        f"EOP end measured minus predicted {eop_err_cyc:.0f} cycles"
     )
-    for dt, f in out:
-        if f["ERR"]:
-            raise AssertionError(f"ERR set on the idle line under RX_CODE 2: {[(round(d / bit_ps, 1), g) for d, g in out]}")
-    if out[0][1]["IDLE"]:
-        raise AssertionError(
-            f"IDLE already set {out[0][0] / bit_ps:.1f} bit times after enable, under RX_CODE 2 "
-            f"(a Manchester violation would set it within about 5 bit times): "
-            f"{[(round(d / bit_ps, 1), g) for d, g in out]}"
-        )
+    if lcu_flags(v)["ERR"]:
+        raise AssertionError(f"ERR set {at:.2f} bit times after the EOP end, before the stuffing limit")
+    if abs(at - 5) > 1.0:
+        raise AssertionError(f"read sampled {at:.2f} bit times after the EOP, wanted 5")
+
+
+@lcu_test
+async def test_lcu_usb_eop_err_set_by_6_bits(dut):
+    """lcu_usb_rx: an idle J line after a good packet is a run of 1s (NRZI, no transitions), and
+    with stuffing on it is a stuffing error at the 7th 1 (lcu.md, the unstuff step). The RX sets
+    ERR, sticky, and a read sampled 6 bit times after the EOP end must see ERR 1. Measured: ERR is
+    0 at 5 bit times and 1 at 6 (the rise is in (5, 6] after the EOP end)."""
+    payload = [0x42]
+    got, v, at, pop_done, eop_err_cyc = await usb_eop_probe(dut, payload, PID_DATA0, 6)
+    _check_usb_rx(got, payload, PID_DATA0)
+    print(
+        f"test_lcu_usb_eop_err_set_by_6_bits: LCU_CFG {v:#010x} {lcu_flags(v)} sampled {at:.2f} "
+        f"bit times after the EOP end; pops done {pop_done:.2f} bit times after it"
+    )
+    if not lcu_flags(v)["ERR"]:
+        raise AssertionError(f"ERR not set {at:.2f} bit times after the EOP end, on an idle J line")
+    if abs(at - 6) > 1.0:
+        raise AssertionError(f"read sampled {at:.2f} bit times after the EOP, wanted 6")
 
 
 def _check_usb_rx(got, payload, pid):
