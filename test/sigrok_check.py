@@ -147,7 +147,12 @@ def main():
         print(f"SKIP {name}: {msg}")
         return 0
 
-    checks = json.loads(Path("proto_expect", f"{name}.json").read_text())
+    expect_file = Path("proto_expect", f"{name}.json")
+    if not expect_file.exists():
+        # The test writes this only after its own checks pass, so a missing file is a failed test.
+        print(f"FAIL {name}: no sigrok expectation ({expect_file}); the test did not reach its record_sigrok call")
+        return 1
+    checks = json.loads(expect_file.read_text())
     vcd = Path("proto_vcd", f"{name}.vcd")
     if not vcd.exists():
         print(f"FAIL {name}: {vcd} is missing (run the test with PROTO=1 first)")

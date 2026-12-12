@@ -68,7 +68,7 @@ include $(shell cocotb-config --makefiles)/Makefile.sim
 # include, so `make` still runs cocotb's default target.
 .PHONY: proto-sigrok
 proto-sigrok:
-	rm -rf proto_vcd proto_results
+	rm -rf proto_vcd proto_results proto_expect
 	mkdir -p proto_vcd proto_results
 	rc=0; \
 	for t in $(PROTO_SIGROK_TESTS); do \
