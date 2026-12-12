@@ -12,8 +12,31 @@ bit is 120 cycles, and PERIOD is 16 × 60 M / 500 k = 1920 (16.4).
 | RX (`wait`, LCU `rx_pin`) | 20 | ui_in[4] | Also the Manchester RX pad. |
 
 Pin 11 is free of HOST_IRQ (pin 14 is HOST_IRQ with HOSTIRQ_EN, so it is not used here). The
-loopback in the tests is pin 11 to pin 20, as in the Manchester pair. The line is recessive (1)
-when idle, and the TX holds it recessive between frames.
+loopback in the tests is pin 11 to pin 20, as in the Manchester pair. Once the program has started,
+the line is recessive (1) when idle, and the TX holds it recessive between frames. Before that, see
+the next section: pin 11 is 0 from reset.
+
+## Before the program starts: pin 11 is dominant (the board hazard)
+
+Pin 11 (uo_out[3]) is a dedicated output and is always driven. From reset it is 0 (engine.md R0:
+pins_out is 0 at reset) until lcu_can_tx's first `set pins, 1`. In Model-B's test
+(`test_lcu_can_pin11_recessive_before_sof`) that first `set pins, 1` came 552 cycles after the SM was
+enabled, and pin 11 read 0 before it.
+
+On a CAN bus, a transceiver's TXD held at 0 is dominant. So with a transceiver on pin 11, the chip
+drives the bus dominant from power-up until the host has loaded and started lcu_can_tx. If the host
+never configures the program, the bus stays dominant indefinitely. This is a board hazard, not a
+program bug: the program itself is correct once it runs.
+
+The board rule: keep the transceiver in standby or silent mode (for example its S or STB pin, driven
+from a chip pin or a pull that holds it there at reset) until the host has started lcu_can_tx and
+pin 11 reads recessive. Or put an inverting buffer or a pull-up arrangement on TXD, so that a 0 on
+the pin reads recessive on the bus.
+
+PAD_INV (docs/chip.md section 8.1 and 9.2) cannot fix this at reset. Its register is at 0 after reset
+(chip.md row 0x03C: reset value 0, mask 0x00FF7FFF), so no pad is inverted until the host writes it,
+and a host write happens after the program is loaded. PAD_INV is for the pico-examples programs that
+rely on RP2040 pad overrides (chip.md section 9.2); it does not change the reset level of pin 11.
 
 ## Algorithm
 
