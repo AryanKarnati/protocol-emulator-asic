@@ -195,6 +195,9 @@ val cov_names : string array
 
 val cov : int array
 
+(** [cov_sm.(sm).(k)]: counter [k] (names in [cov_names]) for SM [sm] alone. *)
+val cov_sm : int array array
+
 (** dbg_lcu_flags, dbg_lcu_stage, dbg_lcu_p, dbg_lcu_t and dbg_lcu_i of SM [i] (lcu.md 3). *)
 val lcu_dbg : t -> int -> int * int * int * int * int
 

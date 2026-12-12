@@ -1,6 +1,6 @@
 (library
  (name polyglot_chiplock)
- (modules chip_case chip_gen chip_lockstep)
+ (modules chip_case chip_gen chip_lockstep chip_profile)
  (libraries polyglot_pgsim polyglot_hw polyglot_lockstep hardcaml yojson))
 
 (executable
