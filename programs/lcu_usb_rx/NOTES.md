@@ -18,11 +18,16 @@ the LCU's live status.
 The LCU's live ERR and IDLE in LCU_CFG are NOT the packet's status, and the host must not use them.
 After the EOP the RX program stays at its wait for the next packet's count, with the LCU still
 enabled (`set lcu, 26` and `set lcu, 11` are not undone). The idle J line that follows the EOP then
-decodes as a run of ones. That is a stuffing violation (docs/lcu.md ruling 10), so LCU_CFG ERR rises
-a few bit times after every good packet, and IDLE rises too. Measured at the chip (the shipped
-chip, `pgsim chip-serve --loop`, reported by the coordinator): both read 1 from about 18 bit times
-after the EOP. So a read of LCU_CFG after a packet shows ERR set for a good packet, and the
-per-packet status must come from the EOP word.
+decodes as a run of ones (docs/lcu.md ruling 20, on main; it follows from §4.5, §4.6 and ruling 10):
+
+- ERR rises 5.5 bit times after the end of the EOP, for a packet whose last symbol is K. The SE0
+  makes one falling edge; then the idle J decodes as ones, and the seventh sample after SE0's start
+  is a stuffing error (STUFF_N 6, STUFF_SAME 0). A trailing J gives a longer run, so ERR comes
+  earlier for it. The timed test and the contract derivation agree on this.
+- IDLE rises later, at the idle-count threshold for the program's IDLE_BITS.
+
+So a read of LCU_CFG after a packet shows ERR set for a good packet, and the per-packet status
+must come from the EOP word. ERR stays set until CLR.
 
 ## The program
 
