@@ -65,7 +65,7 @@
 
   "//": "Timing (block 3 gate, 2026-12-05, DESIGN 15): physical timing optimisation. Without it the",
   "//": "resizer left weak cells driving long wires and even the typical corner failed at 60 MHz.",
-  "PL_TIMING_DRIVEN": true,
+  "PL_TIMING_DRIVEN": false,
   "DESIGN_REPAIR_MAX_WIRE_LENGTH": 400,
   "RUN_POST_GRT_RESIZER_TIMING": true,
 
