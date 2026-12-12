@@ -8,3 +8,11 @@
  (name test_lcu_mutants)
  (modules test_lcu_mutants)
  (libraries polyglot_lockstep polyglot_pgsim polyglot_mutant_duts))
+
+; The functional coverage gate (PLAN block 6): pgsim's side of the pio_block and chip lockstep
+; cases, every required bin of hw/test/coverage.ml hit.
+(test
+ (name test_coverage)
+ (modules test_coverage)
+ (deps (source_tree ../../../sw/pgasm/test/corpus))
+ (libraries polyglot_lockstep polyglot_pgsim polyglot_chiplock))

@@ -1,0 +1,6 @@
+; The nightly lockstep (ai-usage.md block 6 ruling 4): the Cyclesim lockstep against the RTL for a
+; wall-clock budget, with the seed in LOCKSTEP_SEED. See the header of nightly.ml for the command.
+(executable
+ (name nightly)
+ (modules nightly)
+ (libraries polyglot_lockstep polyglot_chiplock polyglot_rtl_dut polyglot_pgsim unix))
