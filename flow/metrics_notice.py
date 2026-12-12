@@ -14,6 +14,7 @@ exits 0. A missing key is reported with the list of keys that do exist.
 Usage: python3 flow/metrics_notice.py [repo_root]
 """
 
+import collections
 import csv
 import glob
 import json
@@ -175,6 +176,67 @@ def compact_path(rpt):
     return out[:120]
 
 
+def net_group(name):
+    """A net's instance path without bit indices or generated wire numbers, for counting which
+    blocks' wires cross a congested region."""
+    name = re.sub(r"^net:", "", name.strip().strip("\\"))
+    name = re.sub(r"\[\d+\]", "", name)
+    parts = [p for p in re.split(r"[./]", name) if p]
+    keep = [p for p in parts if not re.fullmatch(r"_?\d+_?", p)]
+    return ".".join(keep[:3]) if keep else "(generated)"
+
+
+def congestion_regions(step_dir):
+    """Where global routing overflowed and whose wires cross there (block 5 trials sat at the
+    edge of Metal3 capacity). Reads OpenROAD's congestion report in the DRC text format:
+    'violation type:', 'srcs: net:...', 'bbox = ( x1, y1 ) - ( x2, y2 ) on Layer ...'."""
+    files = [f for f in glob.glob(os.path.join(step_dir, "**", "*"), recursive=True) if os.path.isfile(f)]
+    listing = [f"{os.path.relpath(f, step_dir)} {os.path.getsize(f)} B" for f in sorted(files)]
+    reports = [f for f in files if "congestion" in os.path.basename(f).lower()]
+    out = []
+    if not reports:
+        out.append("no congestion report file; step files:")
+        out.extend(listing[:30])
+    for path in reports:
+        with open(path, errors="replace") as fh:
+            text = fh.read()
+        blocks = re.split(r"(?m)^\s*violation type:\s*", text)[1:]
+        if not blocks:
+            out.append(f"-- {os.path.basename(path)} (unparsed, first lines):")
+            out.extend(text.splitlines()[:40])
+            continue
+        regions = []
+        for b in blocks:
+            kind = b.splitlines()[0].strip()
+            box = re.search(r"bbox\s*=\s*\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)\s*-\s*\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)(.*)", b)
+            ovf = re.search(r"overflow:?\s*(-?\d+)", b)
+            nets = re.findall(r"net:(\S+)", b)
+            regions.append((int(ovf.group(1)) if ovf else 1, kind,
+                            tuple(float(box.group(i)) for i in range(1, 5)) if box else None,
+                            box.group(5).strip() if box else "", nets))
+        lines = [f"{len(regions)} regions; by type: " +
+                 ", ".join(f"{k} {n}" for k, n in collections.Counter(r[1] for r in regions).most_common())]
+        boxes = [r[2] for r in regions if r[2]]
+        if boxes:
+            lines.append("union bbox: (%.0f, %.0f) - (%.0f, %.0f) um" % (min(b[0] for b in boxes), min(b[1] for b in boxes),
+                                                                   max(b[2] for b in boxes), max(b[3] for b in boxes)))
+            grid = collections.Counter()
+            for r in regions:
+                if r[2]:
+                    grid[(int(r[2][0] // 100) * 100, int(r[2][1] // 100) * 100)] += r[0]
+            lines.append("overflow by 100 um bin (x, y lower-left): " +
+                         ", ".join(f"({x},{y}) {n}" for (x, y), n in grid.most_common(15)))
+        groups = collections.Counter(net_group(n) for r in regions for n in set(r[4]))
+        lines.append("net groups crossing congested regions (count of region-net pairs): " +
+                     ", ".join(f"{g} {n}" for g, n in groups.most_common(25)))
+        for r in sorted(regions, key=lambda r: -r[0])[:12]:
+            where = "(%.0f, %.0f)-(%.0f, %.0f) %s" % (r[2] + (r[3],)) if r[2] else "no bbox"
+            lines.append(f"overflow {r[0]} {r[1]} at {where}; {len(r[4])} nets, e.g. {' '.join(r[4][:6])}")
+        out.append(f"-- congestion regions from {os.path.basename(path)}:")
+        out.extend(lines)
+    return out
+
+
 def routing_report(run_dir):
     """Where the time went and how hard routing was, on success, failure or step timeout.
 
@@ -207,6 +269,8 @@ def routing_report(run_dir):
         idx = [i for i, l in enumerate(text) if "Final congestion report" in l]
         block = text[idx[-1]:idx[-1] + 12] if idx else ["no congestion report in " + os.path.basename(log)]
         block += [l for l in text if ("GRT-0704" in l or "GRT-0116" in l) and l not in block][:3]
+        # In the same annotation: GitHub keeps about 10 per step, and a passing run already has 10.
+        block += congestion_regions(os.path.dirname(log))
         emit("notice", f"Global routing: {os.path.basename(os.path.dirname(log))}", block)
 
     for log in sorted(glob.glob(os.path.join(run_dir, "*-openroad-detailedrouting", "*.log"))):
