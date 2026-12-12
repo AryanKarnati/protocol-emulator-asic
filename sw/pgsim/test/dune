@@ -96,3 +96,28 @@
   lcu_can.actual.trace)
  (action
   (diff ../../../programs/lcu_can_tx/lcu_can_tx.trace lcu_can.actual.trace)))
+
+; The eth_udp_tx TD+/TD- wire, cycle by cycle (sw/host/test/test_eth_tx.py decodes it).
+(executable
+ (name eth_tx_wire)
+ (modules eth_tx_wire)
+ (libraries polyglot_pgsim polyglot_isa yojson))
+
+; The eth_udp_tx TD+/TD- wire of one UDP broadcast frame, against the committed trace.
+(rule
+ (target eth_udp_tx.actual.trace)
+ (deps
+  eth_udp_frames.txt
+  ../../../programs/eth_udp_tx/eth_udp_tx.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run ./eth_tx_wire.exe eth_udp_frames.txt))))
+
+(rule
+ (alias runtest)
+ (deps
+  ../../../programs/eth_udp_tx/eth_udp_tx.trace
+  eth_udp_tx.actual.trace)
+ (action
+  (diff ../../../programs/eth_udp_tx/eth_udp_tx.trace eth_udp_tx.actual.trace)))
