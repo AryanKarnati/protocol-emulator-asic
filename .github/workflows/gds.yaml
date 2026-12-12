@@ -57,6 +57,13 @@ jobs:
         env:
           REQUIRE_SIGROK: "1"
 
+      # The job log needs admin rights to read; this puts each failing GL test's name and
+      # message in the annotations, so a red gl_test says why.
+      - name: GL test results as annotations
+        if: always()
+        shell: bash
+        run: python3 flow/gl_results_notice.py
+
   viewer:
     needs: gds
     runs-on: ubuntu-24.04
