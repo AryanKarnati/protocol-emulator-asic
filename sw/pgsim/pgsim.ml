@@ -367,7 +367,13 @@ let cov_names =
 ;;
 
 let cov = Array.make (Array.length cov_names) 0
-let cov_incr i = cov.(i) <- cov.(i) + 1
+(* Per-SM counters (block 5 chip profile): the same events, attributed to the SM whose step
+   produced them. [cov_cur] is set at the top of each per-SM loop. *)
+let cov_sm = Array.make_matrix 4 (Array.length cov_names) 0
+let cov_cur = ref 0
+let cov_incr i =
+  cov.(i) <- cov.(i) + 1;
+  cov_sm.(!cov_cur).(i) <- cov_sm.(!cov_cur).(i) + 1
 let cov_prev_idle = Array.make 4 0
 let cov_prev_se0 = Array.make 4 0
 
@@ -1462,6 +1468,7 @@ let step_ex ?(host = []) t =
   let virt = Array.map (fun sm -> if sm.lcu_on then lcu_virtual_pins sm.lc ~synced else 0) t.sms in
   Array.iteri
     (fun i v ->
+      cov_cur := i;
       if v land 1 <> 0 && cov_prev_se0.(i) = 0 then cov_incr 14;
       if v land 8 <> 0 && cov_prev_idle.(i) = 0 then cov_incr 13;
       cov_prev_se0.(i) <- v land 1;
@@ -1545,6 +1552,7 @@ let step_ex ?(host = []) t =
   let pin_writes = Array.init 4 (fun _ -> pinw_create ()) in
   Array.iteri
     (fun i sm ->
+      cov_cur := i;
       let tick = divider_tick sm in
       (* R16: a halted SM's tick is the STEP pulse of the previous cycle; its divider tick is
          discarded, and the divider itself runs on. *)
@@ -1615,6 +1623,7 @@ let step_ex ?(host = []) t =
      start-of-cycle configuration for everything above, which they only follow here. *)
   Array.iteri
     (fun i sm ->
+      cov_cur := i;
       if sm.lcu_on
       then (
         let lc = sm.lc in
@@ -1958,5 +1967,6 @@ let lcu_dbg t i =
 
 (* dbg_word for dbg_sel 7 to 10 (engine.md 3, lcu.md 3): the LCU register words. *)
 let lcu_dbg_word t i sel =
+  cov_cur := i;
   if sel >= 7 && sel <= 10 then cov_incr (21 + sel - 7);
   if sel >= 7 && sel <= 10 then lcu_reg t i (sel - 7) else 0

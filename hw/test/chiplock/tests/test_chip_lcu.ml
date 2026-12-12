@@ -48,3 +48,41 @@ let () =
   done;
   Printf.printf "chip shipped lockstep: %d cases at 3 SMs, 64 words, cuts 1 and 2; HWCFG 0x3D400304\n" cases
 ;;
+
+(* The LCU profile (Chip_profile): every case is run through the lockstep at each configuration,
+   and its probes and counters are summed for the coverage gate, per SM. PROFILE_CASES sets the
+   number of cases per configuration (default 6, the CI run; a longer run for the mutant
+   evidence and the floors). *)
+let () =
+  let n =
+    match Sys.getenv_opt "PROFILE_CASES" with Some s -> int_of_string s | None -> 6
+  in
+  let num_sms = 3 in
+  let gate_failures = ref [] in
+  List.iter
+    (fun (name, cut) ->
+      let acc = Chip_profile.zero () in
+      for i = 0 to n - 1 do
+        let seed = (if cut then 9500 else 9300) + i in
+        let c, probes = Chip_profile.case ~num_sms ~cut ~seed in
+        (match Chip_lockstep.run ~cut c with
+         | Chip_lockstep.Pass _ -> ()
+         | Chip_lockstep.Fail f ->
+           failwith
+             (Printf.sprintf "profile (%s) case %d (seed %d): %s" name i seed (Chip_lockstep.describe f)));
+        Chip_profile.replay ~num_sms ~cut acc c probes
+      done;
+      Printf.printf "profile %s: %d cases, all passing; counts:\n%s" name n
+        (Chip_profile.report acc ~num_sms);
+      Array.iteri
+        (fun k cname ->
+          for sm = 0 to num_sms - 1 do
+            if acc.(k).(sm) = 0 then gate_failures := Printf.sprintf "%s %s sm%d" name cname sm :: !gate_failures
+          done)
+        Chip_profile.names)
+    [ "full LCU", false; "shipped (cuts 1 and 2)", true ];
+  match !gate_failures with
+  | [] -> print_endline "chip profile coverage gate: all counters hit on every SM"
+  | l ->
+    failwith ("chip profile coverage gate: zero counters: " ^ String.concat "; " (List.rev l))
+;;
