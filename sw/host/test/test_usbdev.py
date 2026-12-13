@@ -791,7 +791,10 @@ def test_junk_then_good_packet_in_every_pass_plan(junk, payload):
             i += k
             pkts, buf = usbdev.split_rx_words(buf)
             got += pkts
-        assert got == [(usbdev.PID_DATA0, payload)], (plan, got)
+        for _ in range(3):  # passes with no new word: a delivered packet must not come back
+            pkts, buf = usbdev.split_rx_words(buf)
+            got += pkts
+        assert got == [(usbdev.PID_DATA0, payload)], (plan, got)  # exactly once
 
 
 def test_junk_then_set_report_out_still_sets_leds(bus):
@@ -817,3 +820,19 @@ def test_bus_reset_drops_carried_words(bus):
     dev.rx_buf = [0x0000C381]
     dev.bus_reset()
     assert dev.rx_buf == []
+
+
+def test_stale_release_delivers_complete_packets_and_drops_the_incomplete_rest(bus):
+    dev, h, st = bus
+    good = rx_words(usbdev.PID_DATA0, GET_DEV8)
+    dev.rx_buf = good + [0x1234C381]  # a complete SETUP, then the start of a packet that never ends
+    dev.rx_seen = dev.clock()
+    dev.rx_idle = lambda: False
+    dev.service()
+    assert dev.setup_count == 0 and len(dev.rx_buf) == len(good) + 1  # SM1 busy: held
+    h.run(int(2.1 * MS))
+    dev.service()  # no new word for RX_AGE_US: parse what is complete, drop the rest
+    assert dev.setup_count == 1
+    assert dev.rx_buf == []
+    dev.service()
+    assert dev.setup_count == 1  # delivered once
