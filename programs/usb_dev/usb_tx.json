@@ -1,0 +1,66 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "usb_tx",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 29,
+			"origin": -1,
+			"page": 1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"lcu": {"LCU_CFG": 909521, "LCU_POLY": 40961, "LCU_RXCFG": 163840},
+			"instructions": [
+				{"hex": "E076", "instruction": "set    lcu, 22"},
+				{"hex": "A0E3", "instruction": "mov    osr, null"},
+				{"hex": "6001", "instruction": "out    pins, 1"},
+				{"hex": "3FC2", "instruction": "wait   1 irq, 2               [31]"},
+				{"hex": "00CA", "instruction": "jmp    pin, 10"},
+				{"hex": "A025", "instruction": "mov    x, status"},
+				{"hex": "002E", "instruction": "jmp    !x, 14"},
+				{"hex": "C004", "instruction": "irq    nowait 4"},
+				{"hex": "A0E6", "instruction": "mov    osr, isr"},
+				{"hex": "000C", "instruction": "jmp    12"},
+				{"hex": "8080", "instruction": "pull   noblock"},
+				{"hex": "A0E2", "instruction": "mov    osr, y"},
+				{"hex": "E02F", "instruction": "set    x, 15"},
+				{"hex": "0010", "instruction": "jmp    16"},
+				{"hex": "80A0", "instruction": "pull   block"},
+				{"hex": "6020", "instruction": "out    x, 32"},
+				{"hex": "E083", "instruction": "set    pindirs, 3"},
+				{"hex": "6601", "instruction": "out    pins, 1                [6]"},
+				{"hex": "0051", "instruction": "jmp    x--, 17"},
+				{"hex": "EF00", "instruction": "set    pins, 0                [15]"},
+				{"hex": "E702", "instruction": "set    pins, 2                [7]"},
+				{"hex": "E080", "instruction": "set    pindirs, 0"},
+				{"hex": "A0E3", "instruction": "mov    osr, null"},
+				{"hex": "25A0", "instruction": "wait   1 pin, 0               [5]"},
+				{"hex": "E03F", "instruction": "set    x, 31"},
+				{"hex": "0359", "instruction": "jmp    x--, 25                [3]"},
+				{"hex": "A0E0", "instruction": "mov    osr, pins"},
+				{"hex": "6022", "instruction": "out    x, 2"},
+				{"hex": "0040", "instruction": "jmp    x--, 0"},
+				{"hex": "C003", "instruction": "irq    nowait 3"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

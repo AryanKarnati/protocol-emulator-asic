@@ -1,0 +1,46 @@
+; usb_rx: USB low-speed device receiver, run on SM0 (token role) and SM1 (data role).
+; NOTES.md in this directory has the algorithm, the pins, the FIFO formats and the limits.
+.program usb_rx
+.page 0
+.lcu rx=nrzi nrzi_ones=0 stuff_n=6 stuff_same=0 se0=1 crc_poly=0x8005 crc_width=16 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=rx rx_pin=4 rx_resync=1 idle_bits=3 clock=60M bitrate=1.5M
+.wrap_target
+start:
+    wait 1 pin 4              ; the first K of the sync
+    set lcu, 26               ; CLR, STUFF_EN, RX_EN; CRC off
+    mov isr, null
+    in lcu, 16                ; sync byte, then the PID byte (ISR[31:24])
+    jmp pin, data             ; SM1: armed (pin 8); SM0: pin 13, always 0
+    mov osr, isr              ; token path: keep the PID
+    out null, 25
+    out x, 1                  ; PID bit 1: 0 for a token, 1 for data and handshakes
+    jmp x--, ign
+    mov isr, null
+    in lcu, 16                ; ADDR, ENDP, CRC5 -> ISR[31:16]
+    mov x, isr
+    jmp x!=y, ign             ; Y = our field for endpoint 0 (SM0); SM1 never matches
+    out x, 1                  ; PID bit 2
+    jmp x--, arm              ; 1: SETUP
+    out x, 1                  ; PID bit 3
+    jmp !x, arm               ; 0: OUT
+    jmp fire                  ; IN
+arm:
+    set pins, 1               ; SM0: armed = 1 (pin 8)
+    jmp start
+ign:
+    wait 1 pin 24             ; the end of this packet
+    set pins, 0               ; SM0: armed = 0. SM1: tag = 0 (pin 9)
+    jmp start
+data:
+    set lcu, 11               ; CRC_EN, STUFF_EN, RX_EN
+loop:
+    in lcu, 8
+    mov x, crc
+    jmp x!=y, chk             ; Y = 0xB001, the CRC16 residue (SM1)
+    push noblock              ; the partial word
+    set pins, 1               ; SM1: tag = ACK (pin 9)
+fire:
+    wait 1 pin 24             ; the end of the packet
+    irq nowait 2 [7]
+chk:
+    jmp pin, loop             ; SM1: keep reading while armed
+.wrap
