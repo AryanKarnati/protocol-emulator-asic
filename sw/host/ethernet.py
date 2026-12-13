@@ -178,19 +178,35 @@ def crc_preset(stream_bits, init=MASK32):
 PREAMBLE_CRC_PRESET = crc_preset(bits_lsb_first(PREAMBLE))
 
 
-def _await_previous_frame(chip, sm, idle, polls):
-    """Wait for the program's done IRQ (flag 0) of the frame this SM sent last, then clear it.
+def _has_dummy(eth_bytes):
+    """True when tx_words adds the autopull dummy after the stream (stream bits a multiple of 32)."""
+    return (len(stream(eth_bytes)) * 8) % 32 == 0
 
-    The program raises the flag after the frame's FCS and TD+ end pulse, and it only then reaches
-    the code that pulls the next header. The LCU_CRC preset for the next frame is written after this
-    returns, so it can never land inside a frame. Until a frame has been sent, nothing is waited for.
+
+def _await_previous_frame(chip, sm, idle, polls):
+    """Make the LCU_CRC preset for the next frame safe, then write it.
+
+    Flag 0 of the IRQ register is block-wide, so one eth SM per chip (NOTES.md). If this SM has a
+    frame in flight, wait for the program's done IRQ (flag 0) of that frame. Then clear flag 0, so
+    a flag left over from before (a REG_IRQ_FORCE, a reload) cannot release the next wait. The
+    preset is written after this returns, so it never lands inside a frame. sm.init() resets
+    frame_inflight (polyglot.StateMachine.init).
     """
     from polyglot import wait_for
 
     if getattr(sm, "frame_inflight", False):
         wait_for(lambda: chip.irq() & 1, idle or (lambda: None), "eth frame done IRQ", polls)
-        chip.irq_clear(1)
-        sm.frame_inflight = False
+    chip.irq_clear(1)
+    sm.frame_inflight = False
+
+
+def _groups(words, dummy):
+    """The words as push groups: each word alone, except that the last stream word and the dummy
+    form one group, so they always go into the FIFO together."""
+    g = [[w] for w in words]
+    if dummy:
+        g[-2:] = [[words[-2], words[-1]]]
+    return g
 
 
 def send(chip, sm, eth_bytes, depth=4, idle=None, polls=20000):
@@ -198,24 +214,32 @@ def send(chip, sm, eth_bytes, depth=4, idle=None, polls=20000):
 
     Waits for the previous frame's done IRQ, presets LCU_CRC for this frame, pushes the first
     `depth` words (4, or 8 with the TX FIFO joined), starts the SM, and tops up the FIFO one word at
-    a time as the frame goes out. Raises ChipError if the FIFO runs dry mid-frame (TXSTALL). idle is
-    called between polls (a PC test uses it to run the chip). One word per put is a separate link
-    transaction, which the link cannot sustain at 10 Mbit/s (programs/eth_udp_tx/NOTES.md);
-    burst_send() is the faster path. Returns once the frame's words are pushed; the frame goes out
-    after them, and the next send() waits for it to finish.
+    a time as the frame goes out. The last stream word and the autopull dummy go in as one group.
+    Raises ChipError if the FIFO runs dry mid-frame (TXSTALL). idle is called between polls (a PC
+    test uses it to run the chip). One word per put is a separate link transaction, which the link
+    cannot sustain at 10 Mbit/s (programs/eth_udp_tx/NOTES.md); burst_send() is the faster path.
+    Returns once the frame's words are pushed; the next send() waits for the frame to finish.
     """
     from polyglot import ChipError, wait_for
 
     words = tx_words(eth_bytes)
+    dummy = _has_dummy(eth_bytes)
     _await_previous_frame(chip, sm, idle, polls)
     chip.lcu_write_crc(sm.n, PREAMBLE_CRC_PRESET)
-    for w in words[:depth]:
-        sm.put(w)
     sm.clear_txstall()
-    sm.active(1)
-    for w in words[depth:]:
-        wait_for(lambda: sm.tx_fifo() < depth, idle or (lambda: None), "eth TX room", polls)
-        sm.put(w)
+    pushed = 0
+    started = False
+    for g in _groups(words, dummy):
+        if not started and pushed + len(g) > depth:
+            sm.active(1)  # the preload is full: start the SM, then top up
+            started = True
+        if started:
+            wait_for(lambda: depth - sm.tx_fifo() >= len(g), idle or (lambda: None), "eth TX room", polls)
+        for w in g:
+            sm.put(w)
+        pushed += len(g)
+    if not started:
+        sm.active(1)
     sm.frame_inflight = True
     if sm.txstall():
         raise ChipError("eth TX: FIFO ran dry mid-frame (TXSTALL)")
@@ -228,23 +252,37 @@ def burst_send(chip, sm, eth_bytes, depth=4, min_room=None, idle=None, polls=200
     drops words, TXOVER). A burst of k words costs one command and address (4 bytes) plus k words
     on the link, so the link carries more words per second than one put at a time. Measured in
     programs/eth_udp_tx/NOTES.md.
+
+    The last stream word and the dummy are never split: a burst that would end between them is
+    shortened by one word, and the final pair waits for room for both. So however the bursts fall,
+    the dummy is in the FIFO with the last stream word.
     """
     from polyglot import REG_TXF, ChipError, wait_for
 
     words = tx_words(eth_bytes)
+    dummy = _has_dummy(eth_bytes)
     _await_previous_frame(chip, sm, idle, polls)
     chip.lcu_write_crc(sm.n, PREAMBLE_CRC_PRESET)
     addr = REG_TXF + 4 * sm.n
-    first = words[:depth]
-    chip.write(addr, first, fixed=True)
+
+    def cut(rest, take):
+        # Never leave the dummy alone behind the last stream word's burst.
+        if dummy and take == len(rest) - 1:
+            take -= 1
+        return take
+
+    take0 = cut(words, min(depth, len(words)))
+    chip.write(addr, words[:take0], fixed=True)
     sm.clear_txstall()
     sm.active(1)
-    rest = words[depth:]
+    rest = words[take0:]
     need = min_room if min_room is not None else max(1, depth // 2)
     while rest:
         # Wait for at least `need` free words (or the rest of the frame, if that is less): a burst
         # costs two link transactions (the level read and the write), so small bursts waste the link.
         want = min(need, len(rest))
+        if dummy and len(rest) == 2:
+            want = 2  # the last stream word and the dummy, together
         level = sm.tx_fifo()
         polled = 0
         while depth - level < want:
@@ -255,8 +293,9 @@ def burst_send(chip, sm, eth_bytes, depth=4, min_room=None, idle=None, polls=200
             level = sm.tx_fifo()
             polled += 1
         room = depth - level
-        chip.write(addr, rest[:room], fixed=True)
-        rest = rest[room:]
+        take = cut(rest, min(room, len(rest)))
+        chip.write(addr, rest[:take], fixed=True)
+        rest = rest[take:]
     sm.frame_inflight = True
     if sm.txstall():
         raise ChipError("eth TX: FIFO ran dry mid-frame (TXSTALL)")

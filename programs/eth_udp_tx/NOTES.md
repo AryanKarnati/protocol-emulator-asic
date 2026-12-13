@@ -60,12 +60,19 @@ code so that `mov osr, ~crc` fits in its second half without stretching a cell.
 
 `send()` and `burst_send()` do, for each frame:
 
-1. If the previous frame of this SM is in flight, wait for IRQ flag 0 (the program's done IRQ),
-   then clear it (`irq_clear(1)`).
+1. If the previous frame of this SM is in flight, wait for IRQ flag 0 (the program's done IRQ).
+   Then clear flag 0 (`irq_clear(1)`) whether or not a frame was in flight, so a flag left set
+   (REG_IRQ_FORCE, a reload) cannot release a later wait. `sm.init()` clears the in-flight state.
 2. Write `LCU_CRC` = `PREAMBLE_CRC_PRESET` (0x26b6a4c8), so that the 64 preamble and SFD bits leave
    the CRC at its initial value. This is the host-side rule that replaces CRC-off for the preamble
    (functionally the same; no `set lcu` in the middle of the frame).
-3. Push the header and the stream words (`put` or fixed-address bursts), and return.
+3. Push the header and the stream words (`put` or fixed-address bursts), and return. The last stream
+   word and the dummy word always go in together: a burst is never cut between them, and a put
+   waits for room for both.
+
+One eth SM per chip. IRQ flag 0 is block-wide (chip.md IRQ register): a second SM using flag 0,
+or a second eth driver on the same chip, would share the done flag and the wait. The host driver
+assumes it is the only user of flag 0.
 
 So a frame's preset is never written while an earlier frame is still in its CRC. Queuing frame
 N+1 early is safe: its words wait in the FIFO, and the send waits for the done IRQ first.
@@ -120,6 +127,23 @@ on `pgsim chip-serve --lcu` (TXSTALL = underrun):
 Margin at 1514 bytes, 15 MHz, 8-word joined FIFO, bursts: `cs_gap` (chip-select gap) up to 18 cycles
 passes and 19 underruns (the test `test_burst_margin_at_1514_bytes_is_cs_gap_18`). The nominal
 `cs_gap` is 4.
+
+RTL measurement (from the tests lane, not reproduced in this repo, and not the pgsim model above):
+cocotb on src/polyglot.v with cocotbext-spi, the host at SCK clk/4, the TX FIFO joined to 8 words.
+A closed-loop feed underran on a 75-byte frame after 3 top-ups, at FIFO levels 4, 2 and 1. That
+feed reads FLEVEL, then burst-writes the free room, at least 4 words at a time. The level read and
+the burst write together take more link time than the burst's own wire time (192 cycles a word).
+An open-loop timed feed worked: count the words the wire has drained since the start (one per 192
+cycles, with one word of margin), and write only the words that fit. A 1514-byte frame went out in
+102 bursts with no underrun. The pgsim table above passes bursts at 15 MHz, so the two disagree.
+The pgsim link model does not reproduce this, and the RTL result is the one to trust for the
+host-link claim until the two are reconciled.
+
+`burst_send()` in sw/host/ethernet.py is closed-loop: before each burst it reads `tx_fifo()` (FLEVEL)
+and writes the free room. On real hardware that is the slow case above. The read and the write are
+separate SPI transactions, and MicroPython adds time on top, so a closed-loop feed at 15 MHz is not
+safe for full frames on the measured RTL. The open-loop feed is the candidate fix. It is not
+implemented here: the change has to be shown on chip-serve first, and that has not been done.
 
 Between frames the link is not the limit. The program starts the next frame only after the done IRQ
 and a poll, so the gap between frames is about 34,400 cycles (0.57 ms) with a host that answers at

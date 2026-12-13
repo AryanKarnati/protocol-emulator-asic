@@ -408,7 +408,8 @@ def test_next_preset_waits_for_the_done_irq(mode):
     send(chip, sm, f2)
     kinds = [e[0] for e in chip.events]
     presets = [i for i, k in enumerate(kinds) if k == "preset"]
-    irq_clear = kinds.index("irq_clear")
+    # the clear just before the second preset (the first send also clears, before its preset)
+    irq_clear = max(i for i, k in enumerate(kinds[: presets[1]]) if k == "irq_clear")
     # Every write of the first frame comes before the second frame's preset; the IRQ is cleared
     # after the first frame's last write and before the second preset.
     f1_writes = [i for i, k in enumerate(kinds[: presets[1]]) if k in ("put", "burst")]
@@ -440,3 +441,108 @@ def test_tx_words_adds_the_autopull_dummy_only_for_word_aligned_streams():
     assert wa[-1] == 0
     assert len(wa) == 1 + (len(eth.stream(aligned)) + 3) // 4 + 1
     assert len(wu) == 1 + (len(eth.stream(unaligned)) + 3) // 4
+
+
+class _FlagChip(_FakeChip):
+    """The done IRQ flag, with a value that can be left set from before the first frame."""
+
+    def __init__(self, flag):
+        super(_FlagChip, self).__init__(busy=0)
+        self.flag = flag
+
+    def irq(self):
+        self.polls += 1
+        return self.flag & 1
+
+    def irq_clear(self, mask):
+        self.flag &= ~mask
+        self.events.append(("irq_clear", mask))
+
+
+@pytest.mark.parametrize("mode", ["put", "burst"])
+def test_flag_zero_left_set_before_the_first_send_is_cleared(mode):
+    # IRQ flag 0 is block-wide. If it is already set (REG_IRQ_FORCE, or a reload), the first send
+    # must clear it before the preset: otherwise the next frame's wait would return at once.
+    chip = _FlagChip(flag=1)
+    sm = _FakeSm(chip.events)
+    f1 = eth.frame(b"one", src_mac=SRC_MAC, src_ip=SRC_IP)
+    (eth.send if mode == "put" else eth.burst_send)(chip, sm, f1)
+    kinds = [e[0] for e in chip.events]
+    assert kinds.index("irq_clear") < kinds.index("preset")
+    assert chip.flag == 0
+    assert chip.polls == 0  # the first frame does not wait for a frame that is not there
+
+
+class _LevelSm(_FakeSm):
+    """A TX FIFO that alternates between 3 words (room 1 at depth 4) and 0 (room 4), and logs each
+    level read, so a test can see whether a put or a burst waited in between."""
+
+    def __init__(self, events):
+        super(_LevelSm, self).__init__(events)
+        self.calls = 0
+
+    def tx_fifo(self):
+        self.calls += 1
+        self.events.append(("level",))
+        return 3 if self.calls % 2 else 0
+
+
+@pytest.mark.parametrize("depth", [4, 18])
+def test_burst_split_never_separates_the_dummy_from_the_last_stream_word(depth):
+    # min_room 1 makes the bursts as small as they get. depth 18 makes the preload end exactly one
+    # word before the dummy, which the split must not leave alone.
+    fr = eth.frame(bytes(range(18)), src_mac=SRC_MAC, src_ip=SRC_IP)  # 60 bytes: word-aligned
+    words = eth.tx_words(fr)
+    assert words[-1] == 0 and len(words) == 19
+    chip = _FakeChip(busy=0)
+    sm = _LevelSm(chip.events)
+    eth.burst_send(chip, sm, fr, depth=depth, min_room=1)
+    writes = [e[1] for e in chip.events if e[0] == "burst"]
+    assert [x for ws in writes for x in ws] == words  # every word, once, in order
+    assert len(writes) >= 2, "the split must actually happen"
+    holder = [ws for ws in writes if words[-2] in ws]
+    assert len(holder) == 1 and holder[0][-1] == 0, writes
+
+
+@pytest.mark.parametrize("depth", [4, 8])
+def test_put_path_pushes_the_dummy_straight_after_the_last_stream_word(depth):
+    fr = eth.frame(bytes(range(18)), src_mac=SRC_MAC, src_ip=SRC_IP)
+    words = eth.tx_words(fr)
+    chip = _FakeChip(busy=0)
+    sm = _LevelSm(chip.events)
+    eth.send(chip, sm, fr, depth=depth)
+    puts = [i for i, e in enumerate(chip.events) if e[0] == "put"]
+    assert [chip.events[i][1] for i in puts] == words
+    # No level read between the last stream word and the dummy: they went in as one group.
+    last_stream, dummy = puts[-2], puts[-1]
+    assert not any(e[0] == "level" for e in chip.events[last_stream:dummy])
+
+
+def test_reinit_between_frames_forgets_the_frame_in_flight():
+    # After a frame's done IRQ has been seen and cleared, a sm.init() (a reload) must leave no
+    # frame in flight: the next send must not wait for an IRQ that will not come.
+    import polyglot as pg
+
+    # 15 MHz SCK with the 8-word joined FIFO and bursts: the link keeps up at 1514 bytes.
+    t = pg.SimTransport(pgsim=PGSIM, lcu=True, loop=False, sck_half=2)
+    try:
+        chip = pg.Chip(t)
+        loaded = chip.load(open(PROG_JSON).read(), page=0, offset=0)
+        sm = chip.sm(0)
+
+        def init():
+            sm.init(prog=loaded, clkdiv=1.0, out_base=6, out_count=1, set_base=6, set_count=2,
+                    out_shiftdir=1, pull_thresh=32, autopull=True, fifo_join=pg.PIO_JOIN_TX)
+
+        init()
+        chip.lcu_write_regs(0, loaded.program)
+        run = lambda: t.run(2000)
+        fr = eth.frame(b"reinit", src_mac=SRC_MAC, src_ip=SRC_IP)
+        eth.burst_send(chip, sm, fr, depth=8)
+        pg.wait_for(lambda: chip.irq() & 1, run, "frame 1 done", 40000)
+        chip.irq_clear(1)  # the flag is consumed, so no later wait can return on it
+        init()  # re-init between frames
+        eth.burst_send(chip, sm, fr, depth=8)  # must not wait for the flag
+        pg.wait_for(lambda: chip.irq() & 1, run, "frame 2 done", 40000)
+    finally:
+        t.close()

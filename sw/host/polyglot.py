@@ -1146,7 +1146,9 @@ class StateMachine(object):
         init lists are applied with forced SET instructions, in pico-sdk's order. out_count and
         set_count default to the program's init list length, or 0 (see _count). Returns the
         Loaded handle. The SM is left disabled; active(1) starts it.
+        A re-init forgets any frame the eth driver had in flight (ethernet.frame_inflight).
         """
+        self.frame_inflight = False
         c = self._c
         h = c._loaded_for(prog, page)
         p = h.program
