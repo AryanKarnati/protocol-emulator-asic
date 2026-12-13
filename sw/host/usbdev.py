@@ -150,6 +150,7 @@ class UsbDevice(object):
     never comes and whose IN is repeated (SM2 sends a NAK, irq 4) is staged again with the same
     data toggle (USB 2.0 8.5.3, 8.6.4)."""
 
+    RX_AGE_US = 2000  # a carried RX tail with no new word for this long is dropped
     ADDR_APPLY_US = 1000  # SET_ADDRESS: apply the address this long after the status ZLP left the FIFO
 
     def __init__(self, chip, rx_path, tx_path, ep1=False, clock=None):
@@ -158,8 +159,7 @@ class UsbDevice(object):
         self.clock = clock or _default_clock()
         self.sent_at = 0
         self.rx_buf = []  # words popped from SM1's RX FIFO and not yet part of a packet
-        self.rx_held = False  # the last pass held its words because SM1 was in a packet
-        self.rx_rest = []  # an incomplete packet tail, kept for one more pass
+        self.rx_seen = self.clock()  # when the last word came
         self.max_words_per_pass = None  # tests: pop at most this many words in a pass
         self.chip = chip
         self.ep1 = ep1
@@ -352,12 +352,14 @@ class UsbDevice(object):
 
         A packet's words can arrive over more than one pass: SM1 pushes a word every 4 bytes while the
         packet is still on the wire. So the words are kept between passes:
-        - If SM1 was inside a packet when this pass began (checked BEFORE popping), the words are only
-          collected and nothing is parsed; the next pass parses them. That holds for one pass at most:
-          a stuck SM1 (a full FIFO, a token read as data) must not keep good packets back.
-        - A tail that looks like a packet start but is short (see split_rx_words) is carried to the
-          next pass. It is dropped if the next pass leaves the same tail, on a bus reset, and when a
-          packet is parsed from words that start before it (then it was not a packet).
+        - SM1's PC is read BEFORE popping. If SM1 is inside a packet, the words are only collected and
+          nothing is parsed (the packet may be unfinished), however many passes that takes, until the
+          packet ends or RX_AGE_US passes with no new word (a stuck SM1: a full FIFO, a token read as
+          data), when whatever is complete is parsed and the rest is dropped.
+        - When SM1 is idle every packet that exists has been pushed. A tail that still looks incomplete
+          is kept if words arrived in this pass (SM1 may have started a packet after the PC read) and
+          dropped if the FIFO was empty: a complete packet would have been pushed by now.
+        - A bus reset clears the buffer.
         """
         s1 = self.chip.sm(1)
         idle = self.rx_idle()
@@ -365,15 +367,16 @@ class UsbDevice(object):
         while s1.rx_fifo() > 0 and (self.max_words_per_pass is None or len(words) < self.max_words_per_pass):
             words.append(s1.get())
         self.rx_buf += words
-        if not idle and not self.rx_held:
-            self.rx_held = True
+        now = self.clock()
+        if words or not self.rx_buf:
+            self.rx_seen = now
+        stale = now - self.rx_seen >= self.RX_AGE_US
+        if not idle and not stale:
             return []
-        self.rx_held = False
         pkts, rest = split_rx_words(self.rx_buf)
-        if rest and rest == self.rx_rest:
-            rest = []  # the same short tail twice: junk, not a packet in progress
-        self.rx_rest = rest
-        self.rx_buf = list(rest)
+        if rest and ((idle and not words) or stale):
+            rest = []
+        self.rx_buf = rest
         return pkts
 
     def poll_bus(self):
@@ -398,8 +401,6 @@ class UsbDevice(object):
         self.stalled = False
         self.pkts = []
         self.rx_buf = []
-        self.rx_rest = []
-        self.rx_held = False
         self._flush_tx()
         if self.address != 0:
             self.set_address_register(0)
@@ -479,11 +480,13 @@ def split_rx_words(words):
     after the full words. A candidate is good when the CRC16 of its payload matches. Bad packets leave
     junk words before it, so every start is tried.
 
-    Returns (packets, rest). rest is the tail from a word that looks like a packet start but has fewer
-    than 4 words after it and matches nothing yet: the packet may still be arriving (a packet is at
-    most 4 words, 2 + 8 + 2 bytes and the flush word). The caller keeps it for the next pass."""
+    Returns (packets, rest). Every start is tried first, so every complete packet in the words is
+    found. rest is the span after the last complete packet that begins at a word that looks like a
+    packet start, has fewer than 4 words after it and matches nothing yet: that packet may still be
+    arriving (a packet is at most 4 words, 2 + 8 + 2 bytes and the flush word). A span that contains a
+    complete packet is never rest. The caller keeps rest for the next pass."""
     out = []
-    rest = []
+    cand = None
     i = 0
     n = len(words)
     while i < n:
@@ -515,12 +518,12 @@ def split_rx_words(words):
         if found:
             out.append((found[0], found[1]))
             i += found[2]
-        elif n - i < 4 and _start_like(words[i]):
-            rest = list(words[i:])
-            break
+            cand = None  # what came before is junk or part of this packet's span
         else:
+            if cand is None and n - i < 4 and _start_like(words[i]):
+                cand = i
             i += 1
-    return out, rest
+    return out, (list(words[cand:]) if cand is not None else [])
 
 
 def parse_rx_words(words):

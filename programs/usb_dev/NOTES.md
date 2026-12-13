@@ -203,15 +203,45 @@ the loop has plenty of slack; reply start 117 to 160 cycles after the host's SE0
 SM1 pushes a word every 4 bytes while a packet is still on the wire, so one packet's words can be
 split over two `service()` passes (found on the RTL: a SETUP arrived as 2 words in one pass and 2 in
 the next, and was lost). `read_packets` keeps the words between passes:
-- it reads SM1's PC before popping. If SM1 is inside a packet (PC not at the program start), the words
-  are collected and nothing is parsed; the next pass parses them. This holds for one pass at most, so a
-  stuck SM1 (full RX FIFO, a token read as data) cannot hold good packets back;
-- a tail that looks like a packet start (its second byte is a DATA PID) but has fewer than 4 words and
-  matches nothing yet is carried to the next pass. It is dropped when the next pass leaves the same
-  tail, and on a bus reset. Junk before a good packet is skipped by the parser (every start is tried);
-- the parser tries the longest payload first: a packet whose payload starts with two zero bytes would
-  otherwise be read as a zero-length packet. A packet cut after two words in that case is ambiguous;
-  only the PC check keeps that case away.
-Tests: `test_split_rx_words_*`, `test_setup_split_across_passes` (1, 2, 3 words a pass),
+- It reads SM1's PC before popping. While SM1 is inside a packet (PC not at the program start) the
+  words are only collected, for as many passes as it takes, until the packet ends or `RX_AGE_US`
+  (2 ms) goes by with no new word. Then SM1 is stuck (a full RX FIFO, a token read as data): what is
+  complete is parsed and the rest is dropped.
+- When SM1 is idle every packet that exists has been pushed. An incomplete tail is kept if words
+  arrived in this pass (SM1 may have started a packet after the PC read) and dropped if the FIFO
+  was empty: a complete packet would have been pushed by now.
+- A bus reset clears the buffer.
+- `split_rx_words` tries every start first, so every complete packet is found, junk before it or not.
+  Only the span after the last complete packet is a carry candidate: a word that looks like a packet
+  start (its second byte is a DATA PID) with fewer than 4 words after it and no match yet. A span that
+  contains a complete packet is never carried.
+- It tries the longest payload first. A synthetic stream whose payload starts 00 00 would otherwise
+  be read as a zero-length packet (real SM1 output cannot produce that stream, see the next limit).
+Tests: `test_split_rx_words_*`, `test_junk_then_good_packet_in_every_pass_plan` (every way to cut
+junk plus a good packet into passes), `test_setup_split_across_passes` (1, 2, 3 words a pass),
 `test_out_data_split_across_passes`, `test_zero_length_packet_split_across_passes`,
-`test_busy_sm1_holds_one_pass_only`, `test_bus_reset_drops_carried_words`.
+`test_carried_tail_survives_many_passes_while_sm1_is_busy`,
+`test_idle_sm1_drained_fifo_drops_incomplete_tail`, `test_idle_sm1_keeps_tail_when_words_arrive_in_the_pass`,
+`test_busy_sm1_stuck_releases_after_age_limit`, `test_junk_then_set_report_out_still_sets_leds`,
+`test_bus_reset_drops_carried_words`.
+
+## Hardware limit: a payload that begins 00 00
+
+SM1 compares the CRC16 register with the residue after every byte. The CRC16 of empty data is 0x0000,
+so a data packet whose payload begins 00 00 reaches the good residue after those two bytes: SM1 stops,
+pushes 2 words that look exactly like a zero-length packet, and the device ACKs it. Payloads [0]*8,
+[0,0] and [0,0,0,0] each do this (captured from real SM1 streams). It is the same mechanism as the
+0xE439 case above, much more likely (about 1 in 65,536 for random data, but certain for these
+payloads). Which requests can hit it:
+- OUT data stages: none of the supported ones (SET_REPORT carries 1 byte).
+- SETUP data: none. A SETUP packet starts bmRequestType, bRequest. bmRequestType 0x00 is a standard
+  host-to-device request, and bRequest 0 is GET_STATUS, which is always device-to-host, with
+  bmRequestType 10000000B, 10000001B or 10000010B (USB 2.0 9.4, Table 9-3 and Table 9-4). Class and
+  vendor requests have bmRequestType bits 6:5 not 00, so their first byte is not 0x00.
+The firmware reads the 2-word packet as a zero-length OUT status stage.
+
+## Reply delay margin
+
+The reply starts 116 to 139 cycles after the host EOP, with 80 to 260 allowed. A plant that delays
+the reply by 110 cycles still passes: the ACK then starts at about 230 cycles, which is legal (under
+6.5 bit times). The tests do not claim to catch a delay that stays inside the window.

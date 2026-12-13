@@ -623,9 +623,9 @@ def rx_words(pid, payload):
     return words
 
 
-def test_zero_payload_is_whole_packet_not_a_zlp():
-    # a packet with zero bytes up front looks like a ZLP in its first two words; parsed whole, the
-    # longest match wins. Cut after two words it IS ambiguous: SM1's PC (rx_idle) holds that case back.
+def test_zero_payload_synthetic_stream_longest_match():
+    # SYNTHETIC stream: real SM1 cannot produce it (it cuts a packet whose payload starts 00 00 after
+    # two bytes, see NOTES). It checks only that the parser takes the longest match.
     words = rx_words(usbdev.PID_DATA1, [0] * 8)
     assert usbdev.split_rx_words(words) == ([(usbdev.PID_DATA1, [0] * 8)], [])
 
@@ -711,7 +711,7 @@ def test_zero_length_packet_split_across_passes(bus):
     assert not dev.inflight
 
 
-def test_busy_sm1_holds_one_pass_only(bus):
+def test_busy_sm1_stuck_releases_after_age_limit(bus):
     dev, h, st = bus
     h.token("SETUP", 0, 0)
     h.idle(3)
@@ -720,14 +720,100 @@ def test_busy_sm1_holds_one_pass_only(bus):
     h.idle(4)
     dev.rx_idle = lambda: False  # SM1 looks to be in a packet (as it is when words arrive early)
     dev.service()
-    assert dev.setup_count == 0 and len(dev.rx_buf) == 4  # held, not lost
     dev.service()
-    assert dev.setup_count == 1  # a stuck SM1 cannot hold good packets back
+    assert dev.setup_count == 0 and len(dev.rx_buf) == 4  # held, not lost
+    h.run(int(2.1 * MS))  # RX_AGE_US with no new word: SM1 is stuck, not receiving
+    dev.service()
+    assert dev.setup_count == 1 and dev.rx_buf == []
+
+
+def test_carried_tail_survives_many_passes_while_sm1_is_busy(bus):
+    # a partial packet is kept for as long as SM1 is inside a packet, however many passes with no new
+    # word go by (a fast firmware loop). Dropping it after "the same tail twice" lost the packet.
+    dev, h, st = bus
+    h.token("SETUP", 0, 0)
+    h.idle(3)
+    h.data("DATA0", GET_DEV8)
+    assert h.listen().name == "ACK"
+    h.idle(4)
+    dev.rx_idle = lambda: False
+    dev.max_words_per_pass = 3
+    dev.service()  # 3 of the 4 words, SM1 "busy"
+    assert len(dev.rx_buf) == 3
+    dev.max_words_per_pass = 0  # no new word in the next passes
+    for _ in range(6):
+        dev.service()
+        assert len(dev.rx_buf) == 3
+    dev.max_words_per_pass = None
+    dev.rx_idle = lambda: True  # the packet ended: the last word comes
+    dev.service()
+    assert dev.setup_count == 1
+
+
+def test_idle_sm1_drained_fifo_drops_incomplete_tail(bus):
+    dev, h, st = bus
+    dev.rx_buf = [0x1234C381]  # a start-like word that no packet will finish
+    dev.service()  # SM1 idle, FIFO empty
+    assert dev.rx_buf == []
+
+
+def test_idle_sm1_keeps_tail_when_words_arrive_in_the_pass(bus):
+    dev, h, st = bus
+    h.token("SETUP", 0, 0)
+    h.idle(3)
+    h.data("DATA0", GET_DEV8)
+    assert h.listen().name == "ACK"
+    h.idle(4)
+    dev.max_words_per_pass = 3
+    dev.service()  # idle, 3 words arrived, packet incomplete: keep
+    assert len(dev.rx_buf) == 3
+    dev.max_words_per_pass = None
+    dev.service()
+    assert dev.setup_count == 1
+
+
+def split_plans(n):
+    """Every way to cut n words into consecutive passes (each pass pops 1 or more words)."""
+    for mask in range(1 << (n - 1)):
+        cuts = [i + 1 for i in range(n - 1) if mask >> i & 1]
+        yield [b - a for a, b in zip([0] + cuts, cuts + [n])]
+
+
+@pytest.mark.parametrize("payload", [[], [5], [1, 2, 3], GET_DEV8])
+@pytest.mark.parametrize("junk", [[0x1234C381], [0x1234C381, 0x0000004B], [0x00000381]])
+def test_junk_then_good_packet_in_every_pass_plan(junk, payload):
+    good = rx_words(usbdev.PID_DATA0, payload)
+    words = junk + good
+    for plan in split_plans(len(words)):
+        buf, got, i = [], [], 0
+        for k in plan:
+            buf += words[i : i + k]
+            i += k
+            pkts, buf = usbdev.split_rx_words(buf)
+            got += pkts
+        assert got == [(usbdev.PID_DATA0, payload)], (plan, got)
+
+
+def test_junk_then_set_report_out_still_sets_leds(bus):
+    # the host's normal retry after an error: a junk word, then the good OUT data packet
+    dev, h, st = bus
+    st.setup(0, 0, [0x21, 9, 0, 2, 0, 0, 1, 0])
+    dev.rx_buf = [0x1234C381]
+    h.token("OUT", 0, 0)
+    h.idle(3)
+    h.data("DATA1", [5])
+    assert h.listen().name == "ACK"
+    h.idle(4)
+    dev.max_words_per_pass = 1
+    for _ in range(5):
+        dev.service()
+    assert dev.leds == 5
+    h.token("IN", 0, 0)
+    assert h.listen().name == "DATA1"
 
 
 def test_bus_reset_drops_carried_words(bus):
     dev, h, st = bus
     dev.rx_buf = [0x0000C381]
-    dev.rx_rest = [0x0000C381]
     dev.bus_reset()
-    assert dev.rx_buf == [] and dev.rx_rest == []
+    assert dev.rx_buf == []

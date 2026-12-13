@@ -181,4 +181,4 @@ ACKed our DATA, IRQ 4 = a NAK was sent. The firmware re-stages a DATA packet tha
 (same toggle), applies SET_ADDRESS only after its status stage is ACKed, and SM2 drops one staged word when
 it ACKs a SETUP or OUT (the level is then below 4: NAK). SET_ADDRESS is applied on the ACK of its status stage, or 1 ms after the ZLP left (9.2.6.3). Replies start 116 to 139 cycles after the host EOP (bound 80 to 260, USB 2.0
 7.1.18.1). Documented limits: a SETUP token without data swallows the next retry; a SETUP whose last
-two bytes equal the CRC16 of the first six hangs. Tests: `sw/host/test/test_usbdev.py`.
+two bytes equal the CRC16 of the first six hangs. A data packet whose payload begins 00 00 is cut after two bytes by SM1 and looks like a zero-length packet (same mechanism as the 0xE439 case, no supported request hits it: USB 2.0 Table 9-3 and 9-4). The firmware carries RX words across passes (PC check, 2 ms age limit). Tests: `sw/host/test/test_usbdev.py`.
