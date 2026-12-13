@@ -1,0 +1,48 @@
+; eth_udp_tx: 10BASE-T UDP transmit (see NOTES.md). 32 instructions, one page.
+; Stream from the TX FIFO: one header word (stream bits - 2), then the stream packed 4 bytes per
+; word, preamble and SFD included. The LCU appends the FCS (mov osr, ~crc). The host presets
+; LCU_CRC before each frame and waits for the done IRQ (flag 0) before the next preset.
+.program eth_udp_tx
+.mov_status txfifo < 1
+.lcu tx=manchester manch_inv=0 tx_diff=1 crc_poly=0x04C11DB7 crc_width=32 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=tx clock=60M bitrate=10M
+    set pindirs, 3
+    set lcu, 5
+top:
+    set pins, 1 [5]    ; normal link pulse, 100 ns
+    set pins, 0
+    set y, 29
+cnt:
+    mov isr, y
+    set x, 31
+cnt_l2:
+    set y, 31 [31]
+cnt_l1:
+    jmp y-- cnt_l1 [31]
+    jmp x-- cnt_l2     ; one poll block is 33 x 1024 cycles, about 0.56 ms
+    mov y, isr
+    mov x, status      ; x = 1 if the TX FIFO is empty
+    jmp !x frame
+    jmp y-- cnt
+    jmp top
+frame:
+    pull block
+    out y, 32          ; Y = stream bits - 2
+bits:
+    out pins, 1 [2]
+    out pins, 1
+    jmp y-- bits [1]
+    out pins, 1 [2]   ; last stream bit, straight-line
+    out pins, 1
+    mov osr, ~crc
+    set y, 31
+fcs:
+    out pins, 1 [2]
+    out pins, 1
+    jmp y-- fcs [1]
+    set pins, 1 [17]  ; TD+ positive for 18 cycles (300 ns) after the last cell
+    set pins, 0
+done:
+    irq set 0          ; frame done: the host may preset the CRC for the next frame
+    set y, 16 [31]
+gap:
+    jmp y-- gap [31]   ; falls through to address 0 (set pindirs), then top

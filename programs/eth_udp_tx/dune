@@ -1,0 +1,16 @@
+; eth_udp_tx: the pgasm JSON of the program matches the committed JSON, and the wire trace is in
+; sw/pgsim/test (the eth_tx_wire executable). `dune test --root .` runs both.
+
+(rule
+ (target eth_udp_tx.actual.json)
+ (deps eth_udp_tx.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} eth_udp_tx.pio))))
+
+(rule
+ (alias runtest)
+ (deps eth_udp_tx.json eth_udp_tx.actual.json)
+ (action
+  (diff eth_udp_tx.json eth_udp_tx.actual.json)))

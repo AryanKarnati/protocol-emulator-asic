@@ -170,3 +170,22 @@ Failures go to the owning lane as a test name, a stimulus and the values seen, n
 5. The FIFO, clock-divider and host-link proofs and the gate-level subset are green in CI.
 6. The first mutation kill rate and the survivor list are in [ai-usage.md](ai-usage.md).
 7. Wire reductions: the lockstep passes, and the 3-SM, 64-word routing result is in DESIGN §15, whether or not 64 words fit.
+
+## 9. Block 6: 10BASE-T UDP transmitter (ISA & tools lane)
+
+| Program | Source | Pins: program pin (pad) | Clock divider at 60 MHz | Rate | Instructions |
+| --- | --- | --- | --- | --- | --- |
+| `eth_udp_tx` | own | TD+ 6 (`uio[6]`), TD- 7 (`uio[7]`, TX_DIFF) | 1 (6 cycles per bit) | 10 Mbit/s Manchester, NLP, end pulse (300 ns, secondary sources) | 32 (one page) |
+
+- Frame: Ethernet II, IPv4 and UDP to the broadcast MAC and 255.255.255.255, built and streamed by
+  `sw/host/ethernet.py`. The program sends the preamble, SFD and FCS (CRC-32, zlib-compatible).
+- Host protocol: each frame waits for the previous frame's done IRQ (flag 0), presets LCU_CRC, then
+  streams. The next frame is not started until the program has polled the TX FIFO (about 0.56 ms),
+  so frames are not back to back on the wire; the 10 Mbit/s line is not sustained across frames.
+- Host link within a frame: 15 MHz SCK, TX FIFO joined to 8 words, burst top-ups; `cs_gap` up to 18
+  cycles passes at 1514 bytes. 10 MHz does not sustain. Measured in
+  [programs/eth_udp_tx/NOTES.md](../programs/eth_udp_tx/NOTES.md).
+- Tests: `sw/host/test/test_eth_tx.py` (frame builder, host handshake, and wire) and `sw/pgsim/test`
+  (`eth_tx_wire`, the committed trace in `programs/eth_udp_tx/eth_udp_tx.trace`).
+- Unverified: the IEEE 802.3 clause numbers and the 300 ns end pulse are from memory and secondary
+  sources; see NOTES.md, "Standards".
