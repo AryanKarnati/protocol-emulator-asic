@@ -55,6 +55,10 @@ The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.p
   are not top-level exports, so they are imported from `cocotb._bridge`.
 - `test_host_bridge.py`: self-test. The pgasm JSON of ws2812 (`programs/ws2812/ws2812.json`,
   name `ws2812`) is loaded through the library; the pixel is checked on pin 13.
+- `test_eth_bridge.py`: the real `ethernet.py` `send()` and `burst_send()` over the bridge at clk/4,
+  four back-to-back frames (82, 84, 85, 88 bytes), decoded from the wire. All three tests are skipped
+  (reason in `SKIP_UNDERRUN`): every mode underruns on the first frame on RTL (TXSTALL, FIFO empty).
+  `min_room=6` does not help.
 - `test_proto_usb_dev.py`: the USB device (`programs/usb_dev`) with `usbdev.py` as the firmware
   and the `LsBus` BFM as the host. Checks SETUP ACK timing, NAK, OUT ACK, silence for other
   address, endpoint, bad CRC5 and bad CRC16, keep-alive. Three tests (setup_data0_acked,
@@ -68,13 +72,28 @@ The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.p
 make COVERAGE_VCD=1
 ```
 
-Each chip test (every test that calls `test.start`) writes its top-level input ports to
-`test/cov_vcd/<test>.vcd`: `clk`, `rst_n`, `ena`, `ui_in` and `uio_in` of `tt_um_aryankarnati_polyglot`,
-sampled after every clock edge, with timestamps in ps from the start of the test. The VCD is
-written by `cov_vcd.py`, not by the simulator, so it holds only these signals. The Flow & proofs
-lane replays the files in Verilator for toggle coverage. Off by default; without the variable
-nothing is recorded and the runs are unchanged. Tests that never start the chip (the encoder
-and the synthetic receiver checks) record nothing. The files are git-ignored.
+Each chip test (every test that calls `test.start`) writes `test/cov_vcd/<test>.vcd`. Signals:
+
+- inputs, unchanged identifiers: `clk`, `rst_n`, `ena`, `ui_in`, `uio_in` of `tt_um_aryankarnati_polyglot`;
+- outputs, with an `out_` prefix so they stay apart: `out_uo_out`, `out_uio_out`, `out_uio_oe`.
+
+Sampling: one sample per edge of `clk` (both rising and falling), taken in the cocotb `ReadOnly`
+phase of that simulation time step, after the edge and after the testbench's writes of that step.
+So inputs and outputs in one sample are the values the chip sees and drives at that edge. The
+first sample is the first rising edge seen after the recorder starts, at timestamp 0 (clk = 1).
+Timestamps are ps from that edge. Values with X or Z are written as 0.
+
+Determinism: a plain-SPI test (`test_id_hwcfg`, no bridge) records byte-identical files on two runs.
+A test that drives the library through the host bridge (`host_bridge.py`) does not: the bridge
+thread sends each SPI frame to the simulator in real time, so a frame can start one cycle later
+on one run (the input `ui_in` SPI lines move by a sample; observed in
+`test_host_bridge_ws2812_runs_through_library`). Such files are not byte-reproducible and should
+not be used as a golden replay.
+
+The VCD is written by `cov_vcd.py`, not by the simulator. The Flow & proofs lane replays the files
+in Verilator for toggle coverage. Off by default; without the variable nothing is recorded and the
+runs are unchanged. Tests that never start the chip (the encoder and the synthetic receiver checks)
+record nothing. The files are git-ignored.
 
 ## Setup
 

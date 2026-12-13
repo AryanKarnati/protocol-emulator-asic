@@ -150,20 +150,58 @@ def runs_of(states):
     return out
 
 
-async def feed_frame(dut, link, words, enabled_at_cycle, depth=DEPTH):
-    """Timed feed of one frame, with no FIFO level read. The SM drains one word per 32 bits, that
-    is 192 cycles, from enable (the header is the first word). The host has pushed `depth` words
-    before the enable, and then writes only words that can fit: after elapsed cycles c the
-    FIFO has drained at most c // 192 words, so the host keeps one word of margin and never
-    overfills. A level read per top-up (the closed loop) cost more link time than the wire
-    takes, so it underran at 15 MHz. Returns the number of bursts."""
-    cyc_ns = 1e9 / 60e6
+FRAME_RUN_MIN = 100  # samples: a frame's differential run is long, an NLP pulse is 6 cycles
+
+
+def _first_wire_sample(wire):
+    """Index of the start of the frame on the pair: the first differential run that lasts at least
+    FRAME_RUN_MIN samples (the preamble). A link pulse is a 6-cycle differential run, so it is not
+    taken. A run that has not ended yet and is still short gives None, and is looked at again."""
+    i = getattr(wire, "scan", 0)
+    n = len(wire.p)
+    while i < n:
+        if wire.p[i] == wire.m[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and wire.p[j] != wire.m[j]:
+            j += 1
+        if j - i >= FRAME_RUN_MIN:
+            wire.scan = i
+            return i
+        if j >= n:  # the run is still going and not long enough yet
+            wire.scan = i
+            return None
+        i = j
+    wire.scan = i
+    return None
+
+
+async def feed_frame(dut, link, words, wire, depth=DEPTH, max_wait=80_000):
+    """Timed feed of one frame, with no FIFO level read, synchronised to the wire. The drain clock
+    starts at the first differential sample on the pair (the preamble's start, which is after the
+    program's poll: a fixed start offset drifts with the poll phase). From there the SM drains one
+    word per 192 cycles (32 bits at one bit cell of 6 cycles). The host pushes `depth` words before
+    the enable, and then writes only words that fit: after `now - start` cycles the FIFO has
+    drained at most (now - start) // 192 words, so the host keeps one word of margin. A word-aligned
+    frame's dummy is one of `words` (tx_words), so it is drained at its own 192 cycles. Nothing is
+    written before the start (the FIFO stays full). Returns the number of bursts."""
     pushed = depth
     rest = list(words[depth:])
     bursts = 0
+    origin = None
+    waited = 0
     while rest:
-        now = round(get_sim_time("ns") / cyc_ns)
-        drained = max(0, (now - enabled_at_cycle) // WORD_CYC - 1)
+        if origin is None:
+            origin = _first_wire_sample(wire)
+            if origin is None:
+                if waited > max_wait:
+                    raise AssertionError("feed: no frame on the pair")
+                await ClockCycles(dut.clk, WORD_CYC // 2)
+                waited += WORD_CYC // 2
+                continue
+        now = len(wire.p)  # the sample index of this cycle
+        drained = max(0, (now - origin) // WORD_CYC - 1)
         allowed = depth + drained - pushed
         if allowed <= 0:
             await ClockCycles(dut.clk, WORD_CYC // 2)
@@ -187,8 +225,7 @@ async def send_frame(dut, frame, *, watch_cycles=3000):
     await link.write(A_FDEBUG, 1 << 24)  # clear TXSTALL (sticky, written as 1)
     await link.write(txf(0), *words[:DEPTH], fixed=True)
     await enable(link, 1)
-    enabled_at = round(get_sim_time("ns") / (1e9 / 60e6))
-    tops = await feed_frame(dut, link, words, enabled_at)
+    tops = await feed_frame(dut, link, words, log)
     st = await link.reg(A_FDEBUG)
     assert not (st >> 24) & 1, "TXSTALL: the TX FIFO ran dry mid-frame"
     await ClockCycles(dut.clk, len(words) * 32 * CELL + watch_cycles)

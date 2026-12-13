@@ -11,21 +11,29 @@
 # Off by default: without COVERAGE_VCD=1 nothing is started and normal runs are unchanged.
 
 import os
+import sys
 from pathlib import Path
 
 import cocotb
-from cocotb.triggers import Edge, ReadOnly
+from cocotb.triggers import Edge, ReadOnly, RisingEdge
 from cocotb.utils import get_sim_time
 
 OUT_DIR = Path(__file__).resolve().parent / "cov_vcd"
 
-# (name, width, cocotb handle name on the testbench)
+# (name, width, cocotb handle name on the testbench). The inputs keep their identifiers.
 SIGNALS = [
     ("clk", 1, "clk"),
     ("rst_n", 1, "rst_n"),
     ("ena", 1, "ena"),
     ("ui_in", 8, "ui_in"),
     ("uio_in", 8, "uio_in"),
+]
+# The chip's outputs, recorded for the Flow lane's replay check (block 6). Prefixed out_ so they
+# stay apart from the inputs. uio_oe is the output enable of uio_out (1 = the chip drives the pin).
+OUTPUTS = [
+    ("out_uo_out", 8, "uo_out"),
+    ("out_uio_out", 8, "uio_out"),
+    ("out_uio_oe", 8, "uio_oe"),
 ]
 
 
@@ -71,24 +79,42 @@ def maybe_start(dut):
     return cocotb.start_soon(_record(dut, name))
 
 
+def _sampled():
+    """Inputs then outputs, in identifier order."""
+    return SIGNALS + OUTPUTS
+
+
 async def _record(dut, name):
     OUT_DIR.mkdir(exist_ok=True)
     path = OUT_DIR / f"{name}.vcd"
-    handles = [getattr(dut, h) for (_, _, h) in SIGNALS]
-    last = [None] * len(SIGNALS)
-    t0 = round(get_sim_time("ps"))  # timestamps are relative to the start of the test
+    sigs = _sampled()
+    handles = [getattr(dut, h) for (_, _, h) in sigs]
+    last = [None] * len(sigs)
+    # The origin is the first rising edge after the recorder starts, and that edge is sample 0
+    # (clk = 1 at t = 0). Every later sample is at an edge of clk, so the same run gives the same
+    # file: the origin does not depend on when the recorder was started within the test.
+    await RisingEdge(dut.clk)
+    await ReadOnly()
+    t0 = round(get_sim_time("ps"))
     with open(path, "w") as f:
-        f.write("$timescale 1ps $end\n$scope module tt_um_aryankarnati_polyglot $end\n")
-        for i, (sig, width, _) in enumerate(SIGNALS):
+        f.write("$timescale 1ps $end\n")
+        if "host_bridge" in sys.modules:  # the test drives the library through the bridge
+            f.write("$comment bridge run (host_bridge.py): NOT reproducible cycle for cycle; "
+                    "non-golden, see test/README.md $end\n")
+        f.write("$scope module tt_um_aryankarnati_polyglot $end\n")
+        for i, (sig, width, _) in enumerate(sigs):
             f.write(f"$var wire {width} {_id(i)} {sig} $end\n")
         f.write("$upscope $end\n$enddefinitions $end\n")
+        first = True
         try:
             while True:
-                await Edge(dut.clk)
-                await ReadOnly()
+                if not first:
+                    await Edge(dut.clk)
+                    await ReadOnly()
+                first = False
                 t = round(get_sim_time("ps")) - t0
                 lines = []
-                for i, (sig, width, _) in enumerate(SIGNALS):
+                for i, (sig, width, _) in enumerate(sigs):
                     raw = str(handles[i].value)
                     if "x" in raw.lower() or "z" in raw.lower():
                         v = 0
