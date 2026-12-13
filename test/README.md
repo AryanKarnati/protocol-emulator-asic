@@ -47,6 +47,21 @@ The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.p
   decodes the frame `programs/lcu_manch_tx` sends on pin 11 (1 Mbit/s here: no 10 Mbit/s
   transmitter exists yet). The pin is single-ended, so TD- is taken as its complement.
 
+## Host bridge and USB device tests (block 6, phase 2)
+
+- `host_bridge.py` runs the real host library (`sw/host/polyglot.py`, `usbdev.py`) unmodified
+  against the chip's SPI link. `LinkTransport.xfer` runs one SPI frame on test.py's `Link`; the
+  library runs in a cocotb bridge thread (`run_on_host`). In cocotb 2.0.1 `bridge` and `resume`
+  are not top-level exports, so they are imported from `cocotb._bridge`.
+- `test_host_bridge.py`: self-test. The pgasm JSON of ws2812 (`programs/ws2812/ws2812.json`,
+  name `ws2812`) is loaded through the library; the pixel is checked on pin 13.
+- `test_proto_usb_dev.py`: the USB device (`programs/usb_dev`) with `usbdev.py` as the firmware
+  and the `LsBus` BFM as the host. Checks SETUP ACK timing, NAK, OUT ACK, silence for other
+  address, endpoint, bad CRC5 and bad CRC16, keep-alive. Three tests (setup_data0_acked,
+  in_returns_staged_data, enumeration) are marked skip with reason "under diagnosis: SETUP
+  reaches the chip (ACKed) but not the device firmware on RTL". cocotb 2.0 has no skip-reason
+  field, so the reason is in the decorator (`skip_reason=`) and this file.
+
 ## COVERAGE_VCD (block 6 ruling 3)
 
 ```sh

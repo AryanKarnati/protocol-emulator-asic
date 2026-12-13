@@ -19,9 +19,9 @@
 #
 # Feed. Each frame's LCU_CRC preset (ethernet.PREAMBLE_CRC_PRESET) is written before its header.
 # Two frames back to back cannot be fed this way over the link: the next preset must land
-# between the first frame's FCS and the next preamble (583 cycles), while the next frame's
-# header is already queued behind the first frame's last words, and the 8-word FIFO cannot hold
-# both. That test is therefore not here; see the report.
+# between the first frame's FCS and the next preamble (at least 576 cycles, 9.6 us; the measured
+# gap is 582 cycles), while the next frame's header is already queued behind the first frame's
+# last words, and the 8-word FIFO cannot hold both. That test is therefore not here; see the report.
 
 import os
 import struct
