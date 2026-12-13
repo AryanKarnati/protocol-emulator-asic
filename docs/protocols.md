@@ -175,16 +175,23 @@ Failures go to the owning lane as a test name, a stimulus and the values seen, n
 
 | Program | Source | Pins: program pin (pad) | Clock divider at 60 MHz | Rate | Instructions |
 | --- | --- | --- | --- | --- | --- |
-| `eth_udp_tx` | own | TD+ 6 (`uio[6]`), TD- 7 (`uio[7]`, TX_DIFF) | 1 (6 cycles per bit) | 10 Mbit/s Manchester, link pulses, 9.6 µs gap | 32 (one page) |
+| `eth_udp_tx` | own | TD+ 6 (`uio[6]`), TD- 7 (`uio[7]`, TX_DIFF) | 1 (6 cycles per bit) | 10 Mbit/s Manchester, NLP, end pulse (300 ns, secondary sources) | 32 (one page) |
 
 - Frame: Ethernet II, IPv4 and UDP to the broadcast MAC and 255.255.255.255, built and streamed by
   `sw/host/ethernet.py`. The program sends the preamble, SFD and FCS (CRC-32, zlib-compatible).
-- Host link: 10 Mbit/s needs SCK at 15 MHz with the TX FIFO joined to 8 words and burst top-ups of
-  at least 4 words. At 10 MHz no frame size keeps up. Measured in [programs/eth_udp_tx/NOTES.md](../programs/eth_udp_tx/NOTES.md).
-- Tests: `sw/host/test/test_eth_tx.py` (frame builder and wire) and `sw/pgsim/test`
+- Host protocol: each frame waits for the previous frame's done IRQ (flag 0), presets LCU_CRC, then
+  streams. The next frame is not started until the program has polled the TX FIFO (about 0.56 ms),
+  so frames are not back to back on the wire; the 10 Mbit/s line is not sustained across frames.
+- Host link within a frame: 15 MHz SCK, TX FIFO joined to 8 words, burst top-ups; `cs_gap` up to 18
+  cycles passes at 1514 bytes. 10 MHz does not sustain. Measured in
+  [programs/eth_udp_tx/NOTES.md](../programs/eth_udp_tx/NOTES.md).
+- Tests: `sw/host/test/test_eth_tx.py` (frame builder, host handshake, and wire) and `sw/pgsim/test`
   (`eth_tx_wire`, the committed trace in `programs/eth_udp_tx/eth_udp_tx.trace`).
 - Contract notes: the CRC preset (`LCU_CRC` written before each frame) keeps the preamble out of the
   CRC without a `set lcu` mid-frame. This is a host rule, and [NOTES.md](../programs/eth_udp_tx/NOTES.md) gives the value.
+
+- Unverified: the IEEE 802.3 clause numbers and the 300 ns end pulse are from memory and secondary
+  sources; see NOTES.md, "Standards".
 
 ## 10. USB low-speed device (block 6)
 

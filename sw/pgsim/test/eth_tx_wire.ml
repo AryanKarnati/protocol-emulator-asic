@@ -3,10 +3,11 @@
    usage: eth_tx_wire.exe FRAMES
    FRAMES is a text file. Line 1 is the number of cycles to run. Each further line is one frame:
    the TX FIFO words in hex, the header first, then the stream (preamble, SFD, frame), packed 4
-   bytes per word, first byte in [7:0]. The frames are sent one after another, each when the wire
-   has been idle (TD+ = TD-) for 100 cycles, which is after the previous frame's FCS and its
-   interframe gap. The host's job is modelled exactly: the LCU_CRC preset is written in the cycle
-   the header is pushed, and the words are pushed as soon as the FIFO has room (no link delay).
+   bytes per word, first byte in [7:0], and one dummy word when the stream is a whole number of
+   words (ethernet.tx_words adds it). The host's job is modelled: frame k+1 is sent (its LCU_CRC
+   preset is written and its words are pushed) once the program has executed its done IRQ, which
+   is the instruction after `irq set 0` (pc 30 in the current program). The IRQ is read here as
+   the pc, since pgsim does not expose the IRQ flags; sw/host reads the real flag.
 
    Output (stdout): "P <cycle> <frame index>" when a frame's header is pushed, then
    "C <cycle> <tdp> <tdm>" for each cycle in which the pair changes, starting at cycle 0. The pair
@@ -67,6 +68,9 @@ let clkdiv = 0x00010000
 let shiftctrl = 0x000E0000
 let pinctrl = 0x081000C6
 
+(* The program's done IRQ: `irq set 0` is at address 29, so the host may act from pc 30. *)
+let done_pc = 30
+
 let read_lcu () =
   let j = Yojson.Safe.from_file (base ^ "/eth_udp_tx/eth_udp_tx.json") in
   let open Yojson.Safe.Util in
@@ -86,10 +90,13 @@ let () =
   let prog = Pioasm_json.load (base ^ "/eth_udp_tx/eth_udp_tx.json") in
   List.iteri (fun i w -> Pgsim.write_imem p i w) prog.Pioasm_json.words;
   let base_cfg = Pioasm_json.apply_to_config prog Pgsim.Config.reset in
+  (* pgsim's JSON loader does not apply movStatus, so STATUS_N = 1 (TX level below 1, the
+     program's `.mov_status txfifo < 1`) is OR-ed into EXECCTRL here. *)
+  let execctrl = Pgsim.Config.execctrl_register base_cfg lor 1 in
   Pgsim.set_config
     p
     0
-    (Pgsim.Config.of_registers ~clkdiv ~execctrl:(Pgsim.Config.execctrl_register base_cfg) ~shiftctrl ~pinctrl);
+    (Pgsim.Config.of_registers ~clkdiv ~execctrl ~shiftctrl ~pinctrl);
   let cfg, lcu_poly, rxcfg = read_lcu () in
   (* One LCU write per cycle, as the model requires. *)
   List.iter
@@ -100,12 +107,12 @@ let () =
   let pend = ref [] in
   let next = ref frames in
   let idx = ref 0 in
-  let quiet = ref 100 in
+  let ready = ref true in
   let prev = ref (-1) in
   let buf = Buffer.create 65536 in
   for c = 0 to cycles - 1 do
     let host = ref [] in
-    if !pend = [] && !next <> [] && !quiet >= 100
+    if !pend = [] && !next <> [] && !ready
     then (
       match !next with
       | f :: rest ->
@@ -114,7 +121,7 @@ let () =
         host := [ Pgsim.Host_op.Lcu_write { mask = 1; reg = 3; data = preset f } ];
         Buffer.add_string buf (Printf.sprintf "P %d %d\n" c !idx);
         incr idx;
-        quiet := 0
+        ready := false
       | [] -> ());
     (match !pend with
      | w :: rest when (Pgsim.fstat p lsr 16) land 1 = 0 ->
@@ -124,7 +131,7 @@ let () =
     ignore (Pgsim.step ~host:!host p);
     let pins = Pgsim.pins_out p in
     let tdp = (pins lsr 6) land 1 and tdm = (pins lsr 7) land 1 in
-    if tdp = tdm then incr quiet else quiet := 0;
+    if (Pgsim.debug p 0).Pgsim.pc = done_pc then ready := true;
     let v = (tdp * 2) + tdm in
     if v <> !prev
     then (
