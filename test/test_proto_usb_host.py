@@ -44,6 +44,9 @@ CYC_PS = 1e12 / 60e6
 # SE0-to-J transition at the end of the EOP.
 #
 # Bit times are 40 cycles at 60 MHz (LS_BIT_CYC).
+# Bus reset, USB 2.0 7.1.7.5: SE0 driven for a minimum of 10 ms (TDRST). Bit times are 40 cycles
+# at 60 MHz, so 10 ms is 600,000 cycles.
+TDRST_CYCLES = 600_000
 RESPONSE_MIN_BITS = 2
 RESPONSE_MAX_BITS = 6.5
 NO_TIMEOUT_BEFORE_BITS = 16
@@ -92,6 +95,15 @@ class LsBus:
 
     async def hold_for(self, cycles):
         await ClockCycles(self.dut.clk, cycles)
+
+    async def reset(self, cycles=TDRST_CYCLES):
+        """Bus reset (7.1.7.5): SE0 for at least TDRST (10 ms), then the bus returns to J."""
+        await self.play([u.SE0], bit_cyc=cycles)
+
+    async def keep_alive(self):
+        """Low-speed keep-alive (Table 7-2 note 4: the keep-alive is a low-speed EOP): SE0 for
+        two bit times, then the bus returns to J."""
+        await self.play(u.eop_symbols())
 
 
 class CycleLog:
@@ -394,3 +406,42 @@ async def test_usb_host_response_bound_self_check(dut):
         assert ok == want and abs(gap - gap_bits) < 1e-9, (gap_bits, ok, gap)
     print(f"usb_host: inter-packet delay bound {RESPONSE_MIN_BITS} to {RESPONSE_MAX_BITS} "
           f"bit times (7.1.18.1) checks pass")
+
+
+@lcu_test
+async def test_usb_host_keep_alive_is_low_speed_eop(dut):
+    """Keep-alive (Table 7-2, note 4): SE0 for two bit times, then J. The BFM's keep_alive
+    drives exactly that on the pads; the probes read the pair back."""
+    await start(dut)
+    bus = LsBus(dut).start()
+    log = CycleLog(dut).start()
+    await ClockCycles(dut.clk, 4 * u.LS_BIT_CYC)
+    await bus.keep_alive()
+    await ClockCycles(dut.clk, 2 * u.LS_BIT_CYC)
+    log.stop()
+    lv = log.log
+    se0 = [i for i, v in enumerate(lv) if v == u.SE0]
+    assert se0, "no SE0 on the pads for the keep-alive"
+    width = len(se0)
+    assert 2 * u.LS_BIT_CYC - 4 <= width <= 2 * u.LS_BIT_CYC + 4, width
+    j_after = lv[se0[-1] + 1]
+    assert j_after == u.J, j_after
+    print(f"usb_host: keep-alive SE0 {width} cycles (2 bit times), then J")
+
+
+@lcu_test
+async def test_usb_host_bus_reset_se0_10ms(dut):
+    """Bus reset (7.1.7.5): the BFM drives SE0 for TDRST (10 ms) and returns the bus to J. The
+    probes must read SE0 for the whole reset and J after it."""
+    await start(dut)
+    bus = LsBus(dut).start()
+    log = CycleLog(dut).start()
+    await ClockCycles(dut.clk, 2 * u.LS_BIT_CYC)
+    await bus.reset()
+    await ClockCycles(dut.clk, 2 * u.LS_BIT_CYC)
+    log.stop()
+    lv = log.log
+    se0 = sum(1 for v in lv if v == u.SE0)
+    assert se0 >= TDRST_CYCLES - 2, f"SE0 for {se0} cycles, need {TDRST_CYCLES}"
+    assert lv[-1] == u.J, lv[-1]
+    print(f"usb_host: bus reset SE0 for {se0} cycles ({se0 * 1e3 / 60e6:.2f} ms), then J")
