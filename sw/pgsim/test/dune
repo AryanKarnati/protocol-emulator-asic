@@ -96,3 +96,15 @@
   lcu_can.actual.trace)
  (action
   (diff ../../../programs/lcu_can_tx/lcu_can_tx.trace lcu_can.actual.trace)))
+
+; movStatus reaches the configuration (Pioasm_json.apply_to_config): the STATUS_SEL and STATUS_N of
+; `.mov_status txfifo < 1` (eth_udp_tx's form) and the RX form.
+(executable
+ (name test_pioasm_json)
+ (modules test_pioasm_json)
+ (libraries polyglot_pgsim yojson))
+
+(rule
+ (alias runtest)
+ (action
+  (run ./test_pioasm_json.exe)))

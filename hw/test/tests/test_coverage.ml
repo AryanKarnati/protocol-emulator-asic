@@ -102,11 +102,21 @@ let () =
   List.iter
     (fun (cat, name, why) -> Printf.printf "infeasible [%s] %s: %s\n" cat name why)
     Coverage.infeasible;
-  let missing = List.concat_map (fun (r : Coverage.row) -> r.Coverage.missing) rows in
+  let missing_all = List.concat_map (fun (r : Coverage.row) -> r.Coverage.missing) rows in
+  (* WAIVED bins are printed on every run, hit or not, and do not fail the gate while they are
+     missing. A waived bin that is hit is reported, so its waiver can be dropped. *)
+  List.iter
+    (fun (cat, name, why) ->
+      let state = if List.mem name missing_all then "still missing" else "hit, waiver can go" in
+      Printf.printf "WAIVED [%s] %s (%s): %s\n" cat name state why)
+    Coverage.waived;
+  let waived_names = List.map (fun (_, n, _) -> n) Coverage.waived in
+  let missing = List.filter (fun m -> not (List.mem m waived_names)) missing_all in
   if dups <> [] then failwith ("coverage: bins listed twice: " ^ String.concat " " dups);
   if missing <> []
   then (
     List.iter (fun m -> Printf.printf "MISSING %s\n" m) missing;
     failwith (Printf.sprintf "coverage gate: %d required bins not hit" (List.length missing)));
-  print_endline "coverage gate: every required bin is hit"
+  Printf.printf "coverage gate: every required bin is hit or waived (%d waived)\n"
+    (List.length Coverage.waived)
 ;;

@@ -12,6 +12,7 @@
      round, so a failure is reproduced from the printed seed alone.
    - LOCKSTEP_BUDGET_S: the wall-clock budget in seconds (default 3600). A round that starts before
      the budget runs to its end.
+   - LOCKSTEP_ROUND: run only this round index, then stop (the reproduce line of a mismatch uses it).
 
    The run prints the seed and the start time, a progress line per 100 rounds, and the case counts
    per suite at the end. On the first mismatch it prints the report (cycle, port, both values, the
@@ -36,12 +37,18 @@ let env_int name default =
 let seed = env_int "LOCKSTEP_SEED" 1
 let budget_s = env_int "LOCKSTEP_BUDGET_S" 3600
 
+(* LOCKSTEP_ROUND=<n>: run round n alone, then stop. A round is a function of the seed and its
+   index, so this reproduces any round whatever the budget was. *)
+let only_round = Option.map int_of_string (Sys.getenv_opt "LOCKSTEP_ROUND")
+
 let counts = Hashtbl.create 8
 let bump suite = Hashtbl.replace counts suite (1 + Option.value ~default:0 (Hashtbl.find_opt counts suite))
 
-let fail ~suite ~how report =
+let fail ~suite ~how ~round report =
   Printf.printf "MISMATCH in %s (%s)\n%s" suite how report;
-  Printf.printf "reproduce: LOCKSTEP_SEED=%d (round and case in the line above)\n" seed;
+  Printf.printf
+    "reproduce: LOCKSTEP_SEED=%d LOCKSTEP_ROUND=%d dune exec --root . hw/test/nightly/nightly.exe\n"
+    seed round;
   exit 1
 ;;
 
@@ -61,7 +68,7 @@ let pio_run ~suite ~cut ~round ~how (c : Case.t) =
   bump suite;
   match Lockstep.run ~reference ~dut c with
   | Lockstep.Pass _ -> ()
-  | Lockstep.Fail f -> fail ~suite ~how:(Printf.sprintf "round %d, %s" round how) (Lockstep.report f)
+  | Lockstep.Fail f -> fail ~suite ~how:(Printf.sprintf "round %d, %s" round how) ~round (Lockstep.report f)
 ;;
 
 let chip_run ~suite ~cut ~round ~how (c : Chip_case.t) =
@@ -69,14 +76,21 @@ let chip_run ~suite ~cut ~round ~how (c : Chip_case.t) =
   match Chip_lockstep.run ~cut c with
   | Chip_lockstep.Pass _ -> ()
   | Chip_lockstep.Fail f ->
-    fail ~suite ~how:(Printf.sprintf "round %d, %s" round how) (Chip_lockstep.describe f)
+    fail ~suite ~how:(Printf.sprintf "round %d, %s" round how) ~round (Chip_lockstep.describe f)
 ;;
 
 let () =
   let start = Unix.gettimeofday () in
   Printf.printf "nightly lockstep: seed %d, budget %d s\n%!" seed budget_s;
-  let round = ref 0 in
-  while Unix.gettimeofday () -. start < float_of_int budget_s do
+  let round = ref (Option.value only_round ~default:0) in
+  let ran = ref 0 in
+  let more () =
+    match only_round with
+    | Some _ -> !ran = 0
+    | None -> Unix.gettimeofday () -. start < float_of_int budget_s
+  in
+  while more () do
+    incr ran;
     let r = !round in
     let c = Gen.generate_one ~seed r in
     pio_run ~suite:"pio_block block4" ~cut:false ~round:r ~how:(Printf.sprintf "gen seed %d index %d, 4 SMs" seed r)
@@ -103,7 +117,7 @@ let () =
     if !round mod 100 = 0
     then Printf.printf "round %d, %.0f s\n%!" !round (Unix.gettimeofday () -. start)
   done;
-  Printf.printf "nightly lockstep: seed %d, %d rounds in %.0f s, no mismatch\n" seed !round
+  Printf.printf "nightly lockstep: seed %d, %d rounds in %.0f s, no mismatch\n" seed !ran
     (Unix.gettimeofday () -. start);
   Hashtbl.iter (fun suite n -> Printf.printf "  %-22s %d cases\n" suite n) counts
 ;;

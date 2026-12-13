@@ -51,6 +51,12 @@ val pio : t -> Pgsim.t
     count keeps counting. *)
 val reset : t -> unit
 
+(** Whether IMEM word [addr] has been written since {!create}. Reset keeps IMEM (chip.md 10). *)
+val imem_written : t -> int -> bool
+
+(** The enabled SMs whose fetch address names a never-written IMEM word: (SM, address). *)
+val unwritten_fetches : t -> (int * int) list
+
 (** Cycles stepped since reset. *)
 val cycle : t -> int
 

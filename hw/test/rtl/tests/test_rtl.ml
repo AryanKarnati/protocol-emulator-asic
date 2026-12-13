@@ -37,7 +37,7 @@ let () =
   (* The sweep without the LCU (sweep.ml): every reserved word, and the LCU-free cases. *)
   List.iter
     (fun (name, c) -> report ("sweep " ^ name) (run c))
-    (List.filter (fun (_, c) -> not c.Case.lcu) (Sweep.all ()));
+    (List.filter (fun (_, c) -> not c.Case.lcu) (Sweep.for_run ()));
   (* Checked after the runs: the adapter records a port only when it is accessed. A port
      missing from the circuit reads as 0, which would hide a deleted port whenever its reference
      value is 0. Every port must be present. *)
@@ -53,7 +53,15 @@ let () =
       if got <> want
       then
         failwith
-          (Printf.sprintf "VCD port list differs from the circuit (cut %b lcu %b sms %d)" cut lcu sms))
+          (Printf.sprintf "VCD port list differs from the circuit (cut %b lcu %b sms %d)" cut lcu sms);
+      (* The outputs the export writes (scope "outputs") are the circuit's output ports. *)
+      let want_out = List.sort compare Vcd_export.pio_out_ports in
+      let got_out = Polyglot_rtl_dut.Rtl_dut.output_ports ~cut ~lcu ~num_sms:sms in
+      let got_out = List.filter (fun (n, _) -> n <> "clock") got_out in
+      if got_out <> want_out
+      then
+        failwith
+          (Printf.sprintf "VCD output list differs from the circuit (cut %b lcu %b sms %d)" cut lcu sms))
     [ false, false, 4; false, true, 4; true, true, 3 ];
   Printf.printf "rtl lockstep: %d mismatching cases\n" !failures;
   if !failures > 0 then exit 1

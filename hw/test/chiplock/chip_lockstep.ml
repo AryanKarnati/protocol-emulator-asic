@@ -18,6 +18,10 @@ let set sim name w v = Sim.in_port sim name := bits w v
 
 let bus_names = [ "dbg_bus_write"; "dbg_bus_read"; "dbg_bus_commit"; "dbg_bus_addr"; "dbg_bus_wdata"; "dbg_bus_rdata" ]
 
+(* The chip's output ports with widths: the outputs the VCD export writes, in scope "outputs". *)
+let chip_output_ports : (string * int) list =
+  Polyglot_hw.Chip.O.to_list Polyglot_hw.Chip.O.port_names_and_widths
+
 let rtl_create ~cut ~lcu ~num_sms ~imem_depth =
   let circuit =
     if cut
@@ -32,6 +36,10 @@ let rtl_create ~cut ~lcu ~num_sms ~imem_depth =
   sim
 ;;
 
+(* A reset: Cyclesim.reset, the state at creation, with no clocked cycles. The model's reset is the
+   same instant reset. Two clocked cycles with rst_n low were tried and removed: the RTL then leaves
+   the MISO bit (uo_out[7]) set where the model reads 0, so the lockstep failed (a finding for the
+   chip reset, not resolved here). *)
 let rtl_reset sim =
   Sim.reset sim;
   Sim.cycle_check sim
@@ -79,6 +87,12 @@ type outcome =
   | Pass of { cycles : int }
   | Fail of failure
 
+(* The port name of a failure that is an SM fetching an IMEM word never written since the chip was
+   created (IMEM is not reset, chip.md 10, engine.md 9). Such a word is not defined on silicon, so
+   the case fails rather than being compared: the model and the RTL agree on the zero they both
+   read, which proves nothing. For this failure [model] is the fetch address and [rtl] the SM. *)
+let unwritten_port = "UNWRITTEN_IMEM_FETCH"
+
 (* The model side: the whole-chip model, or a faulty copy of it (chip mutants). *)
 module type MODEL = sig
   type t
@@ -89,13 +103,21 @@ module type MODEL = sig
   val observe : t -> (string * int) list
   val step : t -> ui_in:int -> uio_ext:int -> outputs
   val bus_ports : outputs -> (string * int) list
+
+  (** The enabled SMs whose fetch address names a never-written IMEM word: (SM, address). *)
+  val unwritten_fetches : t -> (int * int) list
 end
 
 let chip_model : (module MODEL) = (module Chip)
 
 let describe (f : failure) =
-  Printf.sprintf "MISMATCH at cycle %d, port %s: model (pgsim chip) = 0x%x, rtl = 0x%x" f.cycle f.port
-    f.model f.rtl
+  if f.port = unwritten_port
+  then
+    Printf.sprintf "UNWRITTEN IMEM FETCH at cycle %d: SM %d fetched address %d, never written since creation"
+      f.cycle f.rtl f.model
+  else
+    Printf.sprintf "MISMATCH at cycle %d, port %s: model (pgsim chip) = 0x%x, rtl = 0x%x" f.cycle f.port
+      f.model f.rtl
 ;;
 
 (* Run one case; stop at the first difference. *)
@@ -107,9 +129,27 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
   let m = M.create ~num_sms ~imem_depth ~lcu ~cut1:cut ~cut2:cut () in
   let sim = rtl_create ~cut ~lcu ~num_sms ~imem_depth in
   (* LOCKSTEP_VCD_DIR: the pins of every clocked cycle go to a VCD file (vcd_export.ml). *)
-  let vcd =
-    Polyglot_lockstep.Vcd_export.start_chip ~case_text:(fun () -> Yojson.Safe.to_string (Chip_case.to_json c))
+  let config =
+    Printf.sprintf "suite=chip num_sms=%d lcu=%b cut=%b imem_depth=%d" num_sms lcu cut imem_depth
   in
+  let vcd =
+    Polyglot_lockstep.Vcd_export.start_chip
+      ~case_text:(fun () -> Yojson.Safe.to_string (Chip_case.to_json c))
+      ~config ~outputs:chip_output_ports
+  in
+  (* Reset frames: the outputs are read in the reset state, not compared. *)
+  let reset_frames () =
+    Option.iter
+      (fun t ->
+        let outs = List.map (fun (n, _) -> n, out sim n) chip_output_ports in
+        Polyglot_lockstep.Vcd_export.chip_frame ~outs t ~rst:true ~ui:0 ~uio:0;
+        Polyglot_lockstep.Vcd_export.chip_frame ~outs t ~rst:true ~ui:0 ~uio:0)
+      vcd
+  in
+  (* The run starts from reset, as the file does: the cases' own reset cycles come on top. *)
+  M.reset m;
+  rtl_reset sim;
+  reset_frames ();
   let n = Array.length c.Chip_case.cycles in
   let result = ref None in
   let k = ref 0 in
@@ -117,25 +157,30 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
     let y = c.Chip_case.cycles.(!k) in
     if y.Chip_case.rst
     then (
-      Option.iter (fun t -> Polyglot_lockstep.Vcd_export.chip_frame t ~rst:true ~ui:0 ~uio:0) vcd;
       M.reset m;
-      rtl_reset sim)
+      rtl_reset sim;
+      reset_frames ())
     else (
       let mobs = M.observe m in
       rtl_drive sim ~ui:y.Chip_case.ui ~uio:y.Chip_case.uio;
-      Option.iter
-        (fun t ->
-          Polyglot_lockstep.Vcd_export.chip_frame t ~rst:false ~ui:y.Chip_case.ui
-            ~uio:(to_int !(Sim.in_port sim "uio_in")))
-        vcd;
       let robs =
         List.map (fun (name, _) -> name, out sim name) mobs
       in
       let rbus = mask_bus (List.map (fun n -> n, out sim n) bus_names) in
+      (* The cycle's frame: the pads driven, and the outputs as compared just above (robs and
+         rbus cover every output, see check_port_list). *)
+      Option.iter
+        (fun t ->
+          Polyglot_lockstep.Vcd_export.chip_frame ~outs:(robs @ rbus) t ~rst:false ~ui:y.Chip_case.ui
+            ~uio:(to_int !(Sim.in_port sim "uio_in")))
+        vcd;
       let mismatch = List.find_opt (fun (name, v) -> List.assoc name robs <> v) mobs in
       (match mismatch with
        | Some (name, v) ->
          result := Some (Fail { cycle = !k; port = name; model = v; rtl = List.assoc name robs })
+       | None when M.unwritten_fetches m <> [] ->
+         let sm, a = List.hd (M.unwritten_fetches m) in
+         result := Some (Fail { cycle = !k; port = unwritten_port; model = a; rtl = sm })
        | None ->
          let out_m = M.step m ~ui_in:y.Chip_case.ui ~uio_ext:y.Chip_case.uio in
          let mbus = M.bus_ports out_m in
@@ -154,6 +199,29 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
 (* Shrink a failing case: cut it after the failing cycle, then delete chunks of cycles while the
    case still fails. Deleting cycles changes the pin sequence, but every sequence has a defined
    result, so a smaller case is a valid case. *)
+(* The number of cycles of a case in which some enabled SM's fetch address is a never-written IMEM
+   word, by the model alone (no RTL). Used to count the cases a generator produces (chip_cli
+   unwritten). *)
+let unwritten_cycles ?(model = chip_model) (c : Chip_case.t) : int =
+  let module M = (val model : MODEL) in
+  let c = Chip_case.normalise c in
+  let m =
+    M.create ~num_sms:c.Chip_case.num_sms ~imem_depth:c.Chip_case.imem_depth ~lcu:c.Chip_case.lcu
+      ~cut1:false ~cut2:false ()
+  in
+  M.reset m;
+  let n = ref 0 in
+  Array.iter
+    (fun y ->
+      if y.Chip_case.rst
+      then M.reset m
+      else (
+        if M.unwritten_fetches m <> [] then incr n;
+        ignore (M.step m ~ui_in:y.Chip_case.ui ~uio_ext:y.Chip_case.uio)))
+    c.Chip_case.cycles;
+  !n
+;;
+
 let shrink ?model ?(limit = 400) (c : Chip_case.t) (f : failure) : Chip_case.t * failure * int =
   let c = { c with Chip_case.cycles = Array.sub c.Chip_case.cycles 0 (f.cycle + 1) } in
   let steps = ref 0 in

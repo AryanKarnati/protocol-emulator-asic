@@ -167,8 +167,13 @@ let varied ~lcu ~lo ~n : string * Case.t =
   in
   (* Pins reach the SM through the input synchroniser (two cycles), so a pin change is written
      two cycles before the word that should see it. IRQ flags are set and cleared directly. *)
+  (* All SMs enabled: an EXEC latched by a forced MOV (or OUT) runs on the enabled SM, so the
+     effect of an EXEC word is observed. IMEM is zero, so the SM otherwise runs JMP 0 (a forced
+     word runs at once whatever the enable, datasheet 3.5.7). *)
+  let enable = [ 0, Case.Sm_enable 0xF ] in
   let events =
-    List.concat
+    enable
+    @ List.concat
       (List.init n (fun k ->
          let word = lo + k in
          let sm = word mod num_sms in
@@ -309,7 +314,19 @@ let status () =
   "status rx n0", make ~lcu:false ~cfg ~cycles:3 [ 0, Case.Instr_write (0, mov_status) ]
 ;;
 
-let directed () = exec_stalls () @ vpins () @ [ vpin_lcu (); status () ]
+(* OUT PINS 1 with OUT_BASE 31 and OUT_COUNT 1: the pin 31 write (cfg.outrange.base31.count1). *)
+let outrange31 () =
+  let out1 = enc (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 }) in
+  let cfg = { Config.reset with Config.out_base = 31; out_count = 1 } in
+  ( "cfg out base 31 count 1"
+  , make ~lcu:false ~cfg:(regs_of cfg) ~cycles:8
+      [ 0, Case.Tx_push (0, 0x8000_0000)
+      ; 1, Case.Instr_write (0, pull_block)
+      ; 3, Case.Instr_write (0, out1)
+      ] )
+;;
+
+let directed () = exec_stalls () @ vpins () @ [ vpin_lcu (); status (); outrange31 () ]
 
 (* The full set (coverage alias): every exhaustive chunk of 16384 words at each LCU setting, the
    varied cases over all 65536 words at each LCU setting, and the directed cases. *)
@@ -331,4 +348,10 @@ let all () : (string * Case.t) list =
 (* The default test's share: the first varied case at each LCU setting, and the directed cases. *)
 let quick () : (string * Case.t) list =
   [ varied ~lcu:true ~lo:0 ~n:varied_chunk; varied ~lcu:false ~lo:0 ~n:varied_chunk ] @ directed ()
+;;
+
+(* What the RTL tests run: [quick] by default, [all] when LOCKSTEP_SWEEP=full (the @coverage
+   alias sets it, see hw/test/rtl/tests/dune). *)
+let for_run () : (string * Case.t) list =
+  if Sys.getenv_opt "LOCKSTEP_SWEEP" = Some "full" then all () else quick ()
 ;;

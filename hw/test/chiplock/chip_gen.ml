@@ -152,6 +152,9 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
   let write_op addr data =
     write_words ~breach:(breach_g ()) ~fixed:(chance 0.3) addr [ legal addr data ]
   in
+  (* An IMEM image word written without a protocol breach: a breached frame drops the write, and
+     the word would stay undefined (chip.md 10). Breaches stay in the run's own traffic. *)
+  let clean_write addr data = write_words ~fixed:(chance 0.3) addr [ legal addr data ] in
   (* A read of [n] words from [addr], with [cut] bits removed from the end (a frame that ends
      before a commit, chip.md 6.4). *)
   let read_op ?(cut = 0) ~fixed addr n =
@@ -224,7 +227,12 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       then Polyglot_lockstep.Gen.generate_lcu_one ~seed:seed' (rint 1000)
       else Polyglot_lockstep.Gen.generate_raw ~seed:seed' (rint 1000)
     in
-    Array.iteri (fun k w -> if w <> 0 then write_op (0x100 + (4 * k)) w) c.Polyglot_lockstep.Case.imem;
+    (* Every IMEM word the chip can fetch is written, zeros included: a word never written is not
+       defined on silicon (chip.md 10), and a wrap or jump can reach any word of the depth. *)
+    for k = 0 to imem_depth - 1 do
+      let w = if k < Array.length c.Polyglot_lockstep.Case.imem then c.Polyglot_lockstep.Case.imem.(k) else 0 in
+      clean_write (0x100 + (4 * k)) w
+    done;
     for sm = 0 to num_sms - 1 do
       let s = c.Polyglot_lockstep.Case.initial.(sm) in
       let base = 0x200 + (0x40 * sm) in
@@ -389,8 +397,9 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
   if chance 0.7
   then load_program (rint 1_000_000)
   else (
-    for k = 0 to rint 8 do
-      write_op (0x100 + (4 * k)) (r32 ())
+    (* Every word of the depth, so the image defines every address an SM can fetch. *)
+    for k = 0 to imem_depth - 1 do
+      clean_write (0x100 + (4 * k)) (r32 ())
     done;
     for sm = 0 to num_sms - 1 do
       if chance 0.7
@@ -534,7 +543,11 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
        ; ins (Isa.Jmp { delay_side = 0; cond = Always; addr = 1 })
       |]
     in
-    Array.iteri (fun k w -> write_op (0x100 + (4 * k)) w) prog;
+    Array.iteri (fun k w -> clean_write (0x100 + (4 * k)) w) prog;
+    (* The rest of the depth is defined too (zeros), see load_program. *)
+    for k = Array.length prog to imem_depth - 1 do
+      clean_write (0x100 + (4 * k)) 0
+    done;
     (* The random prefix may have halted SMs (DBG_CTRL) or left an SM on IMEM page 1 (SMn_EXT, see
        above), where the profile's program is not. Clear both, and the enables, before the setup. *)
     write_op 0x060 0;
@@ -782,8 +795,8 @@ let corpus ?(cycles = 3000) ?(imem_depth = 64) ~num_sms (c : Polyglot_lockstep.C
   let read addr n =
     frame (Array.concat [ [| 1; 0; 0; 0; 0; 0; 0; 0 |]; addr_bits addr; Array.make 8 0; Array.make (32 * n) 0 ])
   in
-  for k = 0 to Array.length c.Polyglot_lockstep.Case.imem - 1 do
-    write (0x100 + (4 * k)) c.Polyglot_lockstep.Case.imem.(k)
+  for k = 0 to imem_depth - 1 do
+    write (0x100 + (4 * k)) (if k < Array.length c.Polyglot_lockstep.Case.imem then c.Polyglot_lockstep.Case.imem.(k) else 0)
   done;
   for sm = 0 to num_sms - 1 do
     let s = c.Polyglot_lockstep.Case.initial.(sm) in

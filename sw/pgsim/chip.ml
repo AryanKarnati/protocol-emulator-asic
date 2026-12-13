@@ -511,6 +511,9 @@ let step t ~ui_in ~uio_ext =
   { uo_out = v.uo_out; uio_out = v.uio_out; uio_oe = v.uio_oe; miso = v.miso; bus = !bus }
 ;;
 
+let imem_written t addr = Pgsim.imem_written t.pio addr
+let unwritten_fetches t = Pgsim.unwritten_fetches t.pio
+
 (* Reset (chip.md 10, and chip-serve's reset): every state element except IMEM returns to its
    reset value, the synchronisers go idle, and the MISO shift register clears. The cycle count
    keeps counting. *)
@@ -518,6 +521,8 @@ let reset t =
   let imem = Array.copy t.pio.Pgsim.imem in
   let fresh = Pgsim.create ~lcu:t.lcu ~lcu_cut1:t.cut1 ~lcu_cut2:t.cut2 () in
   Array.blit imem 0 fresh.Pgsim.imem 0 (Array.length imem);
+  (* IMEM is not reset, so the record of which words were written survives too. *)
+  Array.blit t.pio.Pgsim.imem_seen 0 fresh.Pgsim.imem_seen 0 (Array.length imem);
   t.pio <- fresh;
   Array.iter
     (fun r ->

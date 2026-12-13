@@ -301,6 +301,7 @@ type sm =
 type t =
   { sms : sm array
   ; imem : int array (* 64 words, two pages of 32 (engine.md 9) *)
+  ; imem_seen : bool array (* a word written since creation: IMEM is not reset (chip.md 10) *)
   ; mutable cycle : int
   ; mutable irq : int (* 8 flags, datasheet 3.2.6 *)
   ; mutable pin_level : int (* output level register, 32 bits *)
@@ -425,6 +426,7 @@ let create ?(lcu = false) ?(virtual_pins = true) ?(lcu_cut1 = false) ?(lcu_cut2 
   in
   { sms
   ; imem = Array.make 64 0
+  ; imem_seen = Array.make 64 false
   ; cycle = 0
   ; irq = 0
   ; pin_level = 0
@@ -1718,7 +1720,11 @@ let step_ex ?(host = []) t =
   for i = 0 to 3 do
     if bit !clk_restart i = 1 then t.sms.(i).acc <- 0
   done;
-  List.iter (fun (addr, data) -> t.imem.(addr) <- data) (List.rev !imem);
+  List.iter
+    (fun (addr, data) ->
+      t.imem.(addr) <- data;
+      t.imem_seen.(addr) <- true)
+    (List.rev !imem);
   (* F7: a write to the address equal to an SM's PC abandons that SM's IMEM instruction: its
      side-set flag, IRQ wait and IMEM stall reason are cleared. The value does not matter,
      and the delay counter is untouched. This overrides the SM's own attempt of this cycle. *)
@@ -1866,7 +1872,18 @@ let flush_fifos t mask =
     t.sms
 ;;
 
-let write_imem t addr data = t.imem.(addr land 63) <- data land 0xFFFF
+let write_imem t addr data = t.imem.(addr land 63) <- data land 0xFFFF; t.imem_seen.(addr land 63) <- true
+
+let imem_written t addr = t.imem_seen.(addr land 63)
+
+let unwritten_fetches t =
+  List.filter_map
+    (fun i ->
+      let sm = t.sms.(i) in
+      let a = fetch_addr sm land 63 in
+      if sm.enabled && not t.imem_seen.(a) then Some (i, a) else None)
+    [ 0; 1; 2; 3 ]
+;;
 
 (* SMn_EXT.PAGE (bit 0 of EXT) for SM [i]. A level: it applies to the fetch of the next step
    (engine.md 9). *)

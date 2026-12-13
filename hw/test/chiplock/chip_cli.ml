@@ -49,6 +49,9 @@ let cmd_triage args =
     total := !total + Array.length c.Chip_case.cycles;
     match Chip_lockstep.run c with
     | Chip_lockstep.Pass _ -> incr passed
+    | Chip_lockstep.Fail f when List.mem "--no-shrink" args ->
+      incr failed;
+      Printf.printf "case %d (seed %d): %s\n" i ((seed * 1_000_003) + i) (Chip_lockstep.describe f)
     | Chip_lockstep.Fail f ->
       incr failed;
       let shrunk, sf, steps = Chip_lockstep.shrink c f in
@@ -65,6 +68,26 @@ let cmd_triage args =
     (float_of_int count /. secs)
     (float_of_int !total /. secs);
   if !failed = 0 then 0 else 1
+;;
+
+(* unwritten --count N --seed S --sms K --imem-depth D [--cycles C]: how many generated cases fetch
+   a never-written IMEM word (the model alone). Exit 1 when any case does. *)
+let cmd_unwritten args =
+  let count = int_flag args "--count" 100 in
+  let seed = int_flag args "--seed" 1 in
+  let sms = int_flag args "--sms" 4 in
+  let imem_depth = int_flag args "--imem-depth" 64 in
+  let cycles = int_flag args "--cycles" 4000 in
+  let hits = ref 0 and cycles_hit = ref 0 in
+  for i = 0 to count - 1 do
+    let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + i) ~imem_depth ~num_sms:sms () in
+    let n = Chip_lockstep.unwritten_cycles c in
+    if n > 0 then incr hits;
+    cycles_hit := !cycles_hit + n
+  done;
+  Printf.printf "unwritten IMEM fetch: %d of %d cases (%d cycles) at %d SMs, IMEM %d (seed %d)\n" !hits count
+    !cycles_hit sms imem_depth seed;
+  if !hits = 0 then 0 else 1
 ;;
 
 let cmd_replay args file =
@@ -254,6 +277,7 @@ let () =
   let code =
     match argv with
     | _ :: "triage" :: args -> cmd_triage args
+    | _ :: "unwritten" :: args -> cmd_unwritten args
     | _ :: "replay" :: file :: args -> cmd_replay args file
     | _ :: "shrink" :: file :: args -> cmd_shrink args file
     | _ :: "corpus" :: args -> cmd_corpus args

@@ -162,6 +162,7 @@ type sm =
 type t =
   { sms : sm array
   ; imem : int array (** 64 words: two pages of 32 (engine.md 9) *)
+  ; imem_seen : bool array (** a word written since creation (IMEM is not reset, chip.md 10) *)
   ; mutable cycle : int
   ; mutable irq : int
   ; mutable pin_level : int
@@ -294,6 +295,14 @@ val flush_fifos : t -> int -> unit
 
 (** Write one IMEM word, at address 0 to 63. *)
 val write_imem : t -> int -> int -> unit
+
+(** Whether IMEM word [addr] (0 to 63) has been written since {!create}. IMEM is not reset
+    (chip.md 10), so a reset does not clear it. *)
+val imem_written : t -> int -> bool
+
+(** The enabled SMs whose fetch address {PAGE, PC} names a word never written: (SM, address).
+    Checked before each cycle by the chip lockstep (a word the chip does not guarantee). *)
+val unwritten_fetches : t -> (int * int) list
 
 (** SMn_EXT.PAGE of SM [i] (bit 0 of the level). It applies from the next {!step} and
     {!debug}, because the fetch address is {PAGE, PC} (engine.md 9). *)

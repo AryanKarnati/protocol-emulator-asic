@@ -45,6 +45,14 @@ let input_ports ~cut ~lcu ~num_sms =
   Sim.in_ports sim
   |> List.map (fun (n, r) -> n, Hardcaml.Bits.width !r)
   |> List.sort compare
+
+(* The output ports of the circuit, as (name, width), sorted: the VCD export's outputs are checked
+   against these (vcd_export.ml pio_out_ports). *)
+let output_ports ~cut ~lcu ~num_sms =
+  let sim = Sim.create (circuit_of ~cut ~lcu ~num_sms) in
+  Sim.out_ports sim
+  |> List.map (fun (n, r) -> n, Hardcaml.Bits.width !r)
+  |> List.sort compare
 ;;
 
 let create_gen ~cut ~lcu ~num_sms : Dut.port_dut =
