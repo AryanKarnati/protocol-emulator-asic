@@ -61,16 +61,16 @@ Per-instance toggle with exclusions (raw / excl. CONST / excl. CONST+UNOBS): sm 
 
 ## Corpus: shipped-config subset (model lane 55993b5)
 
-Coverage in this file is for the shipped netlist src/polyglot.v only. The corpus is the shipped-config subset of the 1309 VCDs written by 55993b5 (LOCKSTEP_VCD_DIR): 66 files, 6 chip and 60 pio_block, all with num_sms=3, lcu=true, cut=true, imem_depth=64. Coverage is merged from the files that pass the output comparison.
+Coverage in this file is for the shipped netlist src/polyglot.v only. The corpus is the shipped-config subset of the 1309 VCDs written by 55993b5 (LOCKSTEP_VCD_DIR): 66 files, 6 chip and 60 pio_block, all with num_sms=3, lcu=true, cut=true, imem_depth=64. All 66 pass the output comparison and are merged.
 
-- Passing and merged: chip (polyglot) 6 of 6, 453920 cycles; pio_block 20 of 60, 31499 cycles.
-- Output-comparison failures: pio_block 40 of 60 (not merged). First mismatch cycles run from 66 to 1849. Example: pio_block_00879a6f05e2a3e7, cycle 179, dbg_pc0 recorded 0x1, replayed 0x0, with constant inputs on cycles 170 to 179. Cause not established: either the netlist or the Cyclesim recording is wrong. Needs investigation before these files can count.
+- Replayed and merged: 66 of 66 files, 553734 cycles in total (466 to 94528 per file).
+- Output comparison: exact on every non-reset cycle; reset cycles checked as described below. Zero mismatches outside reset cycles in any of the 66 files.
+- Reset windows (rst_n low): 165 windows, 322 rst_n-0 cycles, across the 66 files: the replay must be 0 on the zero-reset outputs (uo_out, uio_out, uio_oe, pins_out, pins_oe, irq, fdebug, flevel, dbg_pc0-3; engine.md R0 and chip.md 9.2 and 10) on every rst_n-0 cycle, and uo_out[7] (MISO) must be 0. The reference for the other outputs is the first recorded cycle after the falling edge where the recorded zero-reset outputs are 0. 4 windows have no such cycle (1-cycle windows at the falling edge) and are checked against the contract zeros only.
 - Skipped, not replayed (other configs cannot match this netlist):
   - chip, 56 of 62 (num_sms=3 imem 32, 16; num_sms=4 imem 64, 15; num_sms=3 lcu=false imem 64, 15; num_sms=3 lcu=true cut=false, 6; 1 and 2 SMs, 4 files).
   - pio_block, 1187 of 1247 (num_sms=4 lcu=false, 539; num_sms=1 lcu=false, 500; num_sms=4 lcu=true cut=true, 75; num_sms=1 lcu=true cut=true, 73).
-- Reset: rst_n-0 cycles on the pad outputs are checked against the reset state (the first rst_n-1 cycle after the window, plus uo_out[7] = 0). The reset values are also checked against the contract (chip.md 9.2, 10 and engine.md R0: uo_out, uio_out, uio_oe = 0). Windows checked in the chip files: 2, 2, 3, 4, 2, 2 (reset_cycles 4, 4, 5, 6, 3, 3).
-- Per-instance coverage, shipped subset, with exclusions (raw / excl. CONST / excl. CONST+UNOBS):
-  - sm 68.66 / 71.28 / 71.45 (line 79.45); sm_0 53.88 / 55.93 / 56.07 (line 76.71); sm_1 41.68 / 43.27 / 43.38 (line 71.69).
-  - sm.lcu 76.28 / 84.25 / 84.25 (line 46.48); sm_0.lcu 65.04 / 71.83 / 71.83 (line 47.89); sm_1.lcu 61.01 / 67.38 / 67.38 (line 45.07).
-  - chip (polyglot top, 6 files): sm 83.05 / 86.21 / 86.30 (line 88.58); lcu 75.81 / 83.73 / 83.73 (line 77.46).
-- The corpus does not yet reach the 95% per-instance target. The earlier per-instance numbers in this file came from the full earlier corpus (work6) and are kept above for reference.
+- Per-instance coverage over all 66 files, with exclusions (raw / excl. CONST / excl. CONST+UNOBS; line):
+  - sm 91.49 / 94.97 / 95.20 (line 97.72); sm_0 86.68 / 89.98 / 90.20 (line 98.17); sm_1 85.38 / 88.63 / 88.84 (line 98.63).
+  - sm.lcu 86.59 / 95.63 / 95.63 (line 71.83); sm_0.lcu 82.25 / 90.84 / 90.84 (line 69.01); sm_1.lcu 80.23 / 88.61 / 88.61 (line 71.83).
+  - per module, pio_block top 65.50 raw; chip top (6 files): sm 83.05 / 86.21 / 86.30 (line 88.58); lcu 75.81 / 83.73 / 83.73 (line 77.46).
+- The 95% per-instance target is not met: sm_1, sm_0.lcu, sm_1.lcu and the other sm_x.lcu instances are below it on this subset. The holes list above (from the earlier corpus) is kept for the per-instance holes; it needs a refresh on this corpus before it is used as the hole list.
