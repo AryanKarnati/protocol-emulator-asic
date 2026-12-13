@@ -1,24 +1,26 @@
 ; usb_tx: USB low-speed device transmitter (SM2): ACK, NAK and the DATA packet the host staged.
+; After every reply it releases the bus and watches for the host's ACK (irq 3). A NAK raises irq 4.
+; An ACK to the host's SETUP or OUT data drops the staged words (they are stale).
 .program usb_tx
 .page 1
 .lcu tx=nrzi nrzi_ones=0 stuff_n=6 stuff_same=0 tx_diff=1 crc_poly=0x8005 crc_width=16 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=tx clock=60M bitrate=1.5M
 .wrap_target
 top:
-    set pindirs, 0            ; released
     set lcu, 22               ; CLR, STUFF_EN, TXCODE_EN
     mov osr, null
     out pins, 1               ; coded 0: tx_level J (not driven yet)
-    wait 1 irq 2
-    set x, 8
-dl: jmp x--, dl [3]           ; delay so the reply starts in the window
+    wait 1 irq 2 [31]         ; the reply starts in the window
     jmp pin, ack
     mov x, status             ; 0 when 4 words are staged
     jmp !x, data
 nak:
-    mov osr, y
-    out null, 16
+    irq nowait 4              ; a NAK was sent
+    mov osr, isr              ; ISR holds the NAK word
     jmp hs
 ack:
+    set x, 3                  ; the staged packet is stale: drop up to 4 words
+dr: pull noblock
+    jmp x--, dr
     mov osr, y
 hs: set x, 15
     jmp go
@@ -30,4 +32,13 @@ snd: out pins, 1 [6]
     jmp x--, snd
     set pins, 0 [15]          ; SE0, two bit times
     set pins, 2 [7]           ; J, one bit time
+    set pindirs, 0            ; release
+    mov osr, null             ; OSR full of zeros: no autopull takes a staged word
+    wait 1 pin 0 [7]          ; the next host packet (IN_BASE is 4: pin 0 is D+)
+    set x, 31
+d2: jmp x--, d2 [3]           ; to the middle of a handshake's SE0 (bit 17)
+    mov osr, pins
+    out x, 2                  ; D+, D-
+    jmp x--, top              ; not SE0: not an ACK
+    irq nowait 3              ; SE0 there: the host's ACK
 .wrap

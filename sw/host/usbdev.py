@@ -30,6 +30,7 @@ IRQ_REPLY = 2
 I_PULL = 0x80A0  # pull block
 I_MOV_Y_OSR = 0xA047
 I_MOV_X_OSR = 0xA027
+I_MOV_ISR_OSR = 0xA0C7
 I_JMP0 = 0x0000
 
 
@@ -116,11 +117,11 @@ def descriptors(ep1=False):
         [18, 1, 0x10, 0x01, 0, 0, 0, 8, VID & 0xFF, VID >> 8, PID & 0xFF, PID >> 8, 0x00, 0x01, 1, 2, 0, 1]
     )
     if ep1:
-        cfg = bytes([9, 2, 34, 0, 1, 1, 0, 0xA0, 50]) + bytes([9, 4, 0, 0, 1, 3, 1, 1, 0])
+        cfg = bytes([9, 2, 34, 0, 1, 1, 0, 0x80, 50]) + bytes([9, 4, 0, 0, 1, 3, 1, 1, 0])
         cfg += bytes([9, 0x21, 0x11, 0x01, 0, 1, 0x22, len(HID_REPORT), 0])
         cfg += bytes([7, 5, 0x81, 3, 8, 0, 10])
     else:
-        cfg = bytes([9, 2, 18, 0, 1, 1, 0, 0xA0, 50]) + bytes([9, 4, 0, 0, 0, 0xFF, 0, 0, 0])
+        cfg = bytes([9, 2, 18, 0, 1, 1, 0, 0x80, 50]) + bytes([9, 4, 0, 0, 0, 0xFF, 0, 0, 0])
 
     def s(text):
         raw = text.encode("utf-16-le") if hasattr(text, "encode") else b""
@@ -133,13 +134,21 @@ def descriptors(ep1=False):
 # the device -------------------------------------------------------------------------------------
 
 STATE_IDLE = 0
-STATE_IN = 1  # sending an IN data stage
-STATE_STATUS_IN = 2  # a zero-length IN status stage is staged
+STATE_IN = 1  # an IN data stage or a status stage: packets staged one at a time, each until ACKed
 STATE_OUT = 3  # waiting for the OUT data stage
+
+IRQ_HOST_ACK = 3  # SM2: the host ACKed our DATA packet
+IRQ_NAK_SENT = 4  # SM2: it sent a NAK
+MASK_ACK = 1 << IRQ_HOST_ACK
+MASK_NAK = 1 << IRQ_NAK_SENT
 
 
 class UsbDevice(object):
-    """The device. chip is a polyglot.Chip. The three SMs are fixed: SM0 token, SM1 data, SM2 TX."""
+    """The device. chip is a polyglot.Chip. The three SMs are fixed: SM0 token, SM1 data, SM2 TX.
+
+    A DATA packet stays "in flight" until SM2 reports the host's ACK (irq 3). A packet whose ACK
+    never comes and whose IN is repeated (SM2 sends a NAK, irq 4) is staged again with the same
+    data toggle (USB 2.0 8.5.3, 8.6.4)."""
 
     def __init__(self, chip, rx_path, tx_path, ep1=False):
         self.chip = chip
@@ -150,8 +159,11 @@ class UsbDevice(object):
         self.pending_address = None
         self.configuration = 0
         self.state = STATE_IDLE
-        self.in_data = b""
-        self.in_toggle = 1
+        self.pkts = []  # the payloads of the IN transfer in progress, 8 bytes at most each
+        self.idx = 0  # the packet being staged or in flight; the toggle is DATA1 for even idx
+        self.inflight = False
+        self.sent_seen = False
+        self.stalled = False
         self.leds = 0
         self.log = []
         self.dev_desc, self.cfg_desc, self.strings = descriptors(ep1)
@@ -178,8 +190,8 @@ class UsbDevice(object):
                 in_shiftdir=1, out_shiftdir=1, autopush=False, push_thresh=32)
         s1.init(prog=rx, clkdiv=1.0, in_base=0, set_base=PIN_TAG, set_count=1, jmp_pin=PIN_ARMED,
                 in_shiftdir=1, out_shiftdir=1, autopush=True, push_thresh=32)
-        s2.init(prog=tx, clkdiv=5.0, out_base=DP, out_count=1, set_base=DP, set_count=2, jmp_pin=PIN_TAG,
-                in_shiftdir=1, out_shiftdir=1, autopull=True, pull_thresh=32)
+        s2.init(prog=tx, clkdiv=5.0, in_base=DP, out_base=DP, out_count=1, set_base=DP, set_count=2,
+                jmp_pin=PIN_TAG, in_shiftdir=1, out_shiftdir=1, autopull=False, pull_thresh=32)
         base = pg.REG_SM + pg.SM_STRIDE * 2
         ex = c._reg_read(base + pg.SM_EXECCTRL)
         ex = pg.field_set(ex, pg.EXECCTRL_STATUS_N, 4)
@@ -190,7 +202,11 @@ class UsbDevice(object):
         c.lcu_write_regs(2, tx.program)
         self._load_reg(0, I_MOV_Y_OSR, token_field(0, 0) << 16)
         self._load_reg(1, I_MOV_Y_OSR, RESIDUE)
-        self._load_reg(2, I_MOV_Y_OSR, (((PID_NAK << 8) | SYNC) << 16) | (PID_ACK << 8) | SYNC)
+        self._load_reg(2, I_MOV_ISR_OSR, (PID_NAK << 8) | SYNC)
+        self._load_reg(2, I_MOV_Y_OSR, (PID_ACK << 8) | SYNC)
+        # autopull is on only once the constants are loaded: a forced pull does not load under it
+        sc = base + pg.SM_SHIFTCTRL
+        c._reg_write(sc, c._reg_read(sc) | (1 << 17))
         for sm in (s0, s1, s2):
             sm.active(1)
 
@@ -212,20 +228,21 @@ class UsbDevice(object):
         c._reg_write(base, sc | (1 << 30))  # FJOIN_TX changes: both FIFOs flush
         c._reg_write(base, sc)
 
-    def tx_ready_pending(self):
-        """True while a staged packet waits (the FIFO holds 4 words)."""
-        return self.chip.sm(2).tx_fifo() >= 4
+    def tx_fifo_level(self):
+        return self.chip.sm(2).tx_fifo()
 
     def stage(self, pid, payload=None):
         self._flush_tx()
+        self.chip.irq_clear(MASK_NAK)
         s2 = self.chip.sm(2)
         for w in packet_words(pid, payload):
             s2.put(w)
 
-    def stage_data(self, payload):
-        pid = PID_DATA1 if self.in_toggle else PID_DATA0
-        self.in_toggle ^= 1
-        self.stage(pid, payload)
+    def _stage_current(self):
+        pid = PID_DATA1 if self.idx % 2 == 0 else PID_DATA0
+        self.stage(pid, self.pkts[self.idx])
+        self.inflight = True
+        self.sent_seen = False
 
     # control transfers -------------------------------------------------------------------------
 
@@ -246,35 +263,31 @@ class UsbDevice(object):
         return None
 
     def _stall(self):
+        self.stalled = True
+        self.state = STATE_IDLE
         self.stage(PID_STALL)
-        self.state = STATE_STATUS_IN
         self.log.append("stall")
 
     def _begin_in(self, data, wlength):
+        """An IN data stage: the data cut to wLength, 8 bytes a packet, and a zero-length packet
+        when it ends short on a multiple of 8 (USB 2.0 5.5.3, 8.5.3). wLength 0 is a no-data
+        transfer: only the status stage."""
+        if wlength == 0:
+            return self._status_in()
         data = bytes(data[:wlength])
-        self.in_toggle = 1
-        self.in_data = data
-        self.state = STATE_IN
-        self.in_zlp = len(data) < wlength and len(data) % 8 == 0
-        self._send_next()
+        pkts = [data[i : i + 8] for i in range(0, len(data), 8)]
+        if len(data) < wlength and len(data) % 8 == 0:
+            pkts.append(b"")
+        self._start_in(pkts)
 
-    def _send_next(self):
-        if self.in_data:
-            chunk, self.in_data = self.in_data[:8], self.in_data[8:]
-            self.stage_data(chunk)
-            self.in_more = bool(self.in_data) or (self.in_zlp and len(chunk) == 8)
-            if not self.in_data and self.in_zlp and len(chunk) == 8:
-                self.in_zlp = False
-                self.in_data = b""
-                self.in_send_zlp = True
-            else:
-                self.in_send_zlp = False
-        elif getattr(self, "in_send_zlp", False):
-            self.in_send_zlp = False
-            self.stage_data(b"")
-            self.in_more = False
-        else:
-            self.in_more = False
+    def _status_in(self):
+        self._start_in([b""])
+
+    def _start_in(self, pkts):
+        self.pkts = pkts
+        self.idx = 0
+        self.state = STATE_IN
+        self._stage_current()
 
     def handle_setup(self, pkt):
         bm, br, wv, wi, wl = pkt[0], pkt[1], pkt[2] | (pkt[3] << 8), pkt[4] | (pkt[5] << 8), pkt[6] | (pkt[7] << 8)
@@ -282,6 +295,10 @@ class UsbDevice(object):
         self.log.append(("setup", bm, br, wv, wi, wl))
         self.pending_address = None
         self.state = STATE_IDLE
+        self.inflight = False
+        self.stalled = False
+        # SM2 dropped any staged words when it ACKed this SETUP
+        self.chip.irq_clear(MASK_ACK | MASK_NAK)
         if bm == 0x80 and br == 6:  # GET_DESCRIPTOR
             d = self._descriptor(wv, wi)
             if d is None:
@@ -308,11 +325,6 @@ class UsbDevice(object):
             self.state = STATE_OUT
             return
         return self._stall()
-
-    def _status_in(self):
-        self.in_toggle = 1
-        self.stage_data(b"")
-        self.state = STATE_STATUS_IN
 
     def on_configured(self, value):
         pass
@@ -345,10 +357,28 @@ class UsbDevice(object):
         self.state = STATE_IDLE
         self.configuration = 0
         self.pending_address = None
-        self.in_data = b""
+        self.inflight = False
+        self.stalled = False
+        self.pkts = []
         self._flush_tx()
         if self.address != 0:
             self.set_address_register(0)
+
+    def _confirmed(self):
+        """The host ACKed the packet in flight: next packet, or the end of the transfer."""
+        self.chip.irq_clear(MASK_ACK | MASK_NAK)
+        self.inflight = False
+        if self.tx_fifo_level() > 0:
+            self._flush_tx()
+        self.idx += 1
+        if self.idx < len(self.pkts):
+            self._stage_current()
+            return
+        self.state = STATE_IDLE
+        if self.pending_address is not None:
+            # SET_ADDRESS takes effect after its status stage (USB 2.0 9.4.6)
+            self.set_address_register(self.pending_address)
+            self.pending_address = None
 
     def service(self):
         """One pass of the firmware: new packets, then the transmit side."""
@@ -359,24 +389,26 @@ class UsbDevice(object):
             elif self.state == STATE_OUT and pid in (PID_DATA0, PID_DATA1):
                 self.leds = payload[0] if payload else 0
                 self.log.append(("led", self.leds))
+                self.chip.irq_clear(MASK_ACK | MASK_NAK)
                 self._status_in()
             elif pid in (PID_DATA0, PID_DATA1) and len(payload) == 0:
-                # the OUT status stage of an IN transfer
-                self.state = STATE_IDLE
-                self.in_data = b""
+                self.state = STATE_IDLE  # the OUT status stage of an IN transfer
             else:
                 self.log.append(("ignored", pid, payload))
-        if self.state in (STATE_IN, STATE_STATUS_IN) and not self.tx_ready_pending():
-            if self.state == STATE_IN:
-                if self.in_data or getattr(self, "in_send_zlp", False):
-                    self._send_next()
-                else:
-                    self.state = STATE_IDLE
-            else:
-                self.state = STATE_IDLE
-                if self.pending_address is not None:
-                    self.set_address_register(self.pending_address)
-                    self.pending_address = None
+        fl = self.chip.irq()
+        if self.inflight:
+            if fl & MASK_ACK:
+                self._confirmed()
+            elif self.tx_fifo_level() < 4:  # SM2 pulled the header: sent (short packets leave words)
+                if not self.sent_seen:
+                    # NAKs raised before this point are older than the packet: forget them
+                    self.sent_seen = True
+                    self.chip.irq_clear(MASK_NAK)
+                elif fl & MASK_NAK:
+                    self.log.append(("resend", self.idx))
+                    self._stage_current()
+        elif self.stalled and self.tx_fifo_level() < 4 and fl & MASK_NAK:
+            self.stage(PID_STALL)
 
 
 def parse_rx_words(words):

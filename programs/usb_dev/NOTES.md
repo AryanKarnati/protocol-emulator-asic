@@ -6,39 +6,34 @@ against `sw/host/test/usb_host_model.py` (an independent host written from USB 2
 it shares no code with the stack). All code here is AI-written; the host model is the independent check.
 
 Descriptors use VID 0x1209, PID 0x0001, the pid.codes test pair: TEST ONLY, not a product ID.
+bmAttributes is 0x80 (bus powered, no remote wakeup).
 
 ## Cuts (bottom-up, with the reason)
 
 1. EP1 and the HID keyboard ("polyglot" typing) are CUT. The device is vendor class (bDeviceClass 0,
-   interface class 0xFF, no endpoints besides EP0). Reason: both pages are full. The token matcher
-   (SM0/SM1, 32 words) already holds the page; the token compare uses the whole persistent Y of SM0
-   for the endpoint-0 field, and a second endpoint needs a second 16-bit field plus an endpoint
-   dispatch that does not fit the 32 words of page 0 nor the registers (X, Y, OSR, ISR are all in
-   use per SM). The descriptors say so. The HID requests (SET_IDLE, SET_PROTOCOL, SET_REPORT with its
-   LED byte) are still accepted on EP0, so a host-side class driver can be tried, but there is no
-   interrupt endpoint.
+   interface class 0xFF, no endpoints besides EP0). Reason: no scheme fits. Page 0 (token matcher)
+   and page 1 (transmitter) are both exactly 32 words, and the token compare uses the whole
+   persistent Y of SM0 for the endpoint-0 field; a second endpoint needs a second 16-bit field plus
+   an endpoint dispatch that fits neither the words nor the registers (X, Y, OSR, ISR are all in use
+   per SM). The HID requests (SET_IDLE, SET_PROTOCOL, SET_REPORT with its LED byte) are still
+   accepted on EP0, but there is no interrupt endpoint.
 2. CRC5 is checked, by exact match: SM0 compares the received ADDR+ENDP+CRC5 field (16 bits) with a
-   precomputed one. No cut, but a token with a bad CRC5 is simply ignored (no reply), as the spec
-   requires.
-3. The PID check bits (the complement nibble) are not verified. A token or data PID whose check
-   nibble is wrong but whose low two bits look right is accepted. Documented deviation.
-4. SOF and PING are ignored (they carry other PID low bits and never match). Lost host ACK after
-   a DATA reply is not detected: the staged packet is not retransmitted, and the firmware advances.
-5. The received payload length is not reported; the firmware infers it from the word count and
-   the CRC (`parse_rx_words`).
+   precomputed one. A token with a bad CRC5 is ignored (no reply).
+3. The PID check bits (the complement nibble) are not verified. Documented deviation.
+4. SOF and PING are ignored (they never match).
+5. The received payload length is not reported; the firmware infers it from the CRC (`parse_rx_words`).
 
 ## Architecture
 
-Three SMs, 60 MHz, LCU on all three. Two 32-word pages.
+Three SMs, 60 MHz, LCU on all three. Two 32-word pages, both full.
 
 | SM | role | page | program | clkdiv | words |
 |----|------|------|---------|--------|-------|
 | 0 | token matcher | 0 | usb_rx | 1 | 32 |
 | 1 | data receiver | 0 | usb_rx (same program) | 1 | 32 (shared) |
-| 2 | transmitter | 1 | usb_tx | 5 | 23 |
+| 2 | transmitter and ACK watcher | 1 | usb_tx | 5 | 32 |
 
-Page 1 has 9 words spare. Same program on SM0 and SM1: only the host-loaded constants and the pin
-config differ.
+Same program on SM0 and SM1: only the host-loaded constants and the pin config differ.
 
 ### SM0 (token role, usb_rx)
 Y = (ADDR | ENDP0 << 7 | CRC5 << 11) << 16, the expected field for our address and endpoint 0
@@ -57,18 +52,49 @@ the loop ends when SM0's ignore path clears ARMED at the data packet's SE0: no I
 words may be left in the RX FIFO and are skipped by the firmware parser.
 
 ### SM2 (transmitter, usb_tx)
-Config: OUT_BASE 4 (TX_DIFF drives D-), SET_BASE 4 count 2, JMP_PIN 9 (TAG), STATUS_N 4, OUT shift
-right, autopull 32. Y = {NAK16 high, ACK16 low}. At `wait 1 irq 2` it waits a fixed delay, then:
-- TAG set: send ACK (Y low half, 16 bits).
-- else if the TX FIFO holds 4 words (`mov x, status` gives 0): pull the header (OUT executions - 1),
-  send that many bits (stuff bits included) from the staged body, whatever the packet is.
-- else: send NAK.
-Then EOP: SE0 for 16 ticks (two bit times), J for 8 ticks, wrap and release. TAG is cleared by SM1's
-ignore path at the end of the next non-matching packet.
+Config: IN_BASE 4 (D+ is `pin 0` for its waits and `mov osr, pins`), OUT_BASE 4 (TX_DIFF drives D-),
+SET_BASE 4 count 2, JMP_PIN 9 (TAG), STATUS_N 4, OUT shift right, autopull 32 (switched on after the
+constants are loaded: a forced `pull` does not load while autopull is on). Y = ACK word (0xD280), ISR =
+NAK word (0x5A80). At `wait 1 irq 2 [31]` it waits the reply delay, then:
+- TAG set (the packet just received was good SETUP or OUT data): drop the staged words
+  (`pull noblock` four times: they belong to the previous transfer, USB 2.0 8.5.3), send ACK (Y).
+- else if the TX FIFO holds 4 words (`mov x, status` gives 0): pull the header (OUT executions - 1)
+  and send that many bits from the staged body, whatever the packet is (DATA or STALL).
+- else: raise irq 4 (a NAK was sent) and send NAK (ISR).
+Then EOP: SE0 for 16 ticks (two bit times), J for 8 ticks (one bit time, 7.1.13.2), release the
+lines, and watch the host's answer:
+- `wait 1 pin 0 [7]`: the next host packet starts (D+ K);
+- about 17.4 bit times later `mov osr, pins; out x, 2` samples D+ and D-. A host ACK (16 bits) is in
+  the middle of its EOP SE0 then, so both lines are low: raise irq 3 (the host ACKed). Any other
+  packet is still running (a token or data packet is at least 32 bits long): no flag.
+The watcher runs after every reply, handshakes too; only a real host ACK sets irq 3.
+
+TAG is cleared by SM1's ignore path at the end of the next non-matching packet.
 
 ### Flags and IRQs
-IRQ 2 = "reply now" (raised by SM0 for IN, by SM1 for good data). Pin 8 = ARMED, pin 9 = TAG.
-Pin 13 is a constant 0 used as SM0's JMP_PIN.
+- IRQ 2 = "reply now" (raised by SM0 for IN, by SM1 for good data).
+- IRQ 3 = the host ACKed the packet SM2 sent last (RW1C, read by the firmware).
+- IRQ 4 = SM2 sent a NAK.
+- Pin 8 = ARMED, pin 9 = TAG. Pin 13 is a constant 0 used as SM0's JMP_PIN.
+
+### Lost packets (USB 2.0 8.5.3, 8.6.4)
+A DATA packet stays "in flight" in the firmware until irq 3 says the host ACKed it. Only then does the
+firmware advance the toggle and the data, or apply the address of SET_ADDRESS (after its status
+stage, 9.4.6). If the host did not get the packet it sends the same IN again. The device cannot
+answer that IN in time (the firmware is slower than the reply window), so it NAKs, which is legal
+(irq 4). The firmware sees "packet sent, no ACK, NAK sent after it" and stages the same packet again
+with the same toggle; the next IN gets it. To avoid acting on an old NAK, the firmware forgets the
+NAK flag when it first sees the packet taken from the FIFO. If only the host's ACK was lost, the
+device sends the same packet again; the host takes it as a duplicate (same toggle), ACKs it and
+drops it. A STALL is not ACKed by the host: it is staged again after each NAK until the next SETUP.
+Cost: after a lost packet the host sees one NAK before the packet comes again.
+
+### Stale staged packet
+A staged IN packet is stale once SM2 ACKs a SETUP or OUT data packet. SM2 drops the staged words
+itself when it sends that ACK, so an IN that arrives before the firmware has run gets a NAK, not the
+old packet. The firmware must not stage the answer of that SETUP before SM2 has sent the ACK
+(about 170 cycles after the end of the data packet); it learns of the SETUP from the RX FIFO, which
+a real firmware reads at least a few thousand cycles later.
 
 ## FIFO formats
 
@@ -77,11 +103,10 @@ Pin 13 is a constant 0 used as SM0's JMP_PIN.
   parser tries each payload length 0 to 8 and accepts the one whose CRC16 matches.
 - SM2 TX FIFO (staged packet): exactly 4 words. Word 0 = number of coded OUT executions - 1
   (stuff bits counted). Words 1 to 3 = the 12 body bytes: sync 0x80, PID, payload, CRC16 low, high,
-  zero padded. The firmware flushes the FIFO (FJOIN toggle) before staging, so a stale partial
-  packet cannot be sent. If fewer than 4 words are staged the device NAKs. STALL is staged as a
-  handshake (sync and PID, padded).
-- SM2 constants: Y = (NAK sync/PID << 16) | ACK sync/PID, where the 16-bit halves are
-  0x80 | PID << 8 (ACK 0xD280, NAK 0x5A80).
+  zero padded. The firmware flushes the FIFO (FJOIN toggle) before staging. A short packet leaves
+  unused words in the FIFO after it is sent; the level then is below 4, so the device NAKs until the
+  firmware stages again. STALL is staged as a handshake (sync and PID, padded).
+- SM2 constants: Y = ACK sync/PID, ISR = NAK sync/PID, 16 bits each, 0x80 | PID << 8.
 - SM0 constant: Y = field << 16.
 
 ## Timing
@@ -89,12 +114,9 @@ Pin 13 is a constant 0 used as SM0's JMP_PIN.
 Response bound, USB 2.0 7.1.18.1 (TRSPIPD1): from the SE0 to J transition that ends the host EOP,
 the response's J to K start is within 2 to 6.5 bit times, 80 to 260 cycles at 60 MHz and 1.5 Mbit/s.
 (7.1.19.1: the host's own timeout is more than 16 and fewer than 18 bit times.) Measured by the host
-model's per-cycle sampling: 141 to 150 cycles on the enumeration run (test_response_time_all_replies
-asserts the window on every reply). The delay comes from the loop in usb_tx (`set x, 8; jmp x--, dl [3]`
-at clkdiv 5) and was tuned by measurement.
-
-The firmware (`UsbDevice.service`) has no real time limit for staging except the host's NAK retry:
-the device NAKs until a packet is staged.
+model's per-cycle sampling: 117 cycles (DATA), about 136 (NAK) and 157 to 160 (ACK, which drops the
+staged words first). `test_response_time_all_replies` asserts the window on every reply. The delay is
+`wait 1 irq 2 [31]` (32 ticks of 5 cycles) plus the path to the first K.
 
 ## Pins
 
@@ -102,7 +124,7 @@ the device NAKs until a packet is staged.
 - Pin 8 (uo_out[0]) ARMED, pin 9 (uo_out[1]) TAG: free program outputs, read back through the input
   synchroniser; they are set at least 3 cycles before the IRQ that wakes the reader.
 - Pin 13 (uo_out[5]): constant 0.
-- Virtual pins 24 (SE0) used by waits.
+- Virtual pin 24 (SE0) used by waits.
 
 ## Bus reset
 
@@ -115,14 +137,23 @@ TX FIFO flushed. The tests SHORTEN the reset to a few hundred bit times in simul
 | page | words | contents |
 |------|-------|----------|
 | 0 | 32 of 32 | usb_rx (SM0 and SM1) |
-| 1 | 23 of 32 | usb_tx (SM2) |
+| 1 | 32 of 32 | usb_tx (SM2) |
 
-Instruction count (cycles) per path, from the programs: token match to ARMED about 60 cycles after
-SE0 minus decode; data path 8 cycles per byte compare in the loop (the bit time is 40 cycles, so there
-is slack); reply start 141 to 150 cycles after the host's SE0 to J.
+Instruction cost: the data path compares the CRC every 8 bits (320 cycles) in a few instructions, so
+the loop has plenty of slack; reply start 117 to 160 cycles after the host's SE0 to J.
 
-## Limits hit
+## Limits (documented, not fixed)
 
-- Both pages full or nearly full: see cut 1.
-- No payload length from the chip (cut 5); a bad packet may leave junk in the RX FIFO.
-- A lost host ACK is not detected (cut 4).
+- No EP1, no keyboard (cut 1).
+- A SETUP or OUT token whose data packet never comes leaves ARMED set. The next token is then read as
+  data (junk words go to the RX FIFO) and that retry gets no reply; the data packet's SE0 clears
+  ARMED, so the second retry works (`test_setup_token_without_data_then_retry`). SM1 also stops if its
+  RX FIFO is full, so the firmware has to drain it (it does at every `service`). Not fixable in page 0
+  (full).
+- A valid 8-byte SETUP packet whose last two bytes happen to equal the CRC16 of its first six (for
+  example wLength 0xE439 for some other fields) leaves the CRC residue at the good value after byte
+  8 (6 data bytes and two that look like their CRC16); SM1 stops there and ACKs a 6-byte packet, and the firmware finds no valid 8-byte SETUP, so the
+  transfer hangs until the host times out. About 1 in 65,536 for data-dependent packets.
+- No payload length from the chip; a bad packet may leave junk in the RX FIFO.
+- The firmware timing window of "Stale staged packet" above.
+- SOF and PING are ignored; PID check bits are not verified.

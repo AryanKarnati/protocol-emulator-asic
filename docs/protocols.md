@@ -173,8 +173,12 @@ Failures go to the owning lane as a test name, a stimulus and the values seen, n
 
 ## 9. USB low-speed device (block 6)
 
-`programs/usb_dev` (usb_rx on SM0 and SM1, usb_tx on SM2) and `sw/host/usbdev.py`: a vendor-class,
-EP0-only USB 1.1 low-speed device. Details, cuts (EP1 and the keyboard are cut; PID check bits are
-not verified) and the FIFO formats are in `programs/usb_dev/NOTES.md`. Pins: D+ 4, D- 5, ARMED 8,
-TAG 9, constant 0 on 13. IRQ 2 means reply now. Replies start 141 to 150 cycles after the host EOP
-(bound: 80 to 260, USB 2.0 7.1.18.1). Tests: `sw/host/test/test_usbdev.py`.
+`programs/usb_dev` (usb_rx on SM0 and SM1, usb_tx on SM2; both pages full) and `sw/host/usbdev.py`: a
+vendor-class, EP0-only USB 1.1 low-speed device. Details, cuts and the FIFO formats are in
+`programs/usb_dev/NOTES.md`. EP1 and the keyboard are cut (no scheme fits); PID check bits are not
+verified. Pins: D+ 4, D- 5, ARMED 8, TAG 9, constant 0 on 13. IRQ 2 = reply now, IRQ 3 = the host
+ACKed our DATA, IRQ 4 = a NAK was sent. The firmware re-stages a DATA packet that the host did not ACK
+(same toggle), applies SET_ADDRESS only after its status stage is ACKed, and SM2 drops staged words when
+it ACKs a SETUP or OUT. Replies start 117 to 160 cycles after the host EOP (bound 80 to 260, USB 2.0
+7.1.18.1). Documented limits: a SETUP token without data swallows the next retry; a SETUP whose last
+two bytes equal the CRC16 of the first six hangs. Tests: `sw/host/test/test_usbdev.py`.

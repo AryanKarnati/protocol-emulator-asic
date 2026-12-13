@@ -158,6 +158,8 @@ class Reply(object):
         self.eop_j = None  # the J driven after the SE0, in cycles
         self.released = None  # cycles from the start of the SE0 until the device stopped driving
         self.raw_bits = []
+        self.release = None  # cycle at which the device stopped driving D+ and D-
+        self.eop_j_start = None  # cycle of the SE0 to J transition of the device's EOP
 
     @property
     def name(self):
@@ -260,6 +262,7 @@ class Host(object):
             if se0_start is None and self.cycle - r.start > max_bits * BIT:
                 break
             if se0_start is not None and drv == 0:
+                r.release = self.cycle  # the device stopped driving both lines
                 break
             if se0_start is not None and self.cycle - se0_start > 10 * BIT:
                 break

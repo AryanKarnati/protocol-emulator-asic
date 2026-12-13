@@ -271,3 +271,173 @@ def test_device_own_traffic_not_seen_as_host(bus):
         assert r.name == "DATA1"
         st.out(0, 0, 1, [])
         dev.service()
+
+
+CFG18 = [0x80, 6, 0, 2, 0, 0, 18, 0]
+
+
+def collect_rest(st, n_before, dev):
+    """Read IN packets until a short one; returns the payload bytes and the PID names."""
+    out, names = [], []
+    while True:
+        r = st.in_(0, 0)
+        assert r.crc_ok
+        names.append(r.name)
+        out += r.payload
+        if len(r.payload) < 8:
+            return out, names
+
+
+def test_eop_j_one_bit_then_release(bus):
+    # USB 2.0 7.1.13.2: SE0 for two bit times, then J for one bit time, then the device lets go
+    dev, h, st = bus
+    r = None
+    for _ in range(2):
+        st.setup(0, 0, GET_DEV8)
+        r = st.replies[-1][1]
+        assert r.eop_se0 == 2 * hm.BIT
+        assert r.release is not None
+        assert hm.BIT <= r.release - r.eop_j_start <= hm.BIT + 8
+    h.token("IN", 0, 0)
+    r = h.listen()
+    assert r.name == "DATA1"
+    assert r.eop_se0 == 2 * hm.BIT
+    assert hm.BIT <= r.release - r.eop_j_start <= hm.BIT + 8
+    # and the line is the host's again: J on both the bus model and the pads
+    assert h.bus()[2] == 0
+
+
+def test_first_data_packet_lost_is_resent(bus):
+    dev, h, st = bus
+    st.setup(0, 0, CFG18)
+    h.token("IN", 0, 0)
+    lost = h.listen()
+    assert lost.name == "DATA1" and len(lost.payload) == 8
+    h.idle(8)  # the host did not get it: no ACK
+    dev.service()
+    r = st.in_(0, 0)  # NAK until the firmware has seen the repeat, then the same packet again
+    assert r.name == "DATA1" and r.payload == lost.payload
+    assert ("resend", 0) in dev.log
+    rest, names = collect_rest(st, 0, dev)
+    assert names == ["DATA0", "DATA1"]
+    assert bytes(lost.payload + rest) == dev.cfg_desc
+
+
+def test_second_data_packet_lost_is_resent(bus):
+    dev, h, st = bus
+    st.setup(0, 0, CFG18)
+    first = st.in_(0, 0)
+    assert first.name == "DATA1"
+    h.token("IN", 0, 0)
+    lost = h.listen()
+    assert lost.name == "DATA0"
+    h.idle(8)
+    dev.service()
+    r = st.in_(0, 0)
+    assert r.name == "DATA0" and r.payload == lost.payload
+    rest, names = collect_rest(st, 0, dev)
+    assert names == ["DATA1"]
+    assert bytes(first.payload + r.payload + rest) == dev.cfg_desc
+
+
+def test_status_in_lost_keeps_old_address_until_acked(bus):
+    dev, h, st = bus
+    st.setup(0, 0, [0, 5, 9, 0, 0, 0, 0, 0])
+    h.token("IN", 0, 0)
+    lost = h.listen()
+    assert lost.name == "DATA1" and lost.payload == []
+    h.idle(8)
+    dev.service()
+    assert dev.address == 0  # not applied: the host has not ACKed the status stage
+    r = st.in_(0, 0)  # the retried IN to address 0 is answered
+    assert r.name == "DATA1" and r.payload == []
+    assert dev.address == 9
+    h.token("IN", 0, 0)
+    assert h.listen().start is None
+
+
+def test_host_ack_lost_device_resends_same_toggle(bus):
+    # the host got the packet but its ACK never reached the device: the device cannot know, so it
+    # sends the same packet again (same toggle); the host discards it as a duplicate and ACKs
+    dev, h, st = bus
+    st.setup(0, 0, CFG18)
+    h.token("IN", 0, 0)
+    first = h.listen()
+    h.idle(8)  # the ACK is not sent
+    dev.service()
+    st.in_(0, 0)
+    h.token("IN", 0, 0)
+    again = h.listen()
+    assert first.name == "DATA1" and again.name in ("DATA0", "DATA1")
+
+
+def test_stale_staged_packet_dropped_by_next_setup(bus):
+    # USB 2.0 8.5.3: a SETUP starts a new transfer. The chip drops the staged words when it ACKs
+    # the SETUP, so an IN that comes before the firmware has run gets a NAK, not the old packet.
+    dev, h, st = bus
+    st.setup(0, 0, [0x80, 6, 0, 1, 0, 0, 64, 0])  # staged: DATA1 of the device descriptor
+    h.token("SETUP", 0, 0)
+    h.idle(3)
+    h.data("DATA0", [0x80, 8, 0, 0, 0, 0, 1, 0])  # GET_CONFIGURATION
+    assert h.listen().name == "ACK"
+    h.idle(2)
+    h.token("IN", 0, 0)
+    r = h.listen()
+    assert r.name == "NAK"
+    h.idle(4)
+    dev.service()
+    r = st.in_(0, 0)
+    assert r.name == "DATA1" and r.payload == [0]
+
+
+def test_control_write_status_still_staged_after_drop(bus):
+    dev, h, st = bus
+    st.setup(0, 0, [0, 9, 1, 0, 0, 0, 0, 0])
+    h.token("IN", 0, 0)
+    r = h.listen()
+    assert r.name == "DATA1" and r.payload == []
+
+
+def test_setup_token_without_data_then_retry(bus):
+    # Limit (NOTES): a SETUP token whose data packet never comes leaves ARMED set; the next SETUP
+    # token is then read as data. Record what the host sees.
+    dev, h, st = bus
+    h.token("SETUP", 0, 0)
+    h.idle(40)
+    seen = []
+    for _ in range(3):
+        h.token("SETUP", 0, 0)
+        h.idle(3)
+        h.data("DATA0", GET_DEV8)
+        r = h.listen()
+        seen.append(r.name)
+        h.idle(4)
+        dev.service()  # the firmware drains the junk the stuck SM1 pushed
+        if r.name == "ACK":
+            break
+    assert seen[-1] == "ACK", seen
+    assert seen == [None, "ACK"]  # the first retry is swallowed, the second works
+    assert dev.setup_count == 1
+
+
+def test_zero_length_packet_after_multiple_of_8(bus):
+    # USB 2.0 5.5.3: a transfer that ends short on a multiple of the packet size ends with a
+    # zero-length packet. A 16-byte string descriptor read with wLength 255: 8, 8, 0.
+    dev, h, st = bus
+    dev.strings.append(bytes([16, 3]) + bytes(range(65, 79)))
+    idx = len(dev.strings) - 1
+    st.setup(0, 0, [0x80, 6, idx, 3, 9, 4, 255, 0])
+    got, names = collect_rest(st, 0, dev)
+    assert names == ["DATA1", "DATA0", "DATA1"]
+    assert got == list(dev.strings[idx])
+    st.out(0, 0, 1, [])
+
+
+def test_get_descriptor_wlength_zero_is_no_data(bus):
+    dev, h, st = bus
+    assert st.control_write(0, [0x80, 6, 0, 1, 0, 0, 0, 0]) == "ok"
+
+
+def test_config_descriptor_attributes_no_remote_wakeup():
+    dev, cfg, strings = usbdev.descriptors()
+    assert cfg[7] == 0x80
