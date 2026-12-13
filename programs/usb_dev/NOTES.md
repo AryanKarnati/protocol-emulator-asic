@@ -25,13 +25,13 @@ bmAttributes is 0x80 (bus powered, no remote wakeup).
 
 ## Architecture
 
-Three SMs, 60 MHz, LCU on all three. Two 32-word pages, both full.
+Three SMs, 60 MHz, LCU on all three. Page 0 is full (32 of 32); page 1 has 30 of 32 words.
 
 | SM | role | page | program | clkdiv | words |
 |----|------|------|---------|--------|-------|
 | 0 | token matcher | 0 | usb_rx | 1 | 32 |
 | 1 | data receiver | 0 | usb_rx (same program) | 1 | 32 (shared) |
-| 2 | transmitter and ACK watcher | 1 | usb_tx | 5 | 32 |
+| 2 | transmitter and ACK watcher | 1 | usb_tx | 5 | 30 |
 
 Same program on SM0 and SM1: only the host-loaded constants and the pin config differ.
 
@@ -56,18 +56,35 @@ Config: IN_BASE 4 (D+ is `pin 0` for its waits and `mov osr, pins`), OUT_BASE 4 
 SET_BASE 4 count 2, JMP_PIN 9 (TAG), STATUS_N 4, OUT shift right, autopull 32 (switched on after the
 constants are loaded: a forced `pull` does not load while autopull is on). Y = ACK word (0xD280), ISR =
 NAK word (0x5A80). At `wait 1 irq 2 [31]` it waits the reply delay, then:
-- TAG set (the packet just received was good SETUP or OUT data): drop the staged words
-  (`pull noblock` four times: they belong to the previous transfer, USB 2.0 8.5.3), send ACK (Y).
+- TAG set (the packet just received was good SETUP or OUT data): drop ONE staged word (`pull noblock`;
+  the staged packet belongs to the previous transfer, USB 2.0 8.5.3), then send ACK (Y). One is all
+  that goes: under autopull a PULL is a no-op while the OSR is full (docs/engine.md R4), so a loop of
+  pulls drops one word, not four. Dropping one word is enough, because a packet is sent only when
+  the level is 4 (`mov x, status`): after the drop the level is 3 or less and an IN gets a NAK. The
+  words that remain are flushed by the firmware before every `stage`. (A full drain with a
+  word-neutral program was not found: `out null, 32` loops stall on an empty FIFO.)
 - else if the TX FIFO holds 4 words (`mov x, status` gives 0): pull the header (OUT executions - 1)
   and send that many bits from the staged body, whatever the packet is (DATA or STALL).
 - else: raise irq 4 (a NAK was sent) and send NAK (ISR).
 Then EOP: SE0 for 16 ticks (two bit times), J for 8 ticks (one bit time, 7.1.13.2), release the
 lines, and watch the host's answer:
-- `wait 1 pin 0 [7]`: the next host packet starts (D+ K);
-- about 17.4 bit times later `mov osr, pins; out x, 2` samples D+ and D-. A host ACK (16 bits) is in
+- `wait 1 pin 0 [5]`: the next host packet starts (D+ K);
+- about 16.9 bit times (677 cycles) later `mov osr, pins; out x, 2` samples D+ and D-. A host ACK (16 bits) is in
   the middle of its EOP SE0 then, so both lines are low: raise irq 3 (the host ACKed). Any other
   packet is still running (a token or data packet is at least 32 bits long): no flag.
-The watcher runs after every reply, handshakes too; only a real host ACK sets irq 3.
+The watcher runs after every reply, handshakes too; only a real host ACK sets irq 3. The PID is not
+checked: any 16 or 17-bit host packet that ends in SE0 at that point counts as an ACK (a runt, or a
+NAK or STALL from the host, which a host never sends to a device).
+
+Sample point and tolerance. Measured with the host model by stretching one ACK (sweep of the SE0
+start and a 100 or 400 cycle SE0): the sample is 677 to 678 cycles after the first K of the host
+packet (the first K seen at the pad). The SE0 window shared by every allowed host runs from 649.8
+cycles (SE0 starts at bit 16 of a host that is 1.5 percent slow, 7.1.11) to 705.6 cycles (the end of
+a 75-cycle SE0 that starts at bit 16 of a host that is 1.5 percent fast, 7.1.13.2). The margins are
+27.7 cycles early and 28.1 late, balanced. A chip clock that is wrong by 4 percent would use one of
+them up (the sample point scales with the chip clock, 677 cycles). The earlier build sampled at about 688, with 17
+cycles of margin on the late side. `test_ack_detected_over_host_rate_and_se0_length` runs the
+corners (rate -1.5, 0, +1.5 percent; SE0 75, 80, 90 cycles).
 
 TAG is cleared by SM1's ignore path at the end of the next non-matching packet.
 
@@ -79,8 +96,7 @@ TAG is cleared by SM1's ignore path at the end of the next non-matching packet.
 
 ### Lost packets (USB 2.0 8.5.3, 8.6.4)
 A DATA packet stays "in flight" in the firmware until irq 3 says the host ACKed it. Only then does the
-firmware advance the toggle and the data, or apply the address of SET_ADDRESS (after its status
-stage, 9.4.6). If the host did not get the packet it sends the same IN again. The device cannot
+firmware advance the toggle and the data (SET_ADDRESS is a special case, below). If the host did not get the packet it sends the same IN again. The device cannot
 answer that IN in time (the firmware is slower than the reply window), so it NAKs, which is legal
 (irq 4). The firmware sees "packet sent, no ACK, NAK sent after it" and stages the same packet again
 with the same toggle; the next IN gets it. To avoid acting on an old NAK, the firmware forgets the
@@ -89,11 +105,33 @@ device sends the same packet again; the host takes it as a duplicate (same toggl
 drops it. A STALL is not ACKed by the host: it is staged again after each NAK until the next SETUP.
 Cost: after a lost packet the host sees one NAK before the packet comes again.
 
+The start of an OUT status stage (a good zero-length DATA packet after the data of a control read)
+ends the in-flight packet: USB 2.0 8.5.3.3 says the device treats the start of the status stage as
+proof that the host received the last data, so no resend follows a lost last ACK.
+
+### SET_ADDRESS and a lost ACK of its status stage
+USB 2.0 9.2.6.3: "the Status stage successfully completes when the device sends the zero-length
+Status packet or when the device sees the ACK"; the device then has a 2 ms recovery interval to
+answer at the new address. Waiting only for the ACK (the previous build) leaves the device at address
+0 when the host's ACK is lost, while the host moves on: enumeration fails until a port reset. Applying
+the address when the ZLP is sent breaks the other case: a lost ZLP makes the host repeat the IN to
+address 0, which the device would no longer answer. The firmware does both:
+- on irq 3 (the ACK): apply the address at once;
+- on irq 4 (the host repeated the IN, so the ZLP was lost): stage the ZLP again, as for any packet;
+- with neither for 1.0 ms after the firmware saw the ZLP leave the FIFO (`ADDR_APPLY_US`, simulated
+  chip time in the tests, the MCU microsecond tick on a board): apply the address anyway.
+The trade-off: a host that is slow to repeat a lost-ZLP IN (it may wait up to its own timeout, about
+17 to 18 bit times, and retry for a while) gets a device at the new address after 1 ms, which would
+leave that repeat unanswered. The host repeats within microseconds in practice, long before 1 ms,
+and the firmware has to poll at better than 1 ms for the margin inside the 2 ms interval. The 1.0 ms
+counts from the first poll that saw the packet leave, which is later than the packet itself.
+
 ### Stale staged packet
-A staged IN packet is stale once SM2 ACKs a SETUP or OUT data packet. SM2 drops the staged words
-itself when it sends that ACK, so an IN that arrives before the firmware has run gets a NAK, not the
-old packet. The firmware must not stage the answer of that SETUP before SM2 has sent the ACK
-(about 170 cycles after the end of the data packet); it learns of the SETUP from the RX FIFO, which
+A staged IN packet is stale once SM2 ACKs a SETUP or OUT data packet. SM2 drops one staged word
+when it sends that ACK, so the level is below 4 and an IN that arrives before the firmware has run
+gets a NAK, not the old packet (`test_ack_drops_staged_word_level_below_four` checks the level
+after the ACK for 4, 3, 2, 1 and 0 staged words). The firmware must not stage the answer of that SETUP before SM2 has sent the ACK
+(about 120 cycles after the end of the data packet); it learns of the SETUP from the RX FIFO, which
 a real firmware reads at least a few thousand cycles later.
 
 ## FIFO formats
@@ -114,8 +152,8 @@ a real firmware reads at least a few thousand cycles later.
 Response bound, USB 2.0 7.1.18.1 (TRSPIPD1): from the SE0 to J transition that ends the host EOP,
 the response's J to K start is within 2 to 6.5 bit times, 80 to 260 cycles at 60 MHz and 1.5 Mbit/s.
 (7.1.19.1: the host's own timeout is more than 16 and fewer than 18 bit times.) Measured by the host
-model's per-cycle sampling: 117 cycles (DATA), about 136 (NAK) and 157 to 160 (ACK, which drops the
-staged words first). `test_response_time_all_replies` asserts the window on every reply. The delay is
+model's per-cycle sampling: 116 to 119 cycles (ACK, DATA and STALL) and about 136 to 139 (NAK; the NAK path is the only one that raises an IRQ first). The
+ACK path drops one word first. `test_response_time_all_replies` asserts the window on every reply. The delay is
 `wait 1 irq 2 [31]` (32 ticks of 5 cycles) plus the path to the first K.
 
 ## Pins
@@ -137,7 +175,7 @@ TX FIFO flushed. The tests SHORTEN the reset to a few hundred bit times in simul
 | page | words | contents |
 |------|-------|----------|
 | 0 | 32 of 32 | usb_rx (SM0 and SM1) |
-| 1 | 32 of 32 | usb_tx (SM2) |
+| 1 | 30 of 32 | usb_tx (SM2) |
 
 Instruction cost: the data path compares the CRC every 8 bits (320 cycles) in a few instructions, so
 the loop has plenty of slack; reply start 117 to 160 cycles after the host's SE0 to J.
@@ -157,3 +195,5 @@ the loop has plenty of slack; reply start 117 to 160 cycles after the host's SE0
 - No payload length from the chip; a bad packet may leave junk in the RX FIFO.
 - The firmware timing window of "Stale staged packet" above.
 - SOF and PING are ignored; PID check bits are not verified.
+- Runts and a SETUP token with no data cost one IN: the device stays armed or its RX FIFO holds junk
+  until the next packet, and the first retry after it can go unanswered (see above).

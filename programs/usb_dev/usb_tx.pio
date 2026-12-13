@@ -1,6 +1,6 @@
 ; usb_tx: USB low-speed device transmitter (SM2): ACK, NAK and the DATA packet the host staged.
 ; After every reply it releases the bus and watches for the host's ACK (irq 3). A NAK raises irq 4.
-; An ACK to the host's SETUP or OUT data drops the staged words (they are stale).
+; An ACK to the host's SETUP or OUT data drops one staged word, so the level is below 4: NAK.
 .program usb_tx
 .page 1
 .lcu tx=nrzi nrzi_ones=0 stuff_n=6 stuff_same=0 tx_diff=1 crc_poly=0x8005 crc_width=16 crc_refin=1 crc_refout=1 crc_init=ones crc_dir=tx clock=60M bitrate=1.5M
@@ -18,9 +18,7 @@ nak:
     mov osr, isr              ; ISR holds the NAK word
     jmp hs
 ack:
-    set x, 3                  ; the staged packet is stale: drop up to 4 words
-dr: pull noblock
-    jmp x--, dr
+    pull noblock              ; drop one staged word: the level is then below 4, no stale packet goes
     mov osr, y
 hs: set x, 15
     jmp go
@@ -34,7 +32,7 @@ snd: out pins, 1 [6]
     set pins, 2 [7]           ; J, one bit time
     set pindirs, 0            ; release
     mov osr, null             ; OSR full of zeros: no autopull takes a staged word
-    wait 1 pin 0 [7]          ; the next host packet (IN_BASE is 4: pin 0 is D+)
+    wait 1 pin 0 [5]          ; the next host packet (IN_BASE is 4: pin 0 is D+)
     set x, 31
 d2: jmp x--, d2 [3]           ; to the middle of a handshake's SE0 (bit 17)
     mov osr, pins

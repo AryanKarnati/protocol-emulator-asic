@@ -7,6 +7,7 @@ EP1 (the HID keyboard) is cut, see programs/usb_dev/NOTES.md: the device is vend
 """
 
 import os
+import signal
 
 import pytest
 
@@ -26,11 +27,28 @@ MIN_DELAY, MAX_DELAY = 2 * hm.BIT, 260
 GET_DEV8 = [0x80, 6, 0, 1, 0, 0, 8, 0]
 
 
+TEST_TIMEOUT_S = 150
+
+
+@pytest.fixture(autouse=True)
+def _hang_guard():
+    """A test that waits for a chip reply that never comes fails here instead of hanging the suite."""
+
+    def fire(signum, frame):
+        raise TimeoutError("usb test hung for %d s" % TEST_TIMEOUT_S)
+
+    old = signal.signal(signal.SIGALRM, fire)
+    signal.alarm(TEST_TIMEOUT_S)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, old)
+
+
 @pytest.fixture
 def bus():
     t = pg.SimTransport(pgsim=PGSIM, lcu=True)
     chip = pg.Chip(t)
-    dev = usbdev.UsbDevice(chip, RX, TX)
+    dev = usbdev.UsbDevice(chip, RX, TX, clock=lambda: t.cycle() / 60.0)  # simulated microseconds
     dev.start()
     host = hm.Host(t)
     st = hm.Stack(host, dev.service)
@@ -441,3 +459,149 @@ def test_get_descriptor_wlength_zero_is_no_data(bus):
 def test_config_descriptor_attributes_no_remote_wakeup():
     dev, cfg, strings = usbdev.descriptors()
     assert cfg[7] == 0x80
+
+
+MS = 60000  # cycles in 1 ms
+
+
+def sent_zlp_not_acked(h, dev):
+    """The device sends its status ZLP; the host's ACK is lost. Returns once the firmware has seen
+    the packet leave the FIFO."""
+    h.token("IN", 0, 0)
+    r = h.listen()
+    assert r.name == "DATA1" and r.payload == []
+    h.idle(8)
+    dev.service()
+    assert dev.inflight and dev.sent_seen
+
+
+def test_set_address_status_ack_lost_address_applied_after_1ms(bus):
+    # USB 2.0 9.2.6.3: "the Status stage successfully completes when the device sends the
+    # zero-length Status packet or when the device sees the ACK"; the device then has 2 ms.
+    dev, h, st = bus
+    st.setup(0, 0, [0, 5, 9, 0, 0, 0, 0, 0])
+    sent_zlp_not_acked(h, dev)
+    h.run(int(0.8 * MS))
+    dev.service()
+    assert dev.address == 0  # not yet: the host may still repeat the IN
+    h.run(int(0.4 * MS))
+    dev.service()
+    assert dev.address == 9 and "addr-timeout" in dev.log
+    h.run(int(1.0 * MS))  # the host waits 2 ms from the status stage, then uses the new address
+    h.token("IN", 0, 0)
+    assert h.listen().start is None
+    h.idle(4)
+    d = st.control_read(9, [0x80, 6, 0, 1, 0, 0, 18, 0])
+    assert len(d) == 18
+
+
+def test_set_address_status_zlp_lost_then_retried_then_acked(bus):
+    dev, h, st = bus
+    st.setup(0, 0, [0, 5, 9, 0, 0, 0, 0, 0])
+    h.token("IN", 0, 0)
+    assert h.listen().name == "DATA1"  # the host does not get it
+    h.idle(8)
+    dev.service()
+    r = st.in_(0, 0)  # retried IN to address 0: NAK, re-staged, answered, ACKed
+    assert r.name == "DATA1" and r.payload == []
+    assert dev.address == 9
+    assert "addr-timeout" not in dev.log
+
+
+def test_set_address_zlp_lost_and_then_ack_lost(bus):
+    dev, h, st = bus
+    st.setup(0, 0, [0, 5, 9, 0, 0, 0, 0, 0])
+    h.token("IN", 0, 0)
+    assert h.listen().name == "DATA1"
+    h.idle(8)
+    dev.service()
+    h.idle(4)
+    h.token("IN", 0, 0)  # the repeat: the device NAKs
+    assert h.listen().name == "NAK"
+    h.idle(4)
+    dev.service()  # re-staged
+    assert ("resend", 0) in dev.log
+    sent_zlp_not_acked(h, dev)  # sent again, its ACK lost
+    h.run(int(1.2 * MS))
+    dev.service()
+    assert dev.address == 9
+    h.run(int(1.0 * MS))
+    assert len(st.control_read(9, GET_DEV8)) == 8
+
+
+def test_ack_drops_staged_word_level_below_four(bus):
+    # the chip's ACK of a SETUP drops one staged word, so the level is below 4 and an IN is NAKed;
+    # a packet that is staged in full is never sent stale
+    dev, h, st = bus
+    c = dev.chip
+    for staged in (4, 3, 2, 1, 0):
+        dev._flush_tx()
+        s2 = c.sm(2)
+        for w in usbdev.packet_words(usbdev.PID_DATA1, b"abcdefgh")[:staged]:
+            s2.put(w)
+        assert s2.tx_fifo() == staged
+        h.token("SETUP", 0, 0)
+        h.idle(3)
+        h.data("DATA0", GET_DEV8)
+        assert h.listen().name == "ACK"
+        h.idle(6)
+        assert s2.tx_fifo() == max(staged - 1, 0)
+        dev.read_packets()
+        h.token("IN", 0, 0)
+        assert h.listen().name == "NAK"
+        h.idle(4)
+
+
+def test_ack_detected_over_host_rate_and_se0_length(bus):
+    # USB 2.0 7.1.11: 1.5 Mbit/s +-1.5 percent; 7.1.13.2: the host's EOP SE0 is 75 to 90 cycles
+    dev, h, st = bus
+    for rate in (0.985, 1.0, 1.015):
+        for se0 in (75, 80, 90):
+            h.rate, h.se0_cycles = 1.0, 80
+            st.setup(0, 0, GET_DEV8)
+            assert dev.inflight
+            dev.chip.irq_clear(usbdev.MASK_ACK | usbdev.MASK_NAK)
+            h.rate, h.se0_cycles = rate, se0
+            h.token("IN", 0, 0)
+            r = h.listen()
+            assert r.name == "DATA1", (rate, se0)
+            h.idle(3)
+            h.handshake("ACK")
+            h.idle(6)
+            assert dev.chip.irq() & usbdev.MASK_ACK, "ACK not detected at rate %s se0 %d" % (rate, se0)
+            h.rate, h.se0_cycles = 1.0, 80
+            dev.service()
+            assert not dev.inflight and dev.state == usbdev.STATE_IDLE
+
+
+def test_no_zlp_after_short_final_packet(bus):
+    dev, h, st = bus
+    st.setup(0, 0, [0x80, 6, 0, 1, 0, 0, 64, 0])  # 18 bytes: 8, 8, 2
+    got = []
+    for _ in range(3):
+        r = st.in_(0, 0)
+        got.append(len(r.payload))
+    assert got == [8, 8, 2]
+    for _ in range(2):
+        h.token("IN", 0, 0)
+        assert h.listen().name == "NAK"  # nothing more: no zero-length packet follows
+        h.idle(4)
+        dev.service()
+
+
+def test_out_status_stage_ends_lost_ack_of_last_packet(bus):
+    # USB 2.0 8.5.3.3: the start of the status stage shows that the host has the last data packet
+    dev, h, st = bus
+    st.setup(0, 0, [0x80, 8, 0, 0, 0, 0, 1, 0])
+    h.token("IN", 0, 0)
+    assert h.listen().name == "DATA1"
+    h.idle(8)  # the ACK is lost
+    dev.service()
+    r = st.out(0, 0, 1, [])
+    assert r.name == "ACK"
+    for _ in range(3):
+        h.token("IN", 0, 0)
+        assert h.listen().name == "NAK"  # no stale resend
+        h.idle(4)
+        dev.service()
+    assert not [e for e in dev.log if isinstance(e, tuple) and e[0] == "resend"]

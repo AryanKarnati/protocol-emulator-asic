@@ -178,7 +178,7 @@ vendor-class, EP0-only USB 1.1 low-speed device. Details, cuts and the FIFO form
 `programs/usb_dev/NOTES.md`. EP1 and the keyboard are cut (no scheme fits); PID check bits are not
 verified. Pins: D+ 4, D- 5, ARMED 8, TAG 9, constant 0 on 13. IRQ 2 = reply now, IRQ 3 = the host
 ACKed our DATA, IRQ 4 = a NAK was sent. The firmware re-stages a DATA packet that the host did not ACK
-(same toggle), applies SET_ADDRESS only after its status stage is ACKed, and SM2 drops staged words when
-it ACKs a SETUP or OUT. Replies start 117 to 160 cycles after the host EOP (bound 80 to 260, USB 2.0
+(same toggle), applies SET_ADDRESS only after its status stage is ACKed, and SM2 drops one staged word when
+it ACKs a SETUP or OUT (the level is then below 4: NAK). SET_ADDRESS is applied on the ACK of its status stage, or 1 ms after the ZLP left (9.2.6.3). Replies start 116 to 139 cycles after the host EOP (bound 80 to 260, USB 2.0
 7.1.18.1). Documented limits: a SETUP token without data swallows the next retry; a SETUP whose last
 two bytes equal the CRC16 of the first six hangs. Tests: `sw/host/test/test_usbdev.py`.

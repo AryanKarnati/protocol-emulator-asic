@@ -150,7 +150,13 @@ class UsbDevice(object):
     never comes and whose IN is repeated (SM2 sends a NAK, irq 4) is staged again with the same
     data toggle (USB 2.0 8.5.3, 8.6.4)."""
 
-    def __init__(self, chip, rx_path, tx_path, ep1=False):
+    ADDR_APPLY_US = 1000  # SET_ADDRESS: apply the address this long after the status ZLP left the FIFO
+
+    def __init__(self, chip, rx_path, tx_path, ep1=False, clock=None):
+        # clock() returns microseconds. The tests pass the simulated chip time; on a board it is the
+        # MCU's microsecond tick.
+        self.clock = clock or _default_clock()
+        self.sent_at = 0
         self.chip = chip
         self.ep1 = ep1
         self.rx_path = rx_path
@@ -392,7 +398,9 @@ class UsbDevice(object):
                 self.chip.irq_clear(MASK_ACK | MASK_NAK)
                 self._status_in()
             elif pid in (PID_DATA0, PID_DATA1) and len(payload) == 0:
-                self.state = STATE_IDLE  # the OUT status stage of an IN transfer
+                # the OUT status stage of an IN transfer: the host has the last data (8.5.3.3)
+                self.state = STATE_IDLE
+                self.inflight = False
             else:
                 self.log.append(("ignored", pid, payload))
         fl = self.chip.irq()
@@ -403,12 +411,27 @@ class UsbDevice(object):
                 if not self.sent_seen:
                     # NAKs raised before this point are older than the packet: forget them
                     self.sent_seen = True
+                    self.sent_at = self.clock()
                     self.chip.irq_clear(MASK_NAK)
                 elif fl & MASK_NAK:
                     self.log.append(("resend", self.idx))
                     self._stage_current()
+                elif self.pending_address is not None and self.clock() - self.sent_at >= self.ADDR_APPLY_US:
+                    # USB 2.0 9.2.6.3: the status stage is done when the device sent the ZLP or saw
+                    # the ACK. No ACK and no repeated IN for 1 ms: take the address (the host starts
+                    # using it within 2 ms).
+                    self.log.append("addr-timeout")
+                    self._confirmed()
         elif self.stalled and self.tx_fifo_level() < 4 and fl & MASK_NAK:
             self.stage(PID_STALL)
+
+
+def _default_clock():
+    import time
+
+    if hasattr(time, "ticks_us"):  # MicroPython
+        return lambda: time.ticks_us()
+    return lambda: int(time.monotonic() * 1e6)
 
 
 def parse_rx_words(words):
