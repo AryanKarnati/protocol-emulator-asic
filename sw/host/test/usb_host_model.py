@@ -158,6 +158,8 @@ class Reply(object):
         self.eop_j = None  # the J driven after the SE0, in cycles
         self.released = None  # cycles from the start of the SE0 until the device stopped driving
         self.raw_bits = []
+        self.release = None  # cycle at which the device stopped driving D+ and D-
+        self.eop_j_start = None  # cycle of the SE0 to J transition of the device's EOP
 
     @property
     def name(self):
@@ -203,10 +205,16 @@ class Host(object):
 
     LEVEL = {"J": (0, 1), "K": (1, 0)}
 
+    # The host's bit clock may be off by 1.5 percent (USB 2.0 7.1.11, low speed) and its SE0 is 75 to
+    # 90 cycles at 60 MHz (7.1.13.2). The tests set these two; the defaults are the nominal 40 and 80.
+    rate = 1.0
+    se0_cycles = 2 * BIT
+
     def send_symbols(self, syms, eop=True):
-        for s in syms:
+        start = self.cycle
+        for k, s in enumerate(syms):
             self.drive(*self.LEVEL[s])
-            self.run(BIT)
+            self.run(start + int(round((k + 1) * BIT * self.rate)) - self.cycle)
         if eop:
             self.eop()
 
@@ -214,7 +222,7 @@ class Host(object):
         """EOP (7.1.13.2): SE0 for two bit times, then J for one bit time. Returns the cycle of
         the SE0 to J transition."""
         self.drive(0, 0)
-        self.run(2 * BIT)
+        self.run(self.se0_cycles)
         self.drive(0, 1)
         self.t_eop_end = self.cycle
         return self.cycle
@@ -260,6 +268,7 @@ class Host(object):
             if se0_start is None and self.cycle - r.start > max_bits * BIT:
                 break
             if se0_start is not None and drv == 0:
+                r.release = self.cycle  # the device stopped driving both lines
                 break
             if se0_start is not None and self.cycle - se0_start > 10 * BIT:
                 break

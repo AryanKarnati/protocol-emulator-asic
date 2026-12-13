@@ -47,6 +47,9 @@
   "//": "Save some time",
   "RUN_KLAYOUT_XOR": 0,
   "RUN_KLAYOUT_DRC": 0,
+  "//": "Block 5: Magic DRC off for CI time (51 to 81 min of a 335 min step limit; it was clean on",
+  "//": "every completed run). The precheck job's KLayout DRC with the IHP deck is the DRC gate.",
+  "RUN_MAGIC_DRC": 0,
 
   "//": "Don't put clock buffers on the outputs",
   "DESIGN_REPAIR_BUFFER_OUTPUT_PORTS": 0,
@@ -61,12 +64,19 @@
   "FP_SIZING": "absolute",
 
   "GRT_ALLOW_CONGESTION": 0,
-  "GRT_ADJUSTMENT": 0.15,
+  "//": "Block 5: 0.12, not 0.15. The shipped LCU netlist (cuts 1 and 2) fails global routing at",
+  "//": "0.15 by a small overflow (Metal3 75%) and routes to zero detailed-routing violations at 0.12.",
+  "GRT_ADJUSTMENT": 0.12,
 
   "//": "Timing (block 3 gate, 2026-12-05, DESIGN 15): physical timing optimisation. Without it the",
   "//": "resizer left weak cells driving long wires and even the typical corner failed at 60 MHz.",
   "PL_TIMING_DRIVEN": true,
-  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 400,
+  "//": "Block 6 (ruling 12): tighter wire-length and slew targets, so repair buffers weak drivers",
+  "//": "on long nets. Typical setup +1.615 -> +2.011 ns, slow -7.304 -> -6.629 ns, slew",
+  "//": "violations 62 -> 30, fanout 4 -> 0; routing, hold, precheck and the GL test unchanged.",
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 300,
+  "DESIGN_REPAIR_MAX_SLEW_PCT": 30,
+  "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 20,
   "RUN_POST_GRT_RESIZER_TIMING": true,
 
   "//": "Setup is signed off at the typical and fast corners. The slow corner (1.08 V, 125 C) is",
