@@ -157,6 +157,10 @@ class UsbDevice(object):
         # MCU's microsecond tick.
         self.clock = clock or _default_clock()
         self.sent_at = 0
+        self.rx_buf = []  # words popped from SM1's RX FIFO and not yet part of a packet
+        self.rx_held = False  # the last pass held its words because SM1 was in a packet
+        self.rx_rest = []  # an incomplete packet tail, kept for one more pass
+        self.max_words_per_pass = None  # tests: pop at most this many words in a pass
         self.chip = chip
         self.ep1 = ep1
         self.rx_path = rx_path
@@ -337,13 +341,40 @@ class UsbDevice(object):
 
     # receive side ------------------------------------------------------------------------------
 
+    def rx_idle(self):
+        """True when SM1 waits for a packet (its PC is at the program start), so every packet whose
+        words are in the FIFO is complete."""
+        pc = self.chip._reg_read(pg.REG_SM + pg.SM_STRIDE * 1 + pg.SM_ADDR)
+        return pc == self.rx.offset
+
     def read_packets(self):
-        """Pop every word SM1 has pushed and return the good packets as (pid, payload) lists."""
+        """Pop the words SM1 has pushed and return the good packets as (pid, payload).
+
+        A packet's words can arrive over more than one pass: SM1 pushes a word every 4 bytes while the
+        packet is still on the wire. So the words are kept between passes:
+        - If SM1 was inside a packet when this pass began (checked BEFORE popping), the words are only
+          collected and nothing is parsed; the next pass parses them. That holds for one pass at most:
+          a stuck SM1 (a full FIFO, a token read as data) must not keep good packets back.
+        - A tail that looks like a packet start but is short (see split_rx_words) is carried to the
+          next pass. It is dropped if the next pass leaves the same tail, on a bus reset, and when a
+          packet is parsed from words that start before it (then it was not a packet).
+        """
         s1 = self.chip.sm(1)
+        idle = self.rx_idle()
         words = []
-        while s1.rx_fifo() > 0:
+        while s1.rx_fifo() > 0 and (self.max_words_per_pass is None or len(words) < self.max_words_per_pass):
             words.append(s1.get())
-        return parse_rx_words(words)
+        self.rx_buf += words
+        if not idle and not self.rx_held:
+            self.rx_held = True
+            return []
+        self.rx_held = False
+        pkts, rest = split_rx_words(self.rx_buf)
+        if rest and rest == self.rx_rest:
+            rest = []  # the same short tail twice: junk, not a packet in progress
+        self.rx_rest = rest
+        self.rx_buf = list(rest)
+        return pkts
 
     def poll_bus(self):
         """Bus reset detection (USB 2.0 7.1.7.5): the host holds SE0 (both lines low) for at least
@@ -366,6 +397,9 @@ class UsbDevice(object):
         self.inflight = False
         self.stalled = False
         self.pkts = []
+        self.rx_buf = []
+        self.rx_rest = []
+        self.rx_held = False
         self._flush_tx()
         if self.address != 0:
             self.set_address_register(0)
@@ -434,19 +468,30 @@ def _default_clock():
     return lambda: int(time.monotonic() * 1e6)
 
 
-def parse_rx_words(words):
-    """Find the good packets in the words SM1 pushed. A packet starts with a word whose low byte is
-    the decoded sync and whose second byte is a valid PID; its bytes are sync, PID, payload and
-    CRC16. A candidate is good when the CRC16 of its payload matches. Bad packets leave junk words
-    before it, so every start is tried."""
+def _start_like(word):
+    """A word that can begin a good packet: its second byte is a DATA0 or DATA1 PID."""
+    return ((word >> 8) & 0xFF) in (PID_DATA0, PID_DATA1)
+
+
+def split_rx_words(words):
+    """Find the good packets in the words SM1 pushed. A packet starts with a word whose second byte
+    is a valid DATA PID; its bytes are sync, PID, payload and CRC16, and the chip pushes one flush word
+    after the full words. A candidate is good when the CRC16 of its payload matches. Bad packets leave
+    junk words before it, so every start is tried.
+
+    Returns (packets, rest). rest is the tail from a word that looks like a packet start but has fewer
+    than 4 words after it and matches nothing yet: the packet may still be arriving (a packet is at
+    most 4 words, 2 + 8 + 2 bytes and the flush word). The caller keeps it for the next pass."""
     out = []
+    rest = []
     i = 0
     n = len(words)
     while i < n:
         found = None
-        for length in range(0, 9):
+        # longest first: a packet with zero bytes up front also looks like a shorter one (a zero-length
+        # packet is sync, PID and two zero CRC bytes), and only the longer match can be the whole packet
+        for length in range(8, -1, -1):
             nbytes = 2 + length + 2
-            nwords = (nbytes + 3) // 4
             # the chip always pushes one more word (the flush) after the full words
             total = nbytes // 4 + 1
             if i + total > n:
@@ -470,6 +515,14 @@ def parse_rx_words(words):
         if found:
             out.append((found[0], found[1]))
             i += found[2]
+        elif n - i < 4 and _start_like(words[i]):
+            rest = list(words[i:])
+            break
         else:
             i += 1
-    return out
+    return out, rest
+
+
+def parse_rx_words(words):
+    """The good packets in the words, as (pid, payload). A tail that may still be arriving is left out."""
+    return split_rx_words(words)[0]

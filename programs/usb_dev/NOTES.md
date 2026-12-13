@@ -197,3 +197,21 @@ the loop has plenty of slack; reply start 117 to 160 cycles after the host's SE0
 - SOF and PING are ignored; PID check bits are not verified.
 - Runts and a SETUP token with no data cost one IN: the device stays armed or its RX FIFO holds junk
   until the next packet, and the first retry after it can go unanswered (see above).
+
+## RX words across firmware passes
+
+SM1 pushes a word every 4 bytes while a packet is still on the wire, so one packet's words can be
+split over two `service()` passes (found on the RTL: a SETUP arrived as 2 words in one pass and 2 in
+the next, and was lost). `read_packets` keeps the words between passes:
+- it reads SM1's PC before popping. If SM1 is inside a packet (PC not at the program start), the words
+  are collected and nothing is parsed; the next pass parses them. This holds for one pass at most, so a
+  stuck SM1 (full RX FIFO, a token read as data) cannot hold good packets back;
+- a tail that looks like a packet start (its second byte is a DATA PID) but has fewer than 4 words and
+  matches nothing yet is carried to the next pass. It is dropped when the next pass leaves the same
+  tail, and on a bus reset. Junk before a good packet is skipped by the parser (every start is tried);
+- the parser tries the longest payload first: a packet whose payload starts with two zero bytes would
+  otherwise be read as a zero-length packet. A packet cut after two words in that case is ambiguous;
+  only the PC check keeps that case away.
+Tests: `test_split_rx_words_*`, `test_setup_split_across_passes` (1, 2, 3 words a pass),
+`test_out_data_split_across_passes`, `test_zero_length_packet_split_across_passes`,
+`test_busy_sm1_holds_one_pass_only`, `test_bus_reset_drops_carried_words`.

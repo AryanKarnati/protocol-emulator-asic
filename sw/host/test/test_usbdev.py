@@ -605,3 +605,129 @@ def test_out_status_stage_ends_lost_ack_of_last_packet(bus):
         h.idle(4)
         dev.service()
     assert not [e for e in dev.log if isinstance(e, tuple) and e[0] == "resend"]
+
+
+# the RX words of a packet arriving over several firmware passes ---------------------------------
+
+
+def rx_words(pid, payload):
+    """The words SM1 pushes for a good packet: the decoded sync (0x81), PID, payload and CRC16 packed
+    little endian, then the partial word (or zero) as the flush word."""
+    c = usbdev.crc16(payload)
+    stream = [0x81, pid] + list(payload) + [c & 0xFF, c >> 8]
+    full = len(stream) // 4
+    words = [sum(stream[4 * i + j] << (8 * j) for j in range(4)) for i in range(full)]
+    k = len(stream) % 4
+    tail = stream[4 * full :]
+    words.append(sum(b << (32 - 8 * k + 8 * j) for j, b in enumerate(tail)) if k else 0)
+    return words
+
+
+def test_zero_payload_is_whole_packet_not_a_zlp():
+    # a packet with zero bytes up front looks like a ZLP in its first two words; parsed whole, the
+    # longest match wins. Cut after two words it IS ambiguous: SM1's PC (rx_idle) holds that case back.
+    words = rx_words(usbdev.PID_DATA1, [0] * 8)
+    assert usbdev.split_rx_words(words) == ([(usbdev.PID_DATA1, [0] * 8)], [])
+
+
+@pytest.mark.parametrize("payload", [GET_DEV8, [5], [], [1, 2, 3], [7] * 8])
+def test_split_rx_words_every_boundary(payload):
+    words = rx_words(usbdev.PID_DATA1, payload)
+    full, rest = usbdev.split_rx_words(words)
+    assert full == [(usbdev.PID_DATA1, payload)] and rest == []
+    for cut in range(1, len(words)):
+        pkts, rest = usbdev.split_rx_words(words[:cut])
+        # a shorter packet may match a prefix only if it is a real one; the tail is carried otherwise
+        assert pkts == [] or pkts == [(usbdev.PID_DATA1, payload)]
+        if not pkts:
+            assert rest == words[:cut]
+            pkts2, rest2 = usbdev.split_rx_words(rest + words[cut:])
+            assert pkts2 == [(usbdev.PID_DATA1, payload)] and rest2 == []
+
+
+def test_split_rx_words_junk_tail_is_not_kept_forever():
+    junk = [0x1234C381]  # looks like a start, never completes
+    pkts, rest = usbdev.split_rx_words(junk)
+    assert pkts == [] and rest == junk
+    good = rx_words(usbdev.PID_DATA0, GET_DEV8)
+    pkts, rest = usbdev.split_rx_words(junk + good)
+    assert pkts == [(usbdev.PID_DATA0, GET_DEV8)] and rest == []
+
+
+@pytest.mark.parametrize("chunk", [1, 2, 3])
+def test_setup_split_across_passes(bus, chunk):
+    dev, h, st = bus
+    h.token("SETUP", 0, 0)
+    h.idle(3)
+    h.data("DATA0", GET_DEV8)
+    assert h.listen().name == "ACK"
+    h.idle(4)
+    dev.max_words_per_pass = chunk  # a pass pops this many words: the packet comes in pieces
+    passes = 0
+    while dev.setup_count == 0 and passes < 8:
+        dev.service()
+        passes += 1
+    assert dev.setup_count == 1 and passes >= 2
+    dev.max_words_per_pass = None
+    h.token("IN", 0, 0)
+    r = h.listen()
+    assert r.name == "DATA1" and r.payload == list(dev.dev_desc[:8])
+
+
+def test_out_data_split_across_passes(bus):
+    dev, h, st = bus
+    st.setup(0, 0, [0x21, 9, 0, 2, 0, 0, 1, 0])  # SET_REPORT
+    h.token("OUT", 0, 0)
+    h.idle(3)
+    h.data("DATA1", [6])
+    assert h.listen().name == "ACK"
+    h.idle(4)
+    dev.max_words_per_pass = 1
+    for _ in range(4):
+        dev.service()
+    assert dev.leds == 6
+    dev.max_words_per_pass = None
+    h.token("IN", 0, 0)
+    r = h.listen()
+    assert r.name == "DATA1" and r.payload == []
+
+
+def test_zero_length_packet_split_across_passes(bus):
+    dev, h, st = bus
+    st.setup(0, 0, [0x80, 8, 0, 0, 0, 0, 1, 0])
+    h.token("IN", 0, 0)
+    assert h.listen().name == "DATA1"
+    h.idle(8)  # the ACK is lost; the OUT status stage (a ZLP) shows the host has the data
+    dev.service()
+    assert dev.inflight
+    h.token("OUT", 0, 0)
+    h.idle(3)
+    h.data("DATA1", [])
+    assert h.listen().name == "ACK"
+    h.idle(4)
+    dev.max_words_per_pass = 1
+    for _ in range(4):
+        dev.service()
+    assert not dev.inflight
+
+
+def test_busy_sm1_holds_one_pass_only(bus):
+    dev, h, st = bus
+    h.token("SETUP", 0, 0)
+    h.idle(3)
+    h.data("DATA0", GET_DEV8)
+    assert h.listen().name == "ACK"
+    h.idle(4)
+    dev.rx_idle = lambda: False  # SM1 looks to be in a packet (as it is when words arrive early)
+    dev.service()
+    assert dev.setup_count == 0 and len(dev.rx_buf) == 4  # held, not lost
+    dev.service()
+    assert dev.setup_count == 1  # a stuck SM1 cannot hold good packets back
+
+
+def test_bus_reset_drops_carried_words(bus):
+    dev, h, st = bus
+    dev.rx_buf = [0x0000C381]
+    dev.rx_rest = [0x0000C381]
+    dev.bus_reset()
+    assert dev.rx_buf == [] and dev.rx_rest == []
