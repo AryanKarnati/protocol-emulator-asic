@@ -129,8 +129,19 @@ let describe (f : failure) =
    synchroniser in front of the chip). Its outputs are the pins only. *)
 let top_output_ports : (string * int) list = [ "uo_out", 8; "uio_out", 8; "uio_oe", 8 ]
 
-let top_create ~lcu ~num_sms ~imem_depth =
-  let circuit, _ = Polyglot_hw.Top.circuit ~num_sms ~imem_depth ~lcu ~sram:false () in
+(* The top, built flat (the chip's simulation build flattens its scope too): with Scope.create
+   without flatten_design, pio_block stays an instantiation and Cyclesim sees a combinational loop
+   through the pad feedback. The cut config passes the LCU parameters that circuit_cut uses. *)
+let top_create ~cut ~lcu ~num_sms ~imem_depth =
+  let scope = Hardcaml.Scope.create ~flatten_design:true () in
+  let build =
+    if cut
+    then
+      Polyglot_hw.Top.create ~lcu:true ~lcu_period_bits:16 ~lcu_manch_rx:false ~lcu_sms:num_sms ~num_sms
+        ~imem_depth ~sram:false scope
+    else Polyglot_hw.Top.create ~lcu ~num_sms ~imem_depth ~sram:false scope
+  in
+  let circuit = Polyglot_hw.Top.Circuit_io.create_exn ~name:"polyglot" build in
   let sim = Sim.create circuit in
   Sim.reset sim;
   Sim.cycle_check sim;
@@ -151,10 +162,10 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
   let lcu = c.Chip_case.lcu in
   let m = M.create ~num_sms ~imem_depth ~lcu ~cut1:cut ~cut2:cut () in
   let sim = rtl_create ~cut ~lcu ~num_sms ~imem_depth in
-  (* The top is run only with LOCKSTEP_TOP set: Cyclesim refuses Polyglot_hw.Top (a combinational
-     loop through the pio_block instance, see the handback), so the default run is the chip alone. *)
-  let use_top = (not cut) && Sys.getenv_opt "LOCKSTEP_TOP" <> None in
-  let tsim = if use_top then Some (top_create ~lcu ~num_sms ~imem_depth) else None in
+  (* The top runs with LOCKSTEP_TOP set, and whenever a VCD is written (the Flow replay): the VCD then
+     holds the top's pins. Without either, the run is the chip alone. *)
+  let use_top = Sys.getenv_opt "LOCKSTEP_TOP" <> None || Sys.getenv_opt "LOCKSTEP_VCD_DIR" <> None in
+  let tsim = if use_top then Some (top_create ~cut ~lcu ~num_sms ~imem_depth) else None in
   let top_reset () = Option.iter (fun ts -> Sim.reset ts; Sim.cycle_check ts) tsim in
   let top_log = Sys.getenv_opt "LOCKSTEP_TOP_LOG" <> None in
   let last_reset = ref (-1) in
