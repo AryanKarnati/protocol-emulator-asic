@@ -71,7 +71,12 @@
   "//": "Timing (block 3 gate, 2026-12-05, DESIGN 15): physical timing optimisation. Without it the",
   "//": "resizer left weak cells driving long wires and even the typical corner failed at 60 MHz.",
   "PL_TIMING_DRIVEN": true,
-  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 400,
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 300,
+  "//": "Block 6 slow-corner trial: tighter slew targets so repair buffers weak drivers on long nets.",
+  "DESIGN_REPAIR_MAX_SLEW_PCT": 30,
+  "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 20,
+  "//": "Block 6 slow-corner trial: the resizer sees all three corners explicitly.",
+  "RSZ_CORNERS": ["nom_typ_1p20V_25C", "nom_fast_1p32V_m40C", "nom_slow_1p08V_125C"],
   "RUN_POST_GRT_RESIZER_TIMING": true,
 
   "//": "Setup is signed off at the typical and fast corners. The slow corner (1.08 V, 125 C) is",
