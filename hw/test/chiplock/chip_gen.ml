@@ -661,11 +661,16 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     in
     let target_len = 16000 in
     let start = len () in
+    (* Guaranteed traffic (the profile's floors are per case): 48 RX windows, each with a frame on
+       every SM, before the random loop (rx_bits, stuffing and error material on every SM). *)
+    for _ = 1 to 48 do rx_window () done;
     let crc_probe sm =
       let b = base sm in
       probe sm (Crc_read { addr = b + 0x28; init = hw sm ((1 lsl w_of.(sm)) - 1) });
       read_op ~fixed:false (b + 0x28) 1
     in
+    (* Guaranteed CRC reads: 6 per SM, after the 48 RX windows, so the LCU CRC holds the frames' CRC. *)
+    for _ = 1 to 6 do for sm = 0 to num_sms - 1 do crc_probe sm done done;
     (* Per-iteration traffic of the roles: a TX SM gets one FIFO word and a CRC read each
        iteration, so the FIFO stays fed and the CRC is read while bits are going out; an RX SM
        gets a frame window (half the time) and a CRC read. *)
