@@ -75,8 +75,9 @@ jobs:
           LOCKSTEP_SEED: ${{ steps.params.outputs.seed }}
           LOCKSTEP_BUDGET_S: ${{ steps.params.outputs.budget }}
         run: |
-          set -o pipefail
-          # Real exit code captured in a file, not through the pipe.
+          # The exit status is captured in a file, not used to stop the step: on a failure the log
+          # and nightly.rc must still exist for the annotation step, which fails the job.
+          set +e
           opam exec -- dune exec --root . --display=quiet hw/test/nightly/nightly.exe > nightly.log 2>&1
           echo $? > nightly.rc
           cat nightly.log
@@ -85,9 +86,11 @@ jobs:
       - name: Annotate the per-suite results
         if: always()
         shell: bash
+        env:
+          SEED: ${{ steps.params.outputs.seed }}
         run: |
           rc="$(cat nightly.rc 2>/dev/null || echo missing)"
-          seed="${{ steps.params.outputs.seed }}"
+          seed="$SEED"
           if [ -f nightly.log ]; then
             # One annotation per line the harness prints (the seed line, the round summary and one
             # line per suite), so the counts are readable without artifacts or logs. A mismatch
