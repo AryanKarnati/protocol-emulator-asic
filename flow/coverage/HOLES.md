@@ -58,3 +58,19 @@ Per-instance toggle with exclusions (raw / excl. CONST / excl. CONST+UNOBS): sm 
 - sm_0.lcu and sm_1.lcu lcu.dm[*] (several bits, and single bits in sm_1.lcu alone). Stimulus: OUT_BASE sweep 0-31 on every SM (checker mapping for lcu.dm).
 - sm_1.lcu lcu.dbg_flags[11,12,14,16,17] and sm_0.lcu flags[16,17]. Not mapped by the checker; flags definitions are lcu.md section 3. Stimulus not yet determined.
 - sm_1 sm.dir_eff_val[19,22,23] and sm.dir_new_val[19,22,23] (sm_1 for 19 and 22; sm_0 for 23), sm_1 sm.in_sel_0[28], sm_1 sm.lcu_flags[11,12,14,16,17] (sm_1 only; 16 and 17 also sm_0). Not mapped by the checker; contract citation and stimulus not determined.
+
+## Corpus: shipped-config subset (model lane 55993b5)
+
+Coverage in this file is for the shipped netlist src/polyglot.v only. The corpus is the shipped-config subset of the 1309 VCDs written by 55993b5 (LOCKSTEP_VCD_DIR): 66 files, 6 chip and 60 pio_block, all with num_sms=3, lcu=true, cut=true, imem_depth=64. Coverage is merged from the files that pass the output comparison.
+
+- Passing and merged: chip (polyglot) 6 of 6, 453920 cycles; pio_block 20 of 60, 31499 cycles.
+- Output-comparison failures: pio_block 40 of 60 (not merged). First mismatch cycles run from 66 to 1849. Example: pio_block_00879a6f05e2a3e7, cycle 179, dbg_pc0 recorded 0x1, replayed 0x0, with constant inputs on cycles 170 to 179. Cause not established: either the netlist or the Cyclesim recording is wrong. Needs investigation before these files can count.
+- Skipped, not replayed (other configs cannot match this netlist):
+  - chip, 56 of 62 (num_sms=3 imem 32, 16; num_sms=4 imem 64, 15; num_sms=3 lcu=false imem 64, 15; num_sms=3 lcu=true cut=false, 6; 1 and 2 SMs, 4 files).
+  - pio_block, 1187 of 1247 (num_sms=4 lcu=false, 539; num_sms=1 lcu=false, 500; num_sms=4 lcu=true cut=true, 75; num_sms=1 lcu=true cut=true, 73).
+- Reset: rst_n-0 cycles on the pad outputs are checked against the reset state (the first rst_n-1 cycle after the window, plus uo_out[7] = 0). The reset values are also checked against the contract (chip.md 9.2, 10 and engine.md R0: uo_out, uio_out, uio_oe = 0). Windows checked in the chip files: 2, 2, 3, 4, 2, 2 (reset_cycles 4, 4, 5, 6, 3, 3).
+- Per-instance coverage, shipped subset, with exclusions (raw / excl. CONST / excl. CONST+UNOBS):
+  - sm 68.66 / 71.28 / 71.45 (line 79.45); sm_0 53.88 / 55.93 / 56.07 (line 76.71); sm_1 41.68 / 43.27 / 43.38 (line 71.69).
+  - sm.lcu 76.28 / 84.25 / 84.25 (line 46.48); sm_0.lcu 65.04 / 71.83 / 71.83 (line 47.89); sm_1.lcu 61.01 / 67.38 / 67.38 (line 45.07).
+  - chip (polyglot top, 6 files): sm 83.05 / 86.21 / 86.30 (line 88.58); lcu 75.81 / 83.73 / 83.73 (line 77.46).
+- The corpus does not yet reach the 95% per-instance target. The earlier per-instance numbers in this file came from the full earlier corpus (work6) and are kept above for reference.

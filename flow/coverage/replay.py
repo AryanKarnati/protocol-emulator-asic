@@ -133,25 +133,78 @@ def read_raw(path):
     return list(struct.unpack('<%dI' % (len(raw) // 4), raw))
 
 
-def compare_outputs(stem, dump, prepended, outs):
-    """Compare the replayed outputs with the recorded ones. Returns None on a match, else a message.
+# Reset values from the contract, not from the recording. engine.md R0: pins_out and pins_oe reset to 0,
+# input registers 0. chip.md 9.2 with PAD_OD and PAD_INV reset to 0 (chip.md 8.1 table) and HOSTIRQ_EN 0
+# gives uio_out = 0, uio_oe = 0 and uo_out = 0 (uo_out[6] = lvl[14] = 0). chip.md 10 and 6.5: MISO (uo_out[7]) is
+# cleared by reset.
+CONTRACT_RESET = {'uo_out': 0, 'uio_out': 0, 'uio_oe': 0}
 
-    The golden file has one row per replayed cycle (the prepended rows are 0 and are skipped); the
-    driver's dump has the same rows with no header."""
+
+def compare_outputs(stem, dump, prepended, outs, ins):
+    """Compare the replayed outputs with the recorded ones.
+
+    Returns (message or None, number of rst_n-0 cycles checked against the reset state, number of
+    reset windows whose reference was checked against CONTRACT_RESET).
+
+    The golden file has one row per replayed cycle; the driver's dump has the same rows with no
+    header. Cycles with rst_n = 0 are compared with the reset state, not the recorded value of
+    that cycle: the recording shows the pre-reset value on the last rst_n-0 cycle of a window
+    (chip.md 10: rst_n is asynchronous), and the reset state is the recorded value on the first
+    rst_n-1 cycle after the window. On those cycles uo_out[7] (MISO) must also be 0. Windows that
+    run to the end of the file use the last recorded row."""
     _, golden = read_words(stem + '.golden.bin')
+    _, stim = read_words(stem + '.bin')
     got = read_raw(dump)
     nout = len(outs)
+    nin = len(ins)
+    rows = len(golden) // nout
     if len(got) != len(golden):
-        return f'length: replay {len(got) // nout} rows, recorded {len(golden) // nout} rows'
-    for c in range(prepended, len(golden) // nout):
+        return f'length: replay {len(got) // nout} rows, recorded {len(golden) // nout} rows', 0, 0
+    names = [n for n, _ in ins]
+    rst_idx = names.index('rst_n') if 'rst_n' in names else None
+    onames = [n for n, _ in outs]
+    uo = onames.index('uo_out') if 'uo_out' in onames else None
+    # The reset-state rule covers the chip's pad outputs only (the Tiny Tapeout top: uo_out, uio_out,
+    # uio_oe). pio_block has no pads, and its status registers change in the first cycle after release
+    # (for example FSTAT after a host push), so its reset cycles are compared as ordinary cycles.
+    pad_rule = onames == ['uo_out', 'uio_out', 'uio_oe']
+    in_reset = [pad_rule and rst_idx is not None and stim[c * nin + rst_idx] == 0 for c in range(rows)]
+    nreset = 0
+    nwin = 0
+    for c in range(prepended, rows):
+        if in_reset[c]:
+            nreset += 1
+            r = c
+            while r < rows and in_reset[r]:
+                r += 1
+            ref = min(r, rows - 1)
+            if c == prepended or not in_reset[c - 1]:
+                nwin += 1
+                for k, (name, width) in enumerate(outs):
+                    if name in CONTRACT_RESET and golden[ref * nout + k] != CONTRACT_RESET[name]:
+                        return (f'reset window at VCD cycle {c - prepended}: recorded reference '
+                                f'(cycle {ref - prepended}) {name} = {golden[ref * nout + k]:#x}, contract '
+                                f'reset value {CONTRACT_RESET[name]:#x}'), nreset, nwin
+            for k, (name, width) in enumerate(outs):
+                want = golden[ref * nout + k]
+                have = got[c * nout + k]
+                mask = (1 << width) - 1
+                if want != have:
+                    return (f'reset cycle {c - prepended} (replay cycle {c}), port {name}: '
+                            f'reset state (recorded cycle {ref - prepended}) {want & mask:#x} '
+                            f'replayed {have & mask:#x}'), nreset, nwin
+            if uo is not None and (got[c * nout + uo] >> 7) & 1:
+                return (f'reset cycle {c - prepended} (replay cycle {c}), uo_out[7] (MISO) is 1 '
+                        f'during reset'), nreset, nwin
+            continue
         for k, (name, width) in enumerate(outs):
             want = golden[c * nout + k]
             have = got[c * nout + k]
             if want != have:
                 mask = (1 << width) - 1
                 return (f'mismatch at VCD cycle {c - prepended} (replay cycle {c}), port {name}: '
-                        f'recorded {want & mask:#x} replayed {have & mask:#x}')
-    return None
+                        f'recorded {want & mask:#x} replayed {have & mask:#x}'), nreset, nwin
+    return None, nreset, nwin
 
 
 def main():
@@ -249,8 +302,10 @@ def main():
                     driven = int(line.split()[1])
             if driven != cycles:
                 problems.append(f'driver applied {driven} cycles, converter gave {cycles}')
+        nreset_file = 0
+        nwin_file = 0
         if golden and not problems:
-            msg = compare_outputs(stem, dump, prepended, outs)
+            msg, nreset_file, nwin_file = compare_outputs(stem, dump, prepended, outs, ins)
             if msg:
                 problems.append('outputs: ' + msg)
         if problems:
@@ -260,7 +315,7 @@ def main():
         groups[m].append(covf)
         cycles_total[m] += cycles
         summary.append(f'OK {m} {name} cycles={cycles} vclock={vclock} prepended={prepended} '
-                       f'outputs_checked={"yes" if golden else "no"}')
+                       f'outputs_checked={"yes" if golden else "no"} reset_cycles_checked={nreset_file} reset_windows={nwin_file}')
 
     for m in models:
         if groups[m]:
