@@ -44,3 +44,17 @@ together when all three miss the same point.
 | P bit 15 | lockstep LCU at PERIOD ≥ 2048.0, RX_RESYNC |
 | lcu.dm | OUT_BASE sweep 0-31 on every SM |
 | LCU RX_PIN | RX_PIN sweep 0-31 with SE0 |
+
+## Per-instance holes (the 95% target is per instance)
+
+The first HOLES.md (c0f6079) was built from the union view and missed points that only some instances miss. cov_report.py now lists every point that any instance misses, with the missing instances and whether the union covers it.
+
+Per-instance toggle with exclusions (raw / excl. CONST / excl. CONST+UNOBS): sm 95.45 / 99.08 / 99.32, sm_0 95.27 / 98.90 / 99.14, sm_1 94.99 / 98.61 / 98.85. LCU: sm.lcu 88.99 / 98.29 / 98.29, sm_0.lcu 86.28 / 95.29 / 95.29, sm_1.lcu 84.34 / 93.15 / 93.15. sm_1.lcu is below 95% with exclusions. Line: sm 100, sm_0 100, sm_1 100; sm.lcu 77.46, sm_0.lcu 74.65, sm_1.lcu 76.06.
+
+- sm_1 sm.out_refill_after[0] 0->1 and 1->0. Hit by sm and sm_0 (2603 and 4), never by sm_1 (checker counts 2603/4/0). Contract: engine.md R5 (same-cycle refill). Stimulus (checker mapping): AUTOPULL=1, threshold 8, two TX words, `out x,8` on SM 1.
+- sm_0 and sm_1 sm.tx_level[3] 0->1 and 1->0. Hit by sm only (115 and 112 hits; checker 115/0/0). Stimulus (checker mapping): FJOIN_TX plus 8 pushes on SM 0 and SM 1.
+- sm_1.lcu lcu.stuff_out[0], lcu.stuff_out_0[0], lcu.stuff_due_tx[0] and lcu.v28[0] 0->1 and 1->0 (virtual pin 28, STUFF_DUE, lcu.md 4.7). Hit by sm.lcu (2912 hits in the merge) and sm_0.lcu (1). Checker counts 927/1/0 for its STUFF_DUE point, which does not match the merged 2912; the reason is not established, so the checker number is not reproduced. Stimulus (checker mapping): STUFF_DUE pin 28 on SM 1.
+- sm_1.lcu lcu.vpins[4] and vpins_0[4] 0->1 and 1->0 (pin-mux output bit 4). Stimulus: RX_PIN sweep 0-31 on SM 1 (lcu.md 4.6, 4.7).
+- sm_0.lcu and sm_1.lcu lcu.dm[*] (several bits, and single bits in sm_1.lcu alone). Stimulus: OUT_BASE sweep 0-31 on every SM (checker mapping for lcu.dm).
+- sm_1.lcu lcu.dbg_flags[11,12,14,16,17] and sm_0.lcu flags[16,17]. Not mapped by the checker; flags definitions are lcu.md section 3. Stimulus not yet determined.
+- sm_1 sm.dir_eff_val[19,22,23] and sm.dir_new_val[19,22,23] (sm_1 for 19 and 22; sm_0 for 23), sm_1 sm.in_sel_0[28], sm_1 sm.lcu_flags[11,12,14,16,17] (sm_1 only; 16 and 17 also sm_0). Not mapped by the checker; contract citation and stimulus not determined.

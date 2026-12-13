@@ -193,18 +193,18 @@ def main():
     w('')
     # missed points, with the missing direction and the instances that missed it
     w('## Missed toggle points (category: HOLE if no exclusion; otherwise the exclusion category)')
-    w('| module.signal[bit] | missing direction | category | instances missing / seen | reason |')
-    w('| --- | --- | --- | --- | --- |')
+    w('| module.signal[bit] | missing direction | category | instances missing / seen | missing instances | union covered | reason |')
+    w('| --- | --- | --- | --- | --- | --- | --- |')
     rows = []
     for (mod, sig, bit, direction), who in missing.items():
-        if union_hit.get((mod, sig, bit, direction)):
-            continue
         cat = category(ex, mod, sig, bit) or 'HOLE'
         reason = next((r for m, s, rng, c, r in ex if m == mod and s == sig and
                        (rng is None or rng[0] <= bit <= rng[1])), '')
-        rows.append((mod, sig, bit, direction, cat, len(who), len(seen_inst[(mod, sig, bit, direction)]), reason))
-    for mod, sig, bit, direction, cat, nmiss, nseen, reason in sorted(rows):
-        w(f'| {mod}.{sig}[{bit}] | {direction} | {cat} | {nmiss}/{nseen} | {reason} |')
+        names = ','.join(sorted(h.replace('TOP.pio_block.', '') for h in who))
+        covered = 'yes' if union_hit.get((mod, sig, bit, direction)) else 'no'
+        rows.append((mod, sig, bit, direction, cat, len(who), len(seen_inst[(mod, sig, bit, direction)]), names, covered, reason))
+    for mod, sig, bit, direction, cat, nmiss, nseen, names, covered, reason in sorted(rows):
+        w(f'| {mod}.{sig}[{bit}] | {direction} | {cat} | {nmiss}/{nseen} | {names} | {covered} | {reason} |')
     text = '\n'.join(out) + '\n'
     sys.stdout.write(text)
     if a.holes_out:
