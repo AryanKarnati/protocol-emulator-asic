@@ -109,7 +109,9 @@ let replay ~num_sms ~cut (acc : counts) (c : Chip_case.t) (probes : Gen.probe li
 
 (* One profile case: the case, its probes, and the replayed counts. *)
 let case ~num_sms ~cut ~seed : Chip_case.t * Gen.probe list =
-  Gen.generate_full ~lcu:true ~lcu_profile:true ~cut ~imem_depth:64 ~seed ~num_sms ()
+  (* 12,000 cycles of traffic: at 4,000 the rx_bits and err_rise floors missed on SM 2 for
+     some seeds (chip_profile floors are per case, not per seed). *)
+  Gen.generate_full ~target:12000 ~lcu:true ~lcu_profile:true ~cut ~imem_depth:64 ~seed ~num_sms ()
 ;;
 
 (* A printable table of the counts. *)

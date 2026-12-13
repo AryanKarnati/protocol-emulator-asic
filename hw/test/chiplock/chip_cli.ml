@@ -154,6 +154,8 @@ let cmd_trace args file =
         if o.Chip.bus.Chip.write then Printf.printf "WRITE at %d addr %04x data %08x\n" k o.Chip.bus.Chip.addr o.Chip.bus.Chip.wdata;
         if k >= from && k <= upto then (let (f, r) = Chip.frame_state m in Printf.printf "FS %d ui=%02x open=%b rises=%d\n" k y.ui f r);
         if (o.Chip.bus.Chip.read || o.Chip.bus.Chip.commit) && k >= from && k <= upto then Printf.printf "BUS at %d read=%b commit=%b addr %04x\n" k o.Chip.bus.Chip.read o.Chip.bus.Chip.commit o.Chip.bus.Chip.addr;
+        if k >= from && k <= upto && Sys.getenv_opt "TRACE_FSTAT" <> None then
+          Printf.printf "FSTAT %d model=%08x\n" k (Pgsim.fstat (Chip.pio m));
         if k >= from && k <= upto then
           Printf.printf "%5d ui=%02x uio=%02x uo=%02x uio_out=%02x uio_oe=%02x\n" k y.ui y.uio o.Chip.uo_out
             o.Chip.uio_out o.Chip.uio_oe))
@@ -244,6 +246,19 @@ let cmd_rxstats args =
 ;;
 
 (* directed [--sms K] [--imem-depth D]: the directed chip cases (Chip_gen.Directed) against the RTL. *)
+(* directed-json NAME FILE: write a directed case (3 SMs, IMEM 32 unless --sms or --imem-depth)
+   to FILE, for chip_cli trace. *)
+let cmd_directed_json args name file =
+  let sms = int_flag args "--sms" 3 in
+  let imem_depth = int_flag args "--imem-depth" 32 in
+  match List.assoc_opt name Chip_gen.Directed.all with
+  | None -> Printf.printf "no directed case %s\n" name; 1
+  | Some mk ->
+    Chip_case.write_file file (mk ~num_sms:sms ~imem_depth);
+    Printf.printf "wrote %s\n" file;
+    0
+;;
+
 let cmd_directed args =
   let sms = int_flag args "--sms" 3 in
   let imem_depth = int_flag args "--imem-depth" 32 in
@@ -265,7 +280,9 @@ let cmd_gen args =
   let sms = int_flag args "--sms" 4 in
   let imem_depth = int_flag args "--imem-depth" 64 in
   let out = flag args "--out" "chip_case.json" in
-  Chip_case.write_file out (Chip_gen.generate ~seed ~imem_depth ~num_sms:sms ());
+  let target = int_flag args "--target" 4000 in
+  let lcu = List.mem "--lcu" args in
+  Chip_case.write_file out (Chip_gen.generate ~target ~lcu ~seed ~imem_depth ~num_sms:sms ());
   Printf.printf "wrote %s\n" out;
   0
 ;;
@@ -286,6 +303,7 @@ let () =
     | _ :: "coverage" :: args -> cmd_coverage args
     | _ :: "rxstats" :: args -> cmd_rxstats args
     | _ :: "directed" :: args -> cmd_directed args
+    | _ :: "directed-json" :: name :: file :: args -> cmd_directed_json args name file
     | _ :: "trace" :: file :: args -> cmd_trace args file
     | _ ->
       prerr_endline "usage: chip_cli (triage|replay FILE|shrink FILE|corpus|gen) [options]";

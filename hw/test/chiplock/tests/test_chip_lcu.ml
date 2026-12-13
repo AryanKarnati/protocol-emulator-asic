@@ -53,6 +53,10 @@ let () =
    and its probes and counters are summed for the coverage gate, per SM. PROFILE_CASES sets the
    number of cases per configuration (default 6, the CI run; a longer run for the mutant
    evidence and the floors). *)
+let seed_offset =
+  match Sys.getenv_opt "PROFILE_SEED_OFFSET" with Some s -> int_of_string s | None -> 0
+;;
+
 let () =
   let n =
     match Sys.getenv_opt "PROFILE_CASES" with Some s -> int_of_string s | None -> 4
@@ -63,7 +67,7 @@ let () =
     (fun (name, cut) ->
       let acc = Chip_profile.zero () in
       for i = 0 to n - 1 do
-        let seed = (if cut then 9500 else 9300) + i in
+        let seed = (if cut then 9500 else 9300) + i + seed_offset in
         let c, probes = Chip_profile.case ~num_sms ~cut ~seed in
         (match Chip_lockstep.run ~cut c with
          | Chip_lockstep.Pass _ -> ()

@@ -36,30 +36,19 @@ let rtl_create ~cut ~lcu ~num_sms ~imem_depth =
   sim
 ;;
 
-(* One clocked cycle with rst_n low and the pads of the case's reset record (chip.md 6.6). The
-   model resets in the same cycle (the run loop), so both leave reset on the same edge. The
-   earlier 0x80-vs-0x0 MISO mismatch came from a reset with CS_N low and stale pads (H-RST broken);
-   the reset records of a case now carry their own pads. *)
-let rtl_reset_cycle sim ~ui ~uio =
-  set sim "rst_n" 1 0;
-  set sim "ui_in" 8 ui;
-  set sim "uio_in" 8 uio;
-  Sim.cycle_before_clock_edge sim;
-  Sim.cycle_at_clock_edge sim;
-  Sim.cycle_after_clock_edge sim;
+(* A reset cycle (a reset record of a case, or the run start). Cyclesim does not apply rst_n at
+   clock edges (engine.md 146), so the RTL is reset with Cyclesim.reset, at the same point as the
+   model's reset (chip.md 362): the state after the cycle is the reset state, as if rst_n had been
+   low for one cycle (chip.md 10). The record's pads are not stepped into the RTL: the cycle's
+   state is the reset state. A clocked rst_n-low cycle here would leave the RTL unreset (the
+   earlier clocked resets did that, which produced the mid-case mismatches). *)
+let rtl_reset_cycle sim ~ui:_ ~uio:_ =
+  Sim.reset sim;
   Sim.cycle_check sim
 ;;
 
-(* The run-start reset: Sim.reset, then two clocked rst_n-low cycles with CS_N high, SCK and MOSI
-   low, then rst_n released (H-RST). *)
-let rtl_start_reset sim =
-  Sim.reset sim;
-  Sim.cycle_check sim;
-  for _ = 1 to 2 do
-    rtl_reset_cycle sim ~ui:0x80 ~uio:0
-  done;
-  set sim "rst_n" 1 1
-;;
+(* The run-start reset: the same Cyclesim.reset (the state at creation). *)
+let rtl_start_reset sim = rtl_reset_cycle sim ~ui:0x80 ~uio:0
 
 (* Drive one cycle's pins and settle the outputs. uio_in follows the pad rule on the RTL's own
    uio_out and uio_oe (chip.md 9.2). *)
