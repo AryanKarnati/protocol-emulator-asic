@@ -589,14 +589,14 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     write_op 0x008 ((1 lsl num_sms) - 1);
     (* RX: one frame per SM in a window. The bits are random, with a run of 6 or 7 equal bits in
        about a third of the frames (stuffing and stuffing-error material). *)
-    let rx_window () =
+    let rx_window ?(run_p = 0.35) () =
       let rng = Random.State.make [| seed; len (); 0x5C |] in
       let evs = Array.make num_sms (1, []) in
       let wlen = ref 0 in
       for sm = 0 to num_sms - 1 do
         let n = 4 + rint 6 in
         let bits = Array.init n (fun _ -> rint 2) in
-        if chance 0.35
+        if chance run_p
         then (
           let s = rint (max 1 (n - 7)) and v = rint 2 in
           for k = 0 to 5 + rint 2 do
@@ -671,6 +671,14 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     in
     (* Guaranteed CRC reads: 6 per SM, after the 48 RX windows, so the LCU CRC holds the frames' CRC. *)
     for _ = 1 to 6 do for sm = 0 to num_sms - 1 do crc_probe sm done done;
+    (* Guaranteed error material: 12 RX windows whose frames all carry a run of 6 or 7 equal bits
+       (stuffing error, err_rise and stuff_sent on every SM), then 4 TX words per SM (tx_pin_changes). *)
+    for _ = 1 to 12 do rx_window ~run_p:1.0 () done;
+    for _ = 1 to 4 do
+      for sm = 0 to num_sms - 1 do
+        write_words ~fixed:false (0x040 + (4 * sm)) (List.init 4 (fun _ -> r32 ()))
+      done
+    done;
     (* Per-iteration traffic of the roles: a TX SM gets one FIFO word and a CRC read each
        iteration, so the FIFO stays fed and the CRC is read while bits are going out; an RX SM
        gets a frame window (half the time) and a CRC read. *)
