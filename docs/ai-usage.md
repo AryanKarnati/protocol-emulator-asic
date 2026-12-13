@@ -261,6 +261,7 @@ Block 6 started on 2026-12-12, ahead of the plan's Dec 24, while the block 5 shi
 
     The 95% target applies to each instance, not to the union of the three SMs. Toggles at time 0, before reset, do not count.
 11. **The lockstep's default reset follows the host rule H-RST** (chip.md §6.6): CS_N high during reset and for 4 cycles after. chip.md defines a reset during a frame too, so a directed case resets with CS_N low, the model's reset aligned to the same edge.
+12. **The chip ships with tighter repair targets, as ruling 1 allowed.** Three flow-only trials ran on the unchanged netlist. One added the slow corner to the resizer's corners; its layout was identical to main's, so the setting had no effect. The other tightened the wire-length and slew repair targets (wire length 300 µm instead of 400; slew limits of 30% at placement and 20% after global routing). It routed with no violations and passed LVS, precheck and the GL test. Hold stayed met. Setup slack rose from +1.615 to +2.011 ns at the typical corner and from +6.812 to +7.105 ns at the fast corner. The slow corner moved from −7.304 to −6.629 ns, about 41.7 to 42.9 MHz. Max-slew violations fell from 62 to 30, and max-fanout violations from 4 to none. The cost is about one point of utilisation (56.93%). The combined trial gave identical metrics, so the result is repeatable. The slow-corner gain alone is small; the reason for adopting the change is the extra margin at the signoff corner and the cleaner report. DESIGN §15 has the numbers.
 
 ## Block 6 log
 
