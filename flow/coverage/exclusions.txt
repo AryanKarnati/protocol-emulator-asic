@@ -1,0 +1,65 @@
+# Justified toggle exclusions for the SM (sm) and LCU (lcu) modules of src/polyglot.v.
+# Format: MODULE SIGNAL BITS REASON. BITS is N, lo-hi or *. Used by cov_report.py --exclusions.
+# Each reason cites the contract clause that makes the bit constant. A bit listed here is never
+# a hole; everything else that is untoggled is a hole.
+
+# Tie-off nets (src/polyglot.v: assign gnd = 1'b0, assign vdd = 1'b1)
+sm gnd * tie-off net, constant 0 in every configuration
+sm vdd * tie-off net, constant 1 in every configuration
+lcu gnd * tie-off net, constant 0
+lcu vdd * tie-off net, constant 1
+
+# DBG_CNT fields (engine.md §3, dbg_cnt row: all bits outside the four fields are 0). The debug
+# output is also left unconnected by chip (engine.md §3, chip.md §4).
+sm dbg_cnt 6-7 DBG_CNT bit outside ISR count [5:0] (engine.md dbg_cnt row)
+sm dbg_cnt 14-15 DBG_CNT bit outside OSR count [13:8] (engine.md dbg_cnt row)
+sm dbg_cnt 21-23 DBG_CNT bit outside delay [20:16] (engine.md dbg_cnt row)
+sm dbg_cnt 28-31 DBG_CNT bit outside stall reason [27:24] (engine.md dbg_cnt row)
+sm dbg_cnt_0 6-7 same as dbg_cnt (DBG_CNT layout, engine.md)
+sm dbg_cnt_0 14-15 same as dbg_cnt
+sm dbg_cnt_0 21-23 same as dbg_cnt
+sm dbg_cnt_0 28-31 same as dbg_cnt
+
+# EXECCTRL (chip.md §8.1 write mask 0x7FFFFF9F; engine.md line 58)
+sm execctrl 18-23 INLINE_OUT_EN and OUT_EN_SEL: stored, no effect (engine.md §2, chip.md §2)
+sm execctrl 31 EXEC_STALLED is read-only and ignored at the engine input (engine.md line 58)
+# SHIFTCTRL (chip.md §8.1 write mask 0xFFFF0000): bits 15:0 are never stored
+sm shiftctrl 0-15 outside the SHIFTCTRL write mask 0xFFFF0000 (chip.md §8.1)
+
+# Side-set bit count: SIDESET_COUNT is 0 to 5 and includes the enable bit (engine.md §8 table), so
+# the 6-bit count never reaches 8.
+sm ss_nbits 3-5 side-set bit count is at most 6 (engine.md §8.1 sideset_count, 0 to 5, plus enable)
+
+# SM index is a fixed input per instance (sm_num 0, 1, 2)
+sm sm_num 0-1 SM index is a fixed input per instance
+
+# Virtual pins 29 to 31 read 0 (lcu.md §4.7); the vector has pins 24 to 31 in that order
+sm in_sel_0 29-31 virtual pins 29 to 31 read 0 (lcu.md §4.7)
+sm vpins 5-7 virtual pins 29 to 31 read 0 (lcu.md §4.7)
+lcu vpins 5-7 virtual pins 29 to 31 read 0 (lcu.md §4.7)
+lcu vpins_0 5-7 virtual pins 29 to 31 read 0 (lcu.md §4.7)
+
+# LCU_RXCFG write mask 0x0FFFFF1F (lcu.md §2): bits 7:5 and 31:28 are never stored. Bits 27:24
+# are the integer part above 12 bits, which cut 1 (PERIOD 12.4, lcu.md §1 and DESIGN §10.1 cut 1)
+# leaves at 0.
+lcu rxcfg_q 5-7 outside LCU_RXCFG write mask 0x0FFFFF1F (lcu.md §2)
+lcu rxcfg_q 24-31 bits 27:24 are PERIOD integer bits above 12 (cut 1) and 31:28 are outside the write mask
+lcu rxcfg_rd 5-7 outside LCU_RXCFG write mask (lcu.md §2)
+lcu rxcfg_rd 24-31 cut 1 (bits 27:24) and write mask (lcu.md §2)
+sm lcu_rxcfg_rd 5-7 outside LCU_RXCFG write mask (lcu.md §2)
+sm lcu_rxcfg_rd 24-31 cut 1 (bits 27:24) and write mask (lcu.md §2)
+
+# P counter above 16 bits: PERIOD integer is 12 bits under cut 1, so P stays below 2^16
+sm lcu_p 16-20 P is below 2^16 under cut 1 (PERIOD 12.4, DESIGN §10.1 cut 1)
+lcu dbg_p 16-20 P is below 2^16 under cut 1 (PERIOD 12.4, DESIGN §10.1 cut 1)
+
+# Flags: dbg_lcu_flags [31:24] are 0 by contract (lcu.md §3, dbg_lcu_flags row)
+sm lcu_flags 24-31 flags [31:24] are 0 by contract (lcu.md §3)
+lcu dbg_flags 24-31 flags [31:24] are 0 by contract (lcu.md §3)
+# armed: Manchester receiver only; absent under cut 2 (DESIGN §10 cut 2, lcu.md §1)
+sm lcu_flags 20 armed is Manchester only; the Manchester receiver is absent (cut 2)
+lcu dbg_flags 20 armed is Manchester only; the Manchester receiver is absent (cut 2)
+
+# T counter: Manchester only (lcu.md §3 dbg_t and §4.6); absent under cut 2
+sm lcu_t 0-16 T counts Manchester edges only; the Manchester receiver is absent (cut 2)
+lcu dbg_t 0-16 T counts Manchester edges only; the Manchester receiver is absent (cut 2)
