@@ -661,6 +661,27 @@ The timing is close to block 4's: typical slack +1.97 ns against +1.87 ns, slow 
 
 Run time is now a tapeout risk. The GDS job took 4 h 40 min on the first cuts 1 and 2 run and 3 h 30 min on the rerun, with detailed routing at about 2 h 7 min. That leaves little room under GitHub's 6-hour job limit, which the Tiny Tapeout submission build also runs under. The `Build GDS` step is therefore limited to 335 minutes, so the diagnostics step still reports when a run is slow (`flow/metrics_notice.py`).
 
+**Block 5 signed-off chip (2026-12-13).** The two passing cuts 1 and 2 runs had `HWCFG` reading `0x31400304`. Setting bits 26 and 27 (`0x3D400304`) changed one constant and nothing else, yet global routing then failed: Metal3 75.0%, overflow 127. Placement moves Metal3 demand by about 2.5 points whenever the netlist changes, so the two passes showed that the flow is deterministic, not that there was margin. Trials on the shipped netlist:
+
+| Trial | Result |
+| --- | --- |
+| No timing-driven placement | Global routing failed: Metal3 80.7%, overflow 1,100 (22 at adjustment 0.12) |
+| 200 global-routing iterations | Failed: overflow 120 |
+| Placement density 45% and 60% | 45% gave the same placement as the default; 60% failed with overflow 242 |
+| Per-SM register read-back muxed inside the SM (two RTL variants) | Failed at 0.15 (Metal3 73.6% and 77.6%). At 0.12 both routed (71.8% and 75.7%), with no gain in run time or timing, so neither was merged |
+| **Metal3 adjustment 0.12** | **Routed: 0 detailed-routing violations, LVS clean** |
+
+The chip ships at adjustment 0.12, with LibreLane's Magic DRC turned off (ruling 21 in [docs/ai-usage.md](docs/ai-usage.md)). The first 0.12 run hit the 335-minute step limit inside Magic DRC on a slow runner. Magic DRC had been clean on every run that completed, and the precheck job's KLayout DRC with the IHP deck remains the DRC gate.
+
+Final numbers:
+
+- Utilisation 55.89%, cell area 0.675 mm², Metal3 72.55%, wirelength 4.10 m.
+- Setup +1.615 ns typical and +6.812 ns fast; −7.304 ns slow, reported only.
+- Hold +0.075 ns.
+- At the slow corner, 62 max-slew violations; 4 max-fanout violations.
+- Step time 169 minutes, of which detailed routing took 142.
+- LVS clean, and the GL test and precheck pass.
+
 ### 16. Implementation languages and toolchain
 
 Everything except the host library and the Tiny Tapeout CI tests is written in OCaml.

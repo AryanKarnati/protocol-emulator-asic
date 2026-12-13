@@ -263,6 +263,13 @@ The LCU in RTL and in the model, with every CRC setting checked against publishe
 
 **Ends with: Exit check, Dec 23** (exit check). The LCU runs in lockstep. Every CRC setting in §10.2 matches its catalogue check value. LCU properties are proven, and timing still closes with the LCU in.
 
+**Exit check (2026-12-13): passed.**
+
+- **Lockstep:** the LCU runs in lockstep at the full and shipped configurations, at the `pio_block` and chip levels, with 0 mismatches.
+- **CRC catalogue:** every §10.2 CRC setting matches its catalogue check value. The RTL checker, the model lane and the orchestrator each checked it.
+- **Properties:** the LCU properties are proven, with 32 tasks on the full netlist and 34 on the shipped one, and 29 of 29 property mutants are killed.
+- **Timing:** it closes at the signoff corners with the LCU in. Setup is +1.615 ns at the typical corner and hold is +0.075 ns, at a Metal3 adjustment of 0.12 (DESIGN §15, ruling 21).
+
 ### Block 6: Showcase protocols
 
 *Week 6, holidays · Dec 24–30 · Tier 1*
