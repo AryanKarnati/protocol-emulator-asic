@@ -1,76 +1,53 @@
-# Coverage holes (block 6, Flow lane)
+# Coverage holes, block 6 Flow lane
 
-One line per hole: instance, missing direction, contract citation, stimulus that would close it.
-Source: `cov_report.py` on the zeroed Verilator merge of the 1417-VCD corpus (`merged_pio_block.dat`).
-Rows marked CONST, UNOBS or UNSUP are in `exclusions.txt` and are not holes. Each row is one
-bit range; the bit list is in the report table. Instances: `sm`, `sm_0`, `sm_1` are all listed
-together when all three miss the same point.
+Corpus: the shipped-config subset of the model lane's VCDs (commit 55993b5): 66 files, 6 chip and 60 pio_block, all with num_sms=3, lcu=true, cut=true, imem_depth=64. All 66 pass the output comparison (replay rc 0) and are merged. Coverage is for the shipped netlist src/polyglot.v only. Skipped as other configs (cannot match this netlist): chip 56 of 62 (num_sms=3 imem 32, 16; num_sms=4, 15; num_sms=3 lcu=false, 15; num_sms=3 lcu=true cut=false, 6; 1 and 2 SMs, 4), pio_block 1187 of 1247 (num_sms=4 lcu=false, 539; num_sms=1 lcu=false, 500; num_sms=4 cut=true, 75; num_sms=1 cut=true, 73).
 
-## SM (sm, sm_0, sm_1)
+Exclusions applied: CONST, UNOBS and UNSUP as in exclusions.txt. Points excluded this way are not listed here.
 
-- sm.clkdiv_int[8-15] 0->1 and 1->0 (all three SMs). CLKDIV INT ≥ 256 is never written. Checker mapping (CLKDIV INT ≥ 256). Stimulus: CLKDIV INT in 256..65535 on one SM, both up and down.
-- sm.phase[19-24] 1->0, and phase[20-24] 0->1 (all three). Same cause as clkdiv_int: phase accumulates in 1/256 cycle and needs an INT ≥ 256 divider to carry into bits 19-24. Stimulus: as above.
-- sm.shiftctrl[30-31] 1->0 (all three). FJOIN clear. Contract: chip.md §8.2 (line 277, FIFO flush on FJOIN change). Stimulus: write SHIFTCTRL with FJOIN_RX/TX from 1 to 0 on each SM while the FIFOs hold data.
-- sm.lcu_p[15] 0->1 and 1->0 (all three). P bit 15 is 2048 cycles in 1/16 units; it needs PERIOD ≥ 2048.0 cycles (12.4 field). Contract: lcu.md §4.6 (P 17 bits under cut 1), §9 cut 1. Stimulus: lockstep LCU run at PERIOD ≥ 2048.0 with RX_RESYNC.
-- sm.execctrl[5-6]: no longer a hole. Excluded as CONST (EXECCTRL write mask 0x7FFFFF9F, chip.md 8.1 line 242).
+## Coverage (raw / excl. CONST / excl. CONST+UNOBS; line)
 
-## LCU (lcu, lcu.dbg_*)
+| instance | toggle | line |
+| --- | --- | --- |
+| sm | 91.49 / 94.97 / 95.20 | 97.72 |
+| sm_0 | 86.68 / 89.98 / 90.20 | 98.17 |
+| sm_1 | 85.38 / 88.63 / 88.84 | 98.63 |
+| sm.lcu | 86.59 / 95.63 / 95.63 | 71.83 |
+| sm_0.lcu | 82.25 / 90.84 / 90.84 | 69.01 |
+| sm_1.lcu | 80.23 / 88.61 / 88.61 | 71.83 |
 
-- lcu.dbg_p[15] 0->1 and 1->0 (same as sm.lcu_p[15]). See above.
-- lcu.dm[1,7,10,30] 0->1 and 1->0. Checker mapping: needs an OUT_BASE sweep 0-31 on every SM. Stimulus: OUT_BASE from 0 to 31 on SM 0, SM 1 and SM 2 with the LCU running.
-- LCU line coverage (module union 83.10%, per-instance 74.65-77.46%): the uncovered lines are one hole, the RX_PIN sweep 0-31 and the matching SE0 mux arms. Contract: lcu.md §4.6 (RX_PIN is [4:0] of LCU_RXCFG, lcu.md line 29), §4.7 (virtual pins). Stimulus: a sweep of RX_PIN 0-31 with SE0 on each pin.
-- lcu.dbg_flags[20], [21]: CONST under cut 2 (armed and viol are Manchester only; viol is tied low, netlist `_905 <= gnd`). Not holes.
+The 95% per-instance target is not met: sm_0 and sm_1 are below it, and all three LCUs are below it.
 
-## Other modules (not in the SM/LCU exit criterion; listed for completeness)
+## Uncovered toggle points, by register or function (count = instance, signal, bit, direction)
 
-- decode.gnd/vdd, fifo_join.gnd/vdd, clkdiv_dbg.gnd/vdd: tie-offs, now excluded as CONST.
-- fifo_join.join_rx[0], join_tx[0] 1->0 (all three fifo_join instances). FJOIN clear, same stimulus as sm.shiftctrl[30-31].
-- fifo_join.rx_cap[*], tx_cap[*], rx_last, tx_last, rx_base, rx_rd_q/phys (instances 0 to 2 as the report lists). FJOIN_RX/TX with 8 pushes (tx_level[3]) and a full-FIFO read-back sweep. Contract: chip.md §8.2.
-- clkdiv_dbg.divisor[16-23], int_[8-15], phase[19-24], phase_q, phase_sum (all three). Same as sm.clkdiv_int: CLKDIV INT ≥ 256.
-- pio_block-level debug taps (dbg_*, imem_*, ext*, fdebug, fstat, flevel, shiftctrl*, execctrl*, dbg_lcu_*): these mirror the SM and LCU holes above, plus wide-bit trace nets that a single-VCD run doesn't toggle. Covered by the same stimulus as the SM/LCU entries.
+Counts per instance: sm 232, sm_0 476, sm_1 542, sm.lcu 49, sm_0.lcu 105, sm_1.lcu 131 (1535 in total).
 
-## Checker mappings with no matching hole in the report
+| group | sm | sm_0 | sm_1 | contract | stimulus that hits it |
+| --- | --- | --- | --- | --- | --- |
+| CLKDIV integer and fraction, phase carry | 40 | 31 | 27 | engine.md (clock divider; phase in 1/256 cycle) | CLKDIV INT in 256 to 65535 (bits 8 to 15), and FRAC bits 1, 4, 6, 7, both directions, with CLKDIV_RESTART |
+| PINCTRL fields | 12 | 1 | 0 | chip.md 8.1 line 246 (reset 0x14000000, mask 0xFFFFFFFF, RP2040 layout) | OUT_BASE 0 to 31 (bits 0 and 1 on sm, bit 2 on sm_0); SET_BASE and SIDESET_BASE covering bits 5, 7, 8, 10, 11; IN_BASE bit 18; OUT_COUNT bit 25; SET_COUNT bit 27; SIDESET_COUNT bits 29 and 31 |
+| EXECCTRL | 13 | 0 | 2 | chip.md 8.1 line 242 (write mask 0x7FFFFF9F; bits 5, 6 and 31 excluded) | STATUS_N bits 1 and 4; WRAP_BOTTOM bit 11; WRAP_TOP bits 14 to 17 (wrap top 16 to 31); JMP_PIN bits 25, 26, 28 (JMP_PIN 0 to 31); SIDE_PINDIR bit 29; SIDE_EN bit 30; OUT_STICKY bit 17 set and clear |
+| SHIFTCTRL | 10 | 5 | 6 | chip.md 8.1 (mask 0xFFFF0000); chip.md 8.2 line 277 (FJOIN flush) | PULL_THRESH bits 25 to 29 (thresholds 1 to 31, and 0 for 32); PUSH_THRESH bit 23 (threshold 8 to 31); OUT_SHIFTDIR bit 19; FJOIN_RX and FJOIN_TX bits 30 and 31 cleared (1 to 0) with FIFO data present |
+| FIFO level bit 3 (tx_level, rx_level) | 0 | 0 | 1 (rx_level) | chip.md 8.2, FJOIN | 8 pushes into a 4-deep FIFO joined to 8 (FJOIN_TX), then 8 pops; both directions |
+| Pin direction and level (dir_*, lvl_*, pin_*, in_sel) | 45 | 252 | 295 | engine.md (pin levels, PINDIRS), chip.md 9.1 (pad mapping) | Each SM's OUT, SET and SIDESET base swept 0 to 31 with a program that drives every pin high and low; WAIT GPIO and JMP PIN on every input pin 0 to 31 with pins_in toggled per pin; pin direction set and cleared for each pin |
+| Side-set (ss_*) | 74 | 98 | 74 | engine.md 8 (ss_nbits up to 6, the enable bit) | SIDESET_COUNT 1 to 5 (plus the enable bit), optional and non-optional, SIDE_PINDIR on and off, side-set values covering all bits |
+| IRQ (irq_set, irq_clr, latch) | 24 | 32 | 44 | chip.md 8.1 (IRQ RW1C, IRQ_FORCE); engine.md IRQ flags | IRQ set 0 to 7 (local and relative), IRQ_CLR of each flag, IRQ_FORCE, WAIT IRQ on each flag |
+| Execution path (out, mov, pc, delay, pull/push) | 11 | 33 | 70 | isa.md (instruction encodings); engine.md 2 to 8 | OUT with bit counts 1 to 32 into X, Y and PC; MOV from each source; delay 0 to 31; PULL and PUSH, blocking and non-blocking, with autopull and autopush; JMP on each condition |
+| LCU interface registers (lcu_p, lcu_flags, lcu_i, lcu_stage, lcu_rxcfg_rd, lcu_crc_rd) | 3 | 20 | 20 | lcu.md 3, 4.6 (DPLL P is 17 bits under cut 1), 9 | DPLL phase P bit 15 needs PERIOD ≥ 2048.0 cycles (12.4 field, lcu.md 9 cut 1), so a slow-bit LCU run; flags and stage bits need receive and transmit frames that exercise each state (lcu.md 3, 4.7) |
+| LCU sub-model: dm, stuff_out, stuff_due_tx, v28, vpins, crc, in_val, dbg_* | 0 | 4 | 4 | lcu.md 4.6, 4.7 (virtual pins 24 to 28; STUFF_DUE is pin 28) | OUT_BASE 0 to 31 on every SM (dm); bit stuffing with STUFF_DUE on pin 28 on SM 1; RX_PIN 0 to 31 with an input level sweep (vpins 4, in_val); CRC direction bit 11 |
+| LCU instance: sm.lcu, sm_0.lcu, sm_1.lcu | | | | | |
 
-- out_refill_after (engine.md R5, same-cycle refill, AUTOPULL=1, thresh 8, two TX words, `out x,8` on SM 1): no signal of that name is in the coverage model; not reported as a hole, not verified here.
-- tx_level[3] (needs FJOIN_TX and 8 pushes): no signal of that name is in the coverage model; the related fifo_join rows above are the nearest coverage.
-- STUFF_DUE on pin 28 on SM 1: no signal of that name is in the coverage model; not verified against the report; do not treat as covered.
+Hole points inside the LCU instances, by signal (instances in brackets):
+- sm.lcu 49: dm bits 1, 4 to 7, 9 to 12, 14 to 17, 19, 21, 23, 24, 26, 27, 30, 31 and dbg_stage 31, dbg_p 15.
+- sm_0.lcu 105: dm bits 0, 2, 3, 8, 13, 18, 22, 25, 28, 29, dbg_flags 10, 11 to 17, dbg_p 15, coded_m2, coded_proc, man_first_proc, out_base 2, rxcfg_q 23, rxcfg_rd 23, stuff_due_tx 0, stuff_out 0, stuff_out_0 0, tx_run_en 0, v28 0, vpins 4, vpins_0 4.
+- sm_1.lcu 131: dm bits 0 to 3, 8 to 30 (partial), dbg_flags 11 to 17, dbg_i 4, dbg_p 14 and 15, dbg_stage 29, crc 11, in_val and in_val_0 14 to 17 and 23 to 30, stuff_due_tx 0, stuff_out 0, stuff_out_0 0, v28 0, vpins 4, vpins_0 4.
 
-## Stimulus summary (contract level)
+## Uncovered lines
 
-| Hole group | Stimulus |
-| --- | --- |
-| CLKDIV INT ≥ 256 | CLKDIV INT 256..65535 on each SM |
-| FJOIN clear (1→0) | SHIFTCTRL FJOIN_RX/TX 1→0 while FIFOs hold data |
-| P bit 15 | lockstep LCU at PERIOD ≥ 2048.0, RX_RESYNC |
-| lcu.dm | OUT_BASE sweep 0-31 on every SM |
-| LCU RX_PIN | RX_PIN sweep 0-31 with SE0 |
+- sm: 5 lines (polyglot.v lines 4811, 4819, 4825, 4853, 4857), sm_0: 4 (4809, 4845, 4855, 4857), sm_1: 3 (4823, 4831, 4835). These are case arms of the sm module's select. Their select value and contract meaning are not yet named: this needs a netlist-to-name mapping before directed cases can be written. Open.
+- sm.lcu 40, sm_0.lcu 44, sm_1.lcu 40 uncovered lines, in two case blocks of the lcu module (polyglot.v lines 2068 to 2112 and 2337 to 2383, arms for values 8 to 31). The checker's mapping says these are the RX_PIN sweep 0 to 31 and the matching SE0 mux arms (lcu.md 4.6, 4.7). Not verified here: open.
 
-## Per-instance holes (the 95% target is per instance)
+## Open items
 
-The first HOLES.md (c0f6079) was built from the union view and missed points that only some instances miss. cov_report.py now lists every point that any instance misses, with the missing instances and whether the union covers it.
-
-Per-instance toggle with exclusions (raw / excl. CONST / excl. CONST+UNOBS): sm 95.45 / 99.08 / 99.32, sm_0 95.27 / 98.90 / 99.14, sm_1 94.99 / 98.61 / 98.85. LCU: sm.lcu 88.99 / 98.29 / 98.29, sm_0.lcu 86.28 / 95.29 / 95.29, sm_1.lcu 84.34 / 93.15 / 93.15. sm_1.lcu is below 95% with exclusions. Line: sm 100, sm_0 100, sm_1 100; sm.lcu 77.46, sm_0.lcu 74.65, sm_1.lcu 76.06.
-
-- sm_1 sm.out_refill_after[0] 0->1 and 1->0. Hit by sm and sm_0 (2603 and 4), never by sm_1 (checker counts 2603/4/0). Contract: engine.md R5 (same-cycle refill). Stimulus (checker mapping): AUTOPULL=1, threshold 8, two TX words, `out x,8` on SM 1.
-- sm_0 and sm_1 sm.tx_level[3] 0->1 and 1->0. Hit by sm only (115 and 112 hits; checker 115/0/0). Stimulus (checker mapping): FJOIN_TX plus 8 pushes on SM 0 and SM 1.
-- sm_1.lcu lcu.stuff_out[0], lcu.stuff_out_0[0], lcu.stuff_due_tx[0] and lcu.v28[0] 0->1 and 1->0 (virtual pin 28, STUFF_DUE, lcu.md 4.7). Hit by sm.lcu (2912 hits in the merge) and sm_0.lcu (1). Checker counts 927/1/0 for its STUFF_DUE point, which does not match the merged 2912; the reason is not established, so the checker number is not reproduced. Stimulus (checker mapping): STUFF_DUE pin 28 on SM 1.
-- sm_1.lcu lcu.vpins[4] and vpins_0[4] 0->1 and 1->0 (pin-mux output bit 4). Stimulus: RX_PIN sweep 0-31 on SM 1 (lcu.md 4.6, 4.7).
-- sm_0.lcu and sm_1.lcu lcu.dm[*] (several bits, and single bits in sm_1.lcu alone). Stimulus: OUT_BASE sweep 0-31 on every SM (checker mapping for lcu.dm).
-- sm_1.lcu lcu.dbg_flags[11,12,14,16,17] and sm_0.lcu flags[16,17]. Not mapped by the checker; flags definitions are lcu.md section 3. Stimulus not yet determined.
-- sm_1 sm.dir_eff_val[19,22,23] and sm.dir_new_val[19,22,23] (sm_1 for 19 and 22; sm_0 for 23), sm_1 sm.in_sel_0[28], sm_1 sm.lcu_flags[11,12,14,16,17] (sm_1 only; 16 and 17 also sm_0). Not mapped by the checker; contract citation and stimulus not determined.
-
-## Corpus: shipped-config subset (model lane 55993b5)
-
-Coverage in this file is for the shipped netlist src/polyglot.v only. The corpus is the shipped-config subset of the 1309 VCDs written by 55993b5 (LOCKSTEP_VCD_DIR): 66 files, 6 chip and 60 pio_block, all with num_sms=3, lcu=true, cut=true, imem_depth=64. All 66 pass the output comparison and are merged.
-
-- Replayed and merged: 66 of 66 files, 553734 cycles in total (466 to 94528 per file).
-- Output comparison: exact on every non-reset cycle; reset cycles checked as described below. Zero mismatches outside reset cycles in any of the 66 files.
-- Reset windows (rst_n low): 165 windows, 322 rst_n-0 cycles, across the 66 files: the replay must be 0 on the zero-reset outputs (uo_out, uio_out, uio_oe, pins_out, pins_oe, irq, fdebug, flevel, dbg_pc0-3; engine.md R0 and chip.md 9.2 and 10) on every rst_n-0 cycle, and uo_out[7] (MISO) must be 0. The reference for the other outputs is the first recorded cycle after the falling edge where the recorded zero-reset outputs are 0. 4 windows have no such cycle (1-cycle windows at the falling edge) and are checked against the contract zeros only.
-- Skipped, not replayed (other configs cannot match this netlist):
-  - chip, 56 of 62 (num_sms=3 imem 32, 16; num_sms=4 imem 64, 15; num_sms=3 lcu=false imem 64, 15; num_sms=3 lcu=true cut=false, 6; 1 and 2 SMs, 4 files).
-  - pio_block, 1187 of 1247 (num_sms=4 lcu=false, 539; num_sms=1 lcu=false, 500; num_sms=4 lcu=true cut=true, 75; num_sms=1 lcu=true cut=true, 73).
-- Per-instance coverage over all 66 files, with exclusions (raw / excl. CONST / excl. CONST+UNOBS; line):
-  - sm 91.49 / 94.97 / 95.20 (line 97.72); sm_0 86.68 / 89.98 / 90.20 (line 98.17); sm_1 85.38 / 88.63 / 88.84 (line 98.63).
-  - sm.lcu 86.59 / 95.63 / 95.63 (line 71.83); sm_0.lcu 82.25 / 90.84 / 90.84 (line 69.01); sm_1.lcu 80.23 / 88.61 / 88.61 (line 71.83).
-  - per module, pio_block top 65.50 raw; chip top (6 files): sm 83.05 / 86.21 / 86.30 (line 88.58); lcu 75.81 / 83.73 / 83.73 (line 77.46).
-- The 95% per-instance target is not met: sm_1, sm_0.lcu, sm_1.lcu and the other sm_x.lcu instances are below it on this subset. The holes list above (from the earlier corpus) is kept for the per-instance holes; it needs a refresh on this corpus before it is used as the hole list.
+- The stimulus column is written from the contract sections cited. It is not yet tied to directed case names in Model-A's generators.
+- Line holes in sm and the LCU blocks above are not named from the contract. Both need a mapping from polyglot.v line numbers to named signals.
+- The 40 pio_block failing outputs from the earlier corpus are resolved (reset-state rule, commit 4854beb). They are no longer holes.
