@@ -135,7 +135,8 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
   let sim = rtl_create ~cut ~lcu ~num_sms ~imem_depth in
   (* LOCKSTEP_VCD_DIR: the pins of every clocked cycle go to a VCD file (vcd_export.ml). *)
   let config =
-    Printf.sprintf "suite=chip num_sms=%d lcu=%b cut=%b imem_depth=%d" num_sms lcu cut imem_depth
+    Printf.sprintf "suite=chip dut=chip num_sms=%d lcu=%b cut=%b imem_depth=%d reset=cyclesim-per-record"
+      num_sms lcu cut imem_depth
   in
   let vcd =
     Polyglot_lockstep.Vcd_export.start_chip

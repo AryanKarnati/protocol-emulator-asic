@@ -3,11 +3,14 @@
    When LOCKSTEP_VCD_DIR names a directory, every pio_block lockstep run and every chip lockstep
    run writes its stimulus as a VCD file there: each DUT input port, cycle by cycle, with the
    clock. The file holds every cycle the DUT was clocked with, with the values the harness drove.
-   It begins with reset cycles (rst_n low), so a replay from a cold start reaches the reset state
-   the lockstep run started from. A replay needs those frames and a top built with the
-   configuration in the $comment block at the top of the file (num_sms, lcu, cut, IMEM depth).
-   It does not hold the state that Cyclesim.reset gives at creation: a replay gets that state only
-   through the reset cycles, so a register that rst_n does not clear is a finding about the reset.
+   Reset. The file begins with reset frames (rst_n low), and every reset record of a case is one
+   such frame. The lockstep resets the DUT with Cyclesim.reset at that point, and the model with
+   its own reset in the same cycle (engine.md section 5 "Reset in simulation", chip.md 11). Cyclesim
+   does not apply rst_n at clock edges, so the rst_n-low frame in the file is the input a Verilog
+   replay applies; the reset state itself is the one Cyclesim.reset gives. The pads of a reset
+   frame are the case's own pads (a CS_N-low reset record has CS_N low), not a fixed value.
+   A chip file's $comment names the DUT: dut=chip (the lockstep's circuit, without the 2-FF reset
+   synchroniser of polyglot's top) and the configuration (num_sms, lcu, cut, IMEM depth).
 
    Scopes. The clock and the inputs are in scope "dut", with the same names and timing as before.
    The DUT's outputs, as the lockstep read them, are in scope "outputs", a sibling of "dut", so a
@@ -248,7 +251,7 @@ let pio_frame ?(outs = []) t (i : Ports.inputs) =
 ;;
 
 (* The chip frame: the pad levels the harness drove, and the outputs read in the same cycle
-   ([outs], see the header). A reset cycle drives no pads, so they hold. *)
+   ([outs], see the header). A reset record carries its own pads. *)
 let chip_frame ?(outs = []) t ~rst ~ui ~uio =
   let v = Array.copy t.last in
   v.(0) <- (if rst then 0 else 1);

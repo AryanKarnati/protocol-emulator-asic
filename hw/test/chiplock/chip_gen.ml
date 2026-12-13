@@ -1333,8 +1333,23 @@ module Directed = struct
     finish b ~num_sms ~imem_depth
   ;;
 
+  (* FJOIN with no reset after it (engine.md 111): SM0 joins its RX FIFO (FJOIN_RX), so its TX
+     FIFO has capacity 0 and reads full and empty; SM1 joins its TX FIFO (FJOIN_TX), so its RX
+     FIFO has capacity 0. Both stay for 120 cycles; FSTAT is read over the bus at the end. The
+     lockstep compares dbg_fstat every cycle, so the capacity-0 status is compared on every SM. *)
+  let fjoin_capacity ~num_sms ~imem_depth : Chip_case.t =
+    let b = start () in
+    write b 0x208 0x800C0000;
+    if num_sms >= 2 then write b 0x248 0x400C0000;
+    idle b 120;
+    read b 0x00C;
+    idle b 8;
+    finish b ~num_sms ~imem_depth
+  ;;
+
   let all =
-    [ "reset_in_frame", reset_in_frame
+    [ "fjoin_capacity", fjoin_capacity
+    ; "reset_in_frame", reset_in_frame
     ; "pad_inv_all_bits", pad_inv_all_bits
     ; "halt_with_forced_wait", halt_with_forced_wait
     ; "bus_wrap_burst", bus_wrap_burst

@@ -55,7 +55,8 @@ let () =
         | Chip_lockstep.Pass _ -> ()
         | Chip_lockstep.Fail f ->
           failwith
-            (Printf.sprintf "clean chip case %d at %d SMs, IMEM %d: %s" i num_sms imem_depth
+            (Printf.sprintf "clean chip case %d at %d SMs (of the %d-SM config), IMEM %d: %s" i
+               c.Chip_case.num_sms num_sms imem_depth
                (Chip_lockstep.describe f))
       done)
     configs;
