@@ -389,7 +389,16 @@ type attempt =
   ; at_stall : stall option
   ; at_jump : bool
   ; at_stuff : bool
+  ; at_fx : int
+        (** bit k set when [cov_names.(k)] moved on this SM since its previous attempt
+            (coverage only; see [reset_attempt_marks]) *)
+  ; at_poly : int (** LCU_POLY before the attempt *)
+  ; at_pc : int (** the PC before the attempt *)
   }
 
 (** Called for every instruction attempt when set (None by default). *)
 val attempt_observer : (attempt -> unit) option ref
+
+(** Set every SM's [at_fx] baseline to the current counters, so the next attempt of each SM
+    counts only the events after this call (coverage collection calls it per case). *)
+val reset_attempt_marks : unit -> unit

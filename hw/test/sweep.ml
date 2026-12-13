@@ -1,18 +1,31 @@
 (* Directed lockstep cases that close the holes of the functional coverage (hw/test/coverage.ml,
    PLAN block 6, Model & tests A). Each one is deterministic and runs in lockstep like any case.
 
-   exhaustive: every 16-bit word, one per cycle, as a host (INSTR) write. Forced writes run whatever
-   the SM's enable, so each word is attempted once with the configuration of the case. A stalled
-   word stays latched until the next write replaces it. The sweep is run with the LCU off (the
-   reserved encodings, engine.md 9.1) and on (the LCU words, the LCU registers at reset).
+   exhaustive: every 16-bit word, one per cycle, as a host (INSTR) write, from the reset state.
+   Every word then sees zero X, Y, ISR, OSR, pins and FIFOs, so a bug that only shows with data
+   (MOV reverse of the OSR, say) cannot be seen (a reverse of zero is zero).
 
-   exec_stall: the six stall reasons of a latched EXEC instruction. A forced OUT EXEC latches the
-   low 16 bits of the OSR, which a forced PULL block loads from TX. The SM is enabled after the
-   latch, so the latched instruction stalls on each tick.
+   varied: the same words, but each word runs from a state that is not zero. Per case, a random
+   configuration (the registers of engine.md 1) and, with the LCU, random LCU registers and
+   enables. Before each word, forced writes set X and Y to random values, push a random word into
+   TX and pull it into the OSR, copy the OSR into the ISR, push the ISR into RX, and set random
+   IRQ flags; the pins take a random level. Then the word is written, the pins and IRQ flags
+   change, and the word is written again, so a stalled word sees its resolution (coverage.ml).
+   Both runs are deterministic: the seeds are the case's LCU setting and first word.
+
+   exec_stall: the stall reasons of a latched EXEC instruction. A forced OUT EXEC latches the low
+   16 bits of the OSR, which a forced PULL block loads from TX. The SM is enabled after the latch,
+   so the latched instruction stalls on each tick, and a release event clears the stall.
 
    vpin: the virtual pins 24 to 28 as JMP PIN and as WAIT GPIO, for each JMP_PIN value.
 
-   status: MOV from STATUS with STATUS_SEL = RX and STATUS_N = 0. *)
+   vpin_lcu: the LCU's virtual pins 25 to 28 polled by WAIT GPIO on four SMs, released by an RX
+   stream and a coded TX run.
+
+   status: MOV from STATUS with STATUS_SEL = RX and STATUS_N = 0.
+
+   [all] is the full set (coverage alias: the sweeps are long). [quick] is the default test's
+   share: the first varied case at each LCU setting, and the directed cases. *)
 
 module Isa = Polyglot_isa.Isa
 module Config = Pgsim.Config
@@ -45,12 +58,149 @@ let exhaustive ~lcu ~lo ~n : Case.t =
   make ~lcu ~cfg:(regs_of Config.reset) ~cycles:n events
 ;;
 
+(* Draws. [pick] gives the two ends of a range as often as the middle, so each class of a bin
+   (coverage.ml) gets its share. *)
+let pick rng lo hi =
+  match Random.State.int rng 4 with
+  | 0 -> lo
+  | 1 -> hi
+  | _ -> lo + Random.State.int rng (hi - lo + 1)
+;;
+
+let rnd32 rng = (Random.State.bits rng lor (Random.State.bits rng lsl 30)) land 0xFFFF_FFFF
+let rnd_bool rng = Random.State.bool rng
+
+(* A configuration drawn from [rng], over every register field the engine reads (engine.md 1). *)
+let random_config rng : Config.t =
+  let sideset_count = pick rng 0 5 in
+  let fj = Random.State.int rng 3 in
+  { Config.reset with
+    Config.wrap_top = pick rng 0 31
+  ; wrap_bottom = pick rng 0 31
+  ; side_en = sideset_count >= 1 && rnd_bool rng
+  ; side_pindir = rnd_bool rng
+  ; jmp_pin = pick rng 0 31
+  ; out_sticky = rnd_bool rng
+  ; status_rx = rnd_bool rng
+  ; status_n = pick rng 0 15
+  ; fjoin_rx = fj = 1
+  ; fjoin_tx = fj = 2
+  ; pull_thresh = pick rng 1 32
+  ; push_thresh = pick rng 1 32
+  ; out_right = rnd_bool rng
+  ; in_right = rnd_bool rng
+  ; autopull = rnd_bool rng
+  ; autopush = rnd_bool rng
+  ; sideset_count
+  ; set_count = pick rng 0 5
+  ; out_count = (match Random.State.int rng 4 with 0 -> 0 | 1 -> 1 | 2 -> 32 | _ -> pick rng 0 32)
+  ; in_base = pick rng 0 31
+  ; sideset_base = pick rng 0 31
+  ; set_base = pick rng 0 31
+  ; out_base = pick rng 0 31
+  }
+;;
+
+(* Random LCU registers and enables (lcu.md 2 and 4.1): LCU_CFG (the fields of lcu.md 2), POLY,
+   LCU_RXCFG (RX_PIN, PERIOD) and the SET LCU enables. *)
+let random_lcu rng =
+  let lcfg =
+    pick rng 0 3
+    lor (Random.State.int rng 2 lsl 2)
+    lor (Random.State.int rng 2 lsl 3)
+    lor (Random.State.int rng 2 lsl 4)
+    lor (pick rng 0 7 lsl 5)
+    lor (Random.State.int rng 2 lsl 8)
+    lor (pick rng 0 3 lsl 9)
+    lor (Random.State.int rng 2 lsl 11)
+    lor (Random.State.int rng 2 lsl 12)
+    lor (pick rng 0 31 lsl 13)
+    lor (Random.State.int rng 2 lsl 18)
+    lor (Random.State.int rng 2 lsl 19)
+    lor (Random.State.int rng 2 lsl 20)
+    lor (pick rng 0 7 lsl 21)
+  in
+  let poly =
+    match Random.State.int rng 3 with
+    | 0 -> 0
+    | 1 -> 0xFFFF_FFFF
+    | _ -> rnd32 rng
+  in
+  let period = match Random.State.int rng 3 with 0 -> 64 | 1 -> 320 | _ -> 16 + Random.State.int rng 2000 in
+  let rxcfg = pick rng 0 31 lor (period lsl 8) in
+  lcfg, poly, rxcfg, Random.State.int rng 16
+;;
+
+(* Words per varied case: 15 cycles each, after the LCU setup, inside the 20,000-cycle limit. *)
+let varied_chunk = 1300
+let lcu_setup_cycles = 16
+
+let set_x v = enc (Isa.Set { delay_side = 0; dest = Set_x; data = v })
+let set_y v = enc (Isa.Set { delay_side = 0; dest = Set_y; data = v })
+let mov_isr_osr = enc (Isa.Mov { delay_side = 0; dest = Mov_isr; op = Op_none; source = Ms_osr })
+
+(* [varied ~lcu ~lo ~n]: words lo to lo+n-1, each from a random state (see the header). *)
+let varied ~lcu ~lo ~n : string * Case.t =
+  let rng = Random.State.make [| 0x5eed; Bool.to_int lcu; lo |] in
+  let cfg = random_config rng in
+  let rnd5 () = Random.State.int rng 32 in
+  let pull_nb = enc (Isa.Pull { delay_side = 0; if_empty = false; block = false }) in
+  let push_nb = enc (Isa.Push { delay_side = 0; if_full = false; block = false }) in
+  (* With the LCU: every SM gets the same random LCU registers, then its enables (SET LCU). The
+     register writes take one per cycle. *)
+  let setup, off =
+    if not lcu
+    then [], 0
+    else (
+      let lcfg, poly, rxcfg, en = random_lcu rng in
+      let writes =
+        List.concat_map
+          (fun sm -> [ sm, 0, lcfg; sm, 1, poly; sm, 2, rxcfg ])
+          (List.init num_sms Fun.id)
+      in
+      let reg_events = List.mapi (fun i (sm, reg, d) -> i, Case.Lcu_write (sm, reg, d)) writes in
+      let set_events =
+        List.init num_sms (fun sm ->
+          12 + sm, Case.Instr_write (sm, enc (Isa.Set { delay_side = 0; dest = Set_lcu; data = en })))
+      in
+      reg_events @ set_events, lcu_setup_cycles)
+  in
+  (* Pins reach the SM through the input synchroniser (two cycles), so a pin change is written
+     two cycles before the word that should see it. IRQ flags are set and cleared directly. *)
+  let events =
+    List.concat
+      (List.init n (fun k ->
+         let word = lo + k in
+         let sm = word mod num_sms in
+         let b = off + (15 * k) in
+         [ b, Case.Ext_pins (rnd32 rng)
+         ; b + 1, Case.Irq_clear 0xFF
+         ; b + 2, Case.Irq_force (rnd32 rng land 0xFF)
+         ; b + 3, Case.Instr_write (sm, set_x (rnd5 ()))
+         ; b + 4, Case.Instr_write (sm, set_y (rnd5 ()))
+         ; b + 5, Case.Tx_push (sm, rnd32 rng)
+         ; b + 6, Case.Instr_write (sm, pull_nb)
+         ; b + 7, Case.Instr_write (sm, mov_isr_osr)
+         ; b + 8, Case.Instr_write (sm, push_nb)
+         ; b + 9, Case.Rx_pop sm
+         ; b + 10, Case.Instr_write (sm, word)
+         ; b + 11, Case.Ext_pins (rnd32 rng)
+         ; b + 12, Case.Irq_clear (rnd32 rng land 0xFF)
+         ; b + 13, Case.Tx_push (sm, rnd32 rng)
+         ; b + 14, Case.Instr_write (sm, word)
+         ]))
+  in
+  ( Printf.sprintf "sweep varied words %d-%d lcu=%b" lo (lo + n - 1) lcu
+  , make ~lcu ~cfg:(regs_of cfg) ~cycles:(off + (15 * n)) (setup @ events) )
+;;
+
 let pull_block = enc (Isa.Pull { delay_side = 0; if_empty = false; block = true })
 let push_noblock = enc (Isa.Push { delay_side = 0; if_full = false; block = false })
 let out_exec16 = enc (Isa.Out { delay_side = 0; dest = Out_exec; bit_count = 16 })
 
-(* The latched instruction [word] (its low 16 bits) is run after RX is full and the SM enabled. *)
-let exec_stall ~name word : string * Case.t =
+(* The latched instruction [word] (its low 16 bits) is run after RX is full and the SM enabled,
+   with [cfg]. [release] clears the stall at cycle 12: the latched instruction then completes. *)
+let exec_stall ?(cfg = Config.reset) ~name ~release word : string * Case.t =
   let v = word land 0xFFFF in
   let events =
     [ 0, Case.Instr_write (0, push_noblock)
@@ -61,9 +211,10 @@ let exec_stall ~name word : string * Case.t =
     ; 5, Case.Instr_write (0, pull_block)
     ; 6, Case.Instr_write (0, out_exec16)
     ; 8, Case.Sm_enable 1
+    ; 12, release
     ]
   in
-  "exec stall " ^ name, make ~lcu:true ~cfg:(regs_of Config.reset) ~cycles:30 events
+  "exec stall " ^ name, make ~lcu:true ~cfg:(regs_of cfg) ~cycles:30 events
 ;;
 
 let exec_stalls () =
@@ -72,12 +223,18 @@ let exec_stalls () =
   let w_irq = enc (Isa.Wait { delay_side = 0; polarity = true; source = Wsrc_irq { index = 0; rel = false } }) in
   let in_lcu = enc (Isa.In { delay_side = 0; source = In_lcu; bit_count = 8 }) in
   let push_block = enc (Isa.Push { delay_side = 0; if_full = false; block = true }) in
-  [ exec_stall ~name:"tx_empty" pull_block
-  ; exec_stall ~name:"rx_full" push_block
-  ; exec_stall ~name:"wait_gpio" w_gpio
-  ; exec_stall ~name:"wait_pin" w_pin
-  ; exec_stall ~name:"wait_irq" w_irq
-  ; exec_stall ~name:"lcu" in_lcu
+  let irq_wait = enc (Isa.Irq { delay_side = 0; clear = false; wait = true; index = 0; rel = false }) in
+  let out_pins1 = enc (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 }) in
+  (* An OUT latched with OSR count 16 at PULL_THRESH 16 under autopull: TX empty stalls it. *)
+  let autopull = { Config.reset with Config.autopull = true; pull_thresh = 16 } in
+  [ exec_stall ~name:"tx_empty" ~release:(Case.Tx_push (0, 0x1234)) pull_block
+  ; exec_stall ~name:"rx_full" ~release:(Case.Rx_pop 0) push_block
+  ; exec_stall ~name:"wait_gpio" ~release:(Case.Ext_pins (1 lsl 5)) w_gpio
+  ; exec_stall ~name:"wait_pin" ~release:(Case.Ext_pins 1) w_pin
+  ; exec_stall ~name:"wait_irq" ~release:(Case.Irq_force 1) w_irq
+  ; exec_stall ~name:"lcu" ~release:(Case.Ext_pins 0) in_lcu
+  ; exec_stall ~name:"irq_wait" ~release:(Case.Irq_clear 1) irq_wait
+  ; exec_stall ~cfg:autopull ~name:"autopull" ~release:(Case.Tx_push (0, 0x1234)) out_pins1
   ]
 ;;
 
@@ -98,14 +255,64 @@ let vpins () =
     [ 24; 25; 26; 27; 28 ]
 ;;
 
+(* The LCU's virtual pins 25 to 28 (lcu.md 4.7) by polling: WAIT GPIO n with polarity 1 is written
+   every four cycles on its own SM, so a poll that stalls is followed by the completion once the
+   pin rises. SMs 0 to 2 have the LCU receiving NRZ on pin 0 with STUFF_N 5 and STUFF_SAME 0: the
+   stream is five 1s, a sixth 1 where the stuff bit must be 0 (a stuffing error, ERR, pin 26),
+   then zeros (IDLE, pin 27), with BITRDY (pin 25) after the first staged bit. SM 3 transmits:
+   polls on STUFF_DUE (pin 28) stall until a coded run of five 1s is due. *)
+let vpin_lcu () =
+  let rx_pin0_period64 = 64 lsl 8 in
+  let rx_lcfg = 5 lsl 5 in (* STUFF_N 5, STUFF_SAME 0, RX_CODE 0, IDLE_BITS 0 *)
+  let tx_lcfg = 5 lsl 5 in (* STUFF_N 5, TX_CODE 0 *)
+  let set_lcu en = enc (Isa.Set { delay_side = 0; dest = Set_lcu; data = en }) in
+  let writes =
+    List.concat_map
+      (fun sm -> [ sm, 2, rx_pin0_period64; sm, 0, rx_lcfg ])
+      [ 0; 1; 2 ]
+    @ [ 3, 0, tx_lcfg ]
+  in
+  let lcu_events =
+    List.mapi (fun i (sm, reg, d) -> i, Case.Lcu_write (sm, reg, d)) writes
+    @ List.mapi
+        (fun i en -> 8 + i, Case.Instr_write (i, set_lcu en))
+        [ 8 + 2 (* RX_EN and STUFF_EN *); 8 + 2; 8 + 2; 4 + 2 (* TXCODE_EN and STUFF_EN *) ]
+  in
+  let poll sm n cycles = List.map (fun c -> c, Case.Instr_write (sm, enc (Isa.Wait { delay_side = 0; polarity = true; source = Wsrc_gpio n }))) cycles in
+  let every a b = List.init (((b - a) / 4) + 1) (fun i -> a + (4 * i)) in
+  (* Alternating bits first, so BITRDY rises; then the stuffing error; then idle. *)
+  let bits = [ 1; 0; 1; 0; 1; 0; 1; 0; 0; 0; 0; 0; 1; 1; 1; 1; 1; 1 ] @ List.init 30 (fun _ -> 0) in
+  let stream = List.mapi (fun i bit -> 16 + (4 * i), Case.Ext_pins bit) bits in
+  let mov_ones = enc (Isa.Mov { delay_side = 0; dest = Mov_osr; op = Op_invert; source = Ms_null }) in
+  let out1 = enc (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 }) in
+  (* The port takes one write per cycle (Case.normalise), so each SM has its own cycles: SM s
+     writes at cycles that are s mod 4. *)
+  let tx_run =
+    [ 39, Case.Instr_write (3, mov_ones) ]
+    @ List.init 6 (fun i -> 43 + (4 * i), Case.Instr_write (3, out1))
+  in
+  ( "vpin lcu"
+  , make ~lcu:true ~cfg:(regs_of Config.reset) ~cycles:160
+      (lcu_events
+       @ stream
+       @ poll 0 25 (every 16 150)
+       @ poll 1 26 (every 17 150)
+       @ poll 2 27 (every 18 150)
+       @ poll 3 28 (every 19 35)
+       @ tx_run
+       @ poll 3 28 (every 67 150)) )
+;;
+
 let status () =
   let cfg = regs_of { Config.reset with Config.status_rx = true; status_n = 0 } in
   let mov_status = enc (Isa.Mov { delay_side = 0; dest = Mov_x; op = Op_none; source = Ms_status }) in
   "status rx n0", make ~lcu:false ~cfg ~cycles:3 [ 0, Case.Instr_write (0, mov_status) ]
 ;;
 
-(* Every case of the sweep, with its name. The exhaustive words are 16384 per case (the
-   normalised cycle limit is 20,000). *)
+let directed () = exec_stalls () @ vpins () @ [ vpin_lcu (); status () ]
+
+(* The full set (coverage alias): every exhaustive chunk of 16384 words at each LCU setting, the
+   varied cases over all 65536 words at each LCU setting, and the directed cases. *)
 let all () : (string * Case.t) list =
   let chunk = 16384 in
   let exh lcu =
@@ -113,5 +320,15 @@ let all () : (string * Case.t) list =
       ( Printf.sprintf "sweep all words %d-%d lcu=%b" (i * chunk) (((i + 1) * chunk) - 1) lcu
       , exhaustive ~lcu ~lo:(i * chunk) ~n:chunk ))
   in
-  exh true @ exh false @ exec_stalls () @ vpins () @ [ status () ]
+  let var lcu =
+    List.init ((65536 + varied_chunk - 1) / varied_chunk) (fun i ->
+      let lo = i * varied_chunk in
+      varied ~lcu ~lo ~n:(min varied_chunk (65536 - lo)))
+  in
+  exh true @ exh false @ var true @ var false @ directed ()
+;;
+
+(* The default test's share: the first varied case at each LCU setting, and the directed cases. *)
+let quick () : (string * Case.t) list =
+  [ varied ~lcu:true ~lo:0 ~n:varied_chunk; varied ~lcu:false ~lo:0 ~n:varied_chunk ] @ directed ()
 ;;

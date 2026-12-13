@@ -25,6 +25,7 @@ let pio_cases () =
 
 (* The pgsim reference of the lockstep, alone: the same cycles, with no DUT. *)
 let run_pio ((_, (c : Case.t)) : string * Case.t) =
+  Coverage.new_case ();
   let dut =
     Dut.pgsim ~lcu:c.Case.lcu ~cut:true
       (module Pgsim : Dut.PGSIM)
@@ -36,6 +37,7 @@ let run_pio ((_, (c : Case.t)) : string * Case.t) =
 
 (* The chip lockstep's model side (Chip, the whole-chip golden model), alone. *)
 let run_chip ~cut (c : Chip_case.t) =
+  Coverage.new_case ();
   let c = Chip_case.normalise c in
   let m =
     Chip.create ~num_sms:c.Chip_case.num_sms ~imem_depth:c.Chip_case.imem_depth
