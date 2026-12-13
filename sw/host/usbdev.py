@@ -1,0 +1,420 @@
+"""USB 1.1 low-speed device stack for the Polyglot chip (programs/usb_dev).
+
+Runs on MicroPython with sw/host/polyglot.py (the board) and on CPython (the tests). The chip does
+the time-critical part: it matches our address, ACKs good SETUP and OUT data, answers an IN token
+with the packet staged in SM2's TX FIFO or with a NAK. This file is the slow part: descriptors, the
+control state machine, data toggles, packet staging (CRC16, stuff-bit count) and keyboard reports.
+programs/usb_dev/NOTES.md has the architecture, the FIFO formats and the limits.
+"""
+
+import polyglot as pg
+
+VID = 0x1209  # pid.codes
+PID = 0x0001  # pid.codes' test PID: TEST ONLY, not a product ID
+SYNC = 0x80
+PID_DATA0 = 0xC3
+PID_DATA1 = 0x4B
+PID_ACK = 0xD2
+PID_NAK = 0x5A
+PID_STALL = 0x1E
+RESIDUE = 0xB001  # CRC-16/USB register after a good packet (hardware form)
+
+# pins (docs/protocols.md, USB device entry)
+DP = 4  # D+ (uio[4]); D- is pin 5
+PIN_ARMED = 8
+PIN_TAG = 9
+PIN_ZERO = 13  # SM0's JMP_PIN: a uo_out nobody sets, always 0
+IRQ_REPLY = 2
+
+# forced instruction words
+I_PULL = 0x80A0  # pull block
+I_MOV_Y_OSR = 0xA047
+I_MOV_X_OSR = 0xA027
+I_JMP0 = 0x0000
+
+
+
+def crc16(data):
+    """CRC-16/USB of the byte string, as sent on the bus (complemented)."""
+    c = 0xFFFF
+    for b in data:
+        for i in range(8):
+            fb = ((b >> i) & 1) ^ (c & 1)
+            c >>= 1
+            if fb:
+                c ^= 0xA001
+    return c ^ 0xFFFF
+
+
+def crc5(v11):
+    c = 0x1F
+    for i in range(11):
+        fb = ((v11 >> i) & 1) ^ (c & 1)
+        c >>= 1
+        if fb:
+            c ^= 0x14
+    return c ^ 0x1F
+
+
+def token_field(addr, endp):
+    """The 16 bits after the PID of a token, first bit on the wire in bit 0."""
+    v = (addr & 0x7F) | ((endp & 0xF) << 7)
+    return v | (crc5(v) << 11)
+
+
+def stuffed_count(data):
+    """Coded OUT executions the LCU needs for these bytes (data bits, LSB first, plus the stuff
+    bits it inserts after six 1s, including one after the last bit)."""
+    n = 0
+    run = 0
+    for b in data:
+        for i in range(8):
+            n += 1
+            if (b >> i) & 1:
+                run += 1
+                if run == 6:
+                    n += 1
+                    run = 0
+            else:
+                run = 0
+    return n
+
+
+def packet_words(pid, payload=None):
+    """The 4 TX FIFO words of a staged packet: the header (OUT executions - 1) and 3 body words.
+    payload None: a handshake (sync and PID only). Otherwise DATA with CRC16."""
+    body = [SYNC, pid]
+    if payload is not None:
+        body += list(payload)
+        c = crc16(payload)
+        body += [c & 0xFF, c >> 8]
+    if len(body) > 12:
+        raise ValueError("a low-speed packet is at most 8 payload bytes")
+    n = stuffed_count(body)
+    body += [0] * (12 - len(body))
+    words = [n - 1]
+    for i in range(0, 12, 4):
+        words.append(body[i] | (body[i + 1] << 8) | (body[i + 2] << 16) | (body[i + 3] << 24))
+    return words
+
+
+# descriptors ------------------------------------------------------------------------------------
+
+HID_REPORT = bytes(
+    [
+        0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
+        0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x05, 0x75, 0x01,
+        0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0x95, 0x06,
+        0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xC0,
+    ]
+)
+
+
+def descriptors(ep1=False):
+    """(device, config, strings) for the keyboard (ep1) or the vendor-class EP0-only device."""
+    dev = bytes(
+        [18, 1, 0x10, 0x01, 0, 0, 0, 8, VID & 0xFF, VID >> 8, PID & 0xFF, PID >> 8, 0x00, 0x01, 1, 2, 0, 1]
+    )
+    if ep1:
+        cfg = bytes([9, 2, 34, 0, 1, 1, 0, 0xA0, 50]) + bytes([9, 4, 0, 0, 1, 3, 1, 1, 0])
+        cfg += bytes([9, 0x21, 0x11, 0x01, 0, 1, 0x22, len(HID_REPORT), 0])
+        cfg += bytes([7, 5, 0x81, 3, 8, 0, 10])
+    else:
+        cfg = bytes([9, 2, 18, 0, 1, 1, 0, 0xA0, 50]) + bytes([9, 4, 0, 0, 0, 0xFF, 0, 0, 0])
+
+    def s(text):
+        raw = text.encode("utf-16-le") if hasattr(text, "encode") else b""
+        return bytes([2 + len(raw), 3]) + raw
+
+    strings = [bytes([4, 3, 0x09, 0x04]), s("Polyglot"), s("Polyglot HID keyboard" if ep1 else "Polyglot vendor device")]
+    return dev, cfg, strings
+
+
+# the device -------------------------------------------------------------------------------------
+
+STATE_IDLE = 0
+STATE_IN = 1  # sending an IN data stage
+STATE_STATUS_IN = 2  # a zero-length IN status stage is staged
+STATE_OUT = 3  # waiting for the OUT data stage
+
+
+class UsbDevice(object):
+    """The device. chip is a polyglot.Chip. The three SMs are fixed: SM0 token, SM1 data, SM2 TX."""
+
+    def __init__(self, chip, rx_path, tx_path, ep1=False):
+        self.chip = chip
+        self.ep1 = ep1
+        self.rx_path = rx_path
+        self.tx_path = tx_path
+        self.address = 0
+        self.pending_address = None
+        self.configuration = 0
+        self.state = STATE_IDLE
+        self.in_data = b""
+        self.in_toggle = 1
+        self.leds = 0
+        self.log = []
+        self.dev_desc, self.cfg_desc, self.strings = descriptors(ep1)
+        self.setup_count = 0
+
+    # chip configuration ------------------------------------------------------------------------
+
+    def _load_reg(self, sm, instr, value):
+        """Load a 32-bit value into X or Y of SM sm: push it, then force pull and mov."""
+        s = self.chip.sm(sm)
+        s.put(value)
+        s.exec(I_PULL)
+        s.exec(instr)
+
+    def start(self):
+        c = self.chip
+        rx = c.load(open(self.rx_path).read(), page=0, offset=0)
+        tx = c.load(open(self.tx_path).read(), page=1, offset=0)
+        self.rx, self.tx = rx, tx
+        s0, s1, s2 = c.sm(0), c.sm(1), c.sm(2)
+        for sm in (s0, s1, s2):
+            sm.active(0)
+        s0.init(prog=rx, clkdiv=1.0, in_base=0, set_base=PIN_ARMED, set_count=1, jmp_pin=PIN_ZERO,
+                in_shiftdir=1, out_shiftdir=1, autopush=False, push_thresh=32)
+        s1.init(prog=rx, clkdiv=1.0, in_base=0, set_base=PIN_TAG, set_count=1, jmp_pin=PIN_ARMED,
+                in_shiftdir=1, out_shiftdir=1, autopush=True, push_thresh=32)
+        s2.init(prog=tx, clkdiv=5.0, out_base=DP, out_count=1, set_base=DP, set_count=2, jmp_pin=PIN_TAG,
+                in_shiftdir=1, out_shiftdir=1, autopull=True, pull_thresh=32)
+        base = pg.REG_SM + pg.SM_STRIDE * 2
+        ex = c._reg_read(base + pg.SM_EXECCTRL)
+        ex = pg.field_set(ex, pg.EXECCTRL_STATUS_N, 4)
+        ex = pg.field_set(ex, pg.EXECCTRL_STATUS_SEL, 0)
+        c._reg_write(base + pg.SM_EXECCTRL, ex)
+        c.lcu_write_regs(0, rx.program)
+        c.lcu_write_regs(1, rx.program)
+        c.lcu_write_regs(2, tx.program)
+        self._load_reg(0, I_MOV_Y_OSR, token_field(0, 0) << 16)
+        self._load_reg(1, I_MOV_Y_OSR, RESIDUE)
+        self._load_reg(2, I_MOV_Y_OSR, (((PID_NAK << 8) | SYNC) << 16) | (PID_ACK << 8) | SYNC)
+        for sm in (s0, s1, s2):
+            sm.active(1)
+
+    def set_address_register(self, addr):
+        """Reload SM0's token constant for the new address (SM0 is idle between packets)."""
+        s0 = self.chip.sm(0)
+        s0.active(0)
+        self._load_reg(0, I_MOV_Y_OSR, token_field(addr, 0) << 16)
+        s0.exec(I_JMP0 | self.rx.offset)
+        s0.active(1)
+        self.address = addr
+
+    # packet staging ----------------------------------------------------------------------------
+
+    def _flush_tx(self):
+        c = self.chip
+        base = pg.REG_SM + pg.SM_STRIDE * 2 + pg.SM_SHIFTCTRL
+        sc = c._reg_read(base)
+        c._reg_write(base, sc | (1 << 30))  # FJOIN_TX changes: both FIFOs flush
+        c._reg_write(base, sc)
+
+    def tx_ready_pending(self):
+        """True while a staged packet waits (the FIFO holds 4 words)."""
+        return self.chip.sm(2).tx_fifo() >= 4
+
+    def stage(self, pid, payload=None):
+        self._flush_tx()
+        s2 = self.chip.sm(2)
+        for w in packet_words(pid, payload):
+            s2.put(w)
+
+    def stage_data(self, payload):
+        pid = PID_DATA1 if self.in_toggle else PID_DATA0
+        self.in_toggle ^= 1
+        self.stage(pid, payload)
+
+    # control transfers -------------------------------------------------------------------------
+
+    def _descriptor(self, wvalue, windex):
+        t, i = wvalue >> 8, wvalue & 0xFF
+        if t == 1:
+            return self.dev_desc
+        if t == 2:
+            return self.cfg_desc
+        if t == 3:
+            if i < len(self.strings):
+                return self.strings[i]
+            return None
+        if t == 0x21 and self.ep1:
+            return self.cfg_desc[18:27]
+        if t == 0x22 and self.ep1:
+            return HID_REPORT
+        return None
+
+    def _stall(self):
+        self.stage(PID_STALL)
+        self.state = STATE_STATUS_IN
+        self.log.append("stall")
+
+    def _begin_in(self, data, wlength):
+        data = bytes(data[:wlength])
+        self.in_toggle = 1
+        self.in_data = data
+        self.state = STATE_IN
+        self.in_zlp = len(data) < wlength and len(data) % 8 == 0
+        self._send_next()
+
+    def _send_next(self):
+        if self.in_data:
+            chunk, self.in_data = self.in_data[:8], self.in_data[8:]
+            self.stage_data(chunk)
+            self.in_more = bool(self.in_data) or (self.in_zlp and len(chunk) == 8)
+            if not self.in_data and self.in_zlp and len(chunk) == 8:
+                self.in_zlp = False
+                self.in_data = b""
+                self.in_send_zlp = True
+            else:
+                self.in_send_zlp = False
+        elif getattr(self, "in_send_zlp", False):
+            self.in_send_zlp = False
+            self.stage_data(b"")
+            self.in_more = False
+        else:
+            self.in_more = False
+
+    def handle_setup(self, pkt):
+        bm, br, wv, wi, wl = pkt[0], pkt[1], pkt[2] | (pkt[3] << 8), pkt[4] | (pkt[5] << 8), pkt[6] | (pkt[7] << 8)
+        self.setup_count += 1
+        self.log.append(("setup", bm, br, wv, wi, wl))
+        self.pending_address = None
+        self.state = STATE_IDLE
+        if bm == 0x80 and br == 6:  # GET_DESCRIPTOR
+            d = self._descriptor(wv, wi)
+            if d is None:
+                return self._stall()
+            return self._begin_in(d, wl)
+        if bm == 0x00 and br == 5:  # SET_ADDRESS
+            self.pending_address = wv & 0x7F
+            return self._status_in()
+        if bm == 0x00 and br == 9:  # SET_CONFIGURATION
+            if wv not in (0, 1):
+                return self._stall()
+            self.configuration = wv
+            self.on_configured(wv)
+            return self._status_in()
+        if bm == 0x80 and br == 8:  # GET_CONFIGURATION
+            return self._begin_in(bytes([self.configuration]), wl)
+        if bm in (0x80, 0x81, 0x82) and br == 0:  # GET_STATUS
+            return self._begin_in(bytes([0, 0]), wl)
+        if bm == 0x21 and br == 0x0A:  # SET_IDLE
+            return self._status_in()
+        if bm == 0x21 and br == 0x0B:  # SET_PROTOCOL
+            return self._status_in()
+        if bm == 0x21 and br == 0x09 and wl >= 1:  # SET_REPORT
+            self.state = STATE_OUT
+            return
+        return self._stall()
+
+    def _status_in(self):
+        self.in_toggle = 1
+        self.stage_data(b"")
+        self.state = STATE_STATUS_IN
+
+    def on_configured(self, value):
+        pass
+
+    # receive side ------------------------------------------------------------------------------
+
+    def read_packets(self):
+        """Pop every word SM1 has pushed and return the good packets as (pid, payload) lists."""
+        s1 = self.chip.sm(1)
+        words = []
+        while s1.rx_fifo() > 0:
+            words.append(s1.get())
+        return parse_rx_words(words)
+
+    def poll_bus(self):
+        """Bus reset detection (USB 2.0 7.1.7.5): the host holds SE0 (both lines low) for at least
+        10 ms. The chip cannot see it, so the firmware reads PAD_IN: two reads with SE0 in a row
+        arm the reset, and the first read with the bus back at J completes it."""
+        pad = self.chip._reg_read(pg.REG_PAD_IN)
+        se0 = ((pad >> DP) & 3) == 0
+        if se0:
+            self._se0_polls = getattr(self, "_se0_polls", 0) + 1
+        else:
+            if getattr(self, "_se0_polls", 0) >= 2:
+                self.bus_reset()
+            self._se0_polls = 0
+
+    def bus_reset(self):
+        self.log.append("reset")
+        self.state = STATE_IDLE
+        self.configuration = 0
+        self.pending_address = None
+        self.in_data = b""
+        self._flush_tx()
+        if self.address != 0:
+            self.set_address_register(0)
+
+    def service(self):
+        """One pass of the firmware: new packets, then the transmit side."""
+        self.poll_bus()
+        for pid, payload in self.read_packets():
+            if pid == PID_DATA0 and len(payload) == 8 and self.state != STATE_OUT:
+                self.handle_setup(payload)
+            elif self.state == STATE_OUT and pid in (PID_DATA0, PID_DATA1):
+                self.leds = payload[0] if payload else 0
+                self.log.append(("led", self.leds))
+                self._status_in()
+            elif pid in (PID_DATA0, PID_DATA1) and len(payload) == 0:
+                # the OUT status stage of an IN transfer
+                self.state = STATE_IDLE
+                self.in_data = b""
+            else:
+                self.log.append(("ignored", pid, payload))
+        if self.state in (STATE_IN, STATE_STATUS_IN) and not self.tx_ready_pending():
+            if self.state == STATE_IN:
+                if self.in_data or getattr(self, "in_send_zlp", False):
+                    self._send_next()
+                else:
+                    self.state = STATE_IDLE
+            else:
+                self.state = STATE_IDLE
+                if self.pending_address is not None:
+                    self.set_address_register(self.pending_address)
+                    self.pending_address = None
+
+
+def parse_rx_words(words):
+    """Find the good packets in the words SM1 pushed. A packet starts with a word whose low byte is
+    the decoded sync and whose second byte is a valid PID; its bytes are sync, PID, payload and
+    CRC16. A candidate is good when the CRC16 of its payload matches. Bad packets leave junk words
+    before it, so every start is tried."""
+    out = []
+    i = 0
+    n = len(words)
+    while i < n:
+        found = None
+        for length in range(0, 9):
+            nbytes = 2 + length + 2
+            nwords = (nbytes + 3) // 4
+            # the chip always pushes one more word (the flush) after the full words
+            total = nbytes // 4 + 1
+            if i + total > n:
+                continue
+            stream = []
+            full = nbytes // 4
+            for w in words[i : i + full]:
+                stream += [(w >> (8 * j)) & 0xFF for j in range(4)]
+            k = nbytes % 4
+            if k:
+                w = words[i + full]
+                stream += [(w >> (32 - 8 * k + 8 * j)) & 0xFF for j in range(k)]
+            pid = stream[1]
+            if (pid >> 4) != ((~pid) & 0xF) or pid not in (PID_DATA0, PID_DATA1):
+                continue
+            payload = stream[2 : 2 + length]
+            crc = stream[2 + length] | (stream[3 + length] << 8)
+            if crc == crc16(payload):
+                found = (pid, payload, total)
+                break
+        if found:
+            out.append((found[0], found[1]))
+            i += found[2]
+        else:
+            i += 1
+    return out

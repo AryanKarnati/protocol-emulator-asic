@@ -1,0 +1,25 @@
+; Checks for usb_dev (see NOTES.md). pgasm assembles both programs to the committed JSON.
+(rule
+ (target usb_rx.actual.json)
+ (deps usb_rx.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} usb_rx.pio))))
+(rule
+ (target usb_tx.actual.json)
+ (deps usb_tx.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} usb_tx.pio))))
+(rule
+ (alias runtest)
+ (deps usb_rx.json usb_rx.actual.json)
+ (action
+  (diff usb_rx.json usb_rx.actual.json)))
+(rule
+ (alias runtest)
+ (deps usb_tx.json usb_tx.actual.json)
+ (action
+  (diff usb_tx.json usb_tx.actual.json)))

@@ -1,0 +1,59 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "usb_tx",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 22,
+			"origin": -1,
+			"page": 1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"lcu": {"LCU_CFG": 909521, "LCU_POLY": 40961, "LCU_RXCFG": 163840},
+			"instructions": [
+				{"hex": "E080", "instruction": "set    pindirs, 0"},
+				{"hex": "E076", "instruction": "set    lcu, 22"},
+				{"hex": "A0E3", "instruction": "mov    osr, null"},
+				{"hex": "6001", "instruction": "out    pins, 1"},
+				{"hex": "20C2", "instruction": "wait   1 irq, 2"},
+				{"hex": "E028", "instruction": "set    x, 8"},
+				{"hex": "0346", "instruction": "jmp    x--, 6                 [3]"},
+				{"hex": "00CD", "instruction": "jmp    pin, 13"},
+				{"hex": "A025", "instruction": "mov    x, status"},
+				{"hex": "0030", "instruction": "jmp    !x, 16"},
+				{"hex": "A0E2", "instruction": "mov    osr, y"},
+				{"hex": "6070", "instruction": "out    null, 16"},
+				{"hex": "000E", "instruction": "jmp    14"},
+				{"hex": "A0E2", "instruction": "mov    osr, y"},
+				{"hex": "E02F", "instruction": "set    x, 15"},
+				{"hex": "0012", "instruction": "jmp    18"},
+				{"hex": "80A0", "instruction": "pull   block"},
+				{"hex": "6020", "instruction": "out    x, 32"},
+				{"hex": "E083", "instruction": "set    pindirs, 3"},
+				{"hex": "6601", "instruction": "out    pins, 1                [6]"},
+				{"hex": "0053", "instruction": "jmp    x--, 19"},
+				{"hex": "EF00", "instruction": "set    pins, 0                [15]"},
+				{"hex": "E702", "instruction": "set    pins, 2                [7]"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}
