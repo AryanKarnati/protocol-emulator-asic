@@ -125,7 +125,25 @@ let describe (f : failure) =
       f.model f.rtl
 ;;
 
-(* Run one case; stop at the first difference. *)
+(* The pins of the polyglot top (Polyglot_hw.Top, the Tiny Tapeout wrapper: the 2-FF reset
+   synchroniser in front of the chip). Its outputs are the pins only. *)
+let top_output_ports : (string * int) list = [ "uo_out", 8; "uio_out", 8; "uio_oe", 8 ]
+
+let top_create ~lcu ~num_sms ~imem_depth =
+  let circuit, _ = Polyglot_hw.Top.circuit ~num_sms ~imem_depth ~lcu ~sram:false () in
+  let sim = Sim.create circuit in
+  Sim.reset sim;
+  Sim.cycle_check sim;
+  sim
+;;
+
+let top_outs ts = List.map (fun (n, _) -> n, out ts n) top_output_ports
+
+(* Run one case; stop at the first difference. The top (polyglot) is run beside the chip on the
+   same pins, reset at the same points. A difference in the pins more than 2 cycles after a reset
+   fails the case (chip.md 10: the 2-FF synchroniser releases the chip two cycles after rst_n). A
+   difference within the 2 cycles is expected and is only logged with LOCKSTEP_TOP_LOG set. Cut
+   configs have no top circuit: their VCD is the chip's, marked dut=chip-cut. *)
 let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
   let module M = (val model : MODEL) in
   let c = Chip_case.normalise c in
@@ -133,27 +151,39 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
   let lcu = c.Chip_case.lcu in
   let m = M.create ~num_sms ~imem_depth ~lcu ~cut1:cut ~cut2:cut () in
   let sim = rtl_create ~cut ~lcu ~num_sms ~imem_depth in
-  (* LOCKSTEP_VCD_DIR: the pins of every clocked cycle go to a VCD file (vcd_export.ml). *)
+  (* The top is run only with LOCKSTEP_TOP set: Cyclesim refuses Polyglot_hw.Top (a combinational
+     loop through the pio_block instance, see the handback), so the default run is the chip alone. *)
+  let use_top = (not cut) && Sys.getenv_opt "LOCKSTEP_TOP" <> None in
+  let tsim = if use_top then Some (top_create ~lcu ~num_sms ~imem_depth) else None in
+  let top_reset () = Option.iter (fun ts -> Sim.reset ts; Sim.cycle_check ts) tsim in
+  let top_log = Sys.getenv_opt "LOCKSTEP_TOP_LOG" <> None in
+  let last_reset = ref (-1) in
+  (* LOCKSTEP_VCD_DIR: the pins of every clocked cycle go to a VCD file (vcd_export.ml). The
+     outputs are the top's pins (dut=polyglot), or the chip's for a cut config (dut=chip-cut). *)
   let config =
-    Printf.sprintf "suite=chip dut=chip num_sms=%d lcu=%b cut=%b imem_depth=%d reset=cyclesim-per-record"
-      num_sms lcu cut imem_depth
+    Printf.sprintf "suite=chip dut=%s num_sms=%d lcu=%b cut=%b imem_depth=%d reset=cyclesim-per-record"
+      (if use_top then "polyglot" else if cut then "chip-cut" else "chip") num_sms lcu cut imem_depth
   in
   let vcd =
     Polyglot_lockstep.Vcd_export.start_chip
       ~case_text:(fun () -> Yojson.Safe.to_string (Chip_case.to_json c))
-      ~config ~outputs:chip_output_ports
+      ~config ~outputs:(if use_top then top_output_ports else chip_output_ports)
+  in
+  let vcd_outs_reset () =
+    match tsim with
+    | Some ts -> top_outs ts
+    | None -> List.map (fun (n, _) -> n, out sim n) chip_output_ports
   in
   (* Reset frames: the outputs are read in the reset state, not compared. *)
   let reset_frame ~ui ~uio =
     Option.iter
-      (fun t ->
-        let outs = List.map (fun (n, _) -> n, out sim n) chip_output_ports in
-        Polyglot_lockstep.Vcd_export.chip_frame ~outs t ~rst:true ~ui ~uio)
+      (fun t -> Polyglot_lockstep.Vcd_export.chip_frame ~outs:(vcd_outs_reset ()) t ~rst:true ~ui ~uio)
       vcd
   in
   (* The run starts from reset, as the file does: the cases' own reset cycles come on top. *)
   M.reset m;
   rtl_start_reset sim;
+  top_reset ();
   reset_frame ~ui:0x80 ~uio:0;
   reset_frame ~ui:0x80 ~uio:0;
   let n = Array.length c.Chip_case.cycles in
@@ -163,23 +193,57 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
     let y = c.Chip_case.cycles.(!k) in
     if y.Chip_case.rst
     then (
-      (* Model and RTL reset in the same cycle: rst_n low with the record's pads. *)
+      (* Model, RTL and top reset in the same cycle: Cyclesim.reset (engine.md section 5). *)
       M.reset m;
       rtl_reset_cycle sim ~ui:y.Chip_case.ui ~uio:y.Chip_case.uio;
+      top_reset ();
+      last_reset := !k;
       reset_frame ~ui:y.Chip_case.ui ~uio:y.Chip_case.uio)
     else (
       let mobs = M.observe m in
       rtl_drive sim ~ui:y.Chip_case.ui ~uio:y.Chip_case.uio;
-      let robs =
-        List.map (fun (name, _) -> name, out sim name) mobs
-      in
+      let robs = List.map (fun (name, _) -> name, out sim name) mobs in
       let rbus = mask_bus (List.map (fun n -> n, out sim n) bus_names) in
-      (* The cycle's frame: the pads driven, and the outputs as compared just above (robs and
-         rbus cover every output, see check_port_list). *)
+      let uio_pins = to_int !(Sim.in_port sim "uio_in") in
+      (* The top, on the same pins: its pins are compared with the chip's pins every cycle. *)
+      let tpins =
+        Option.map
+          (fun ts ->
+            set ts "rst_n" 1 1;
+            set ts "ui_in" 8 y.Chip_case.ui;
+            set ts "uio_in" 8 uio_pins;
+            Sim.cycle_before_clock_edge ts;
+            ts, top_outs ts)
+          tsim
+      in
+      let diffs =
+        match tpins with
+        | None -> []
+        | Some (_, tv) ->
+          List.filter_map
+            (fun name ->
+              let cv = out sim name and tvv = List.assoc name tv in
+              if cv <> tvv then Some (name, cv, tvv) else None)
+            [ "uo_out"; "uio_out"; "uio_oe" ]
+      in
+      let dist = !k - !last_reset in
+      if top_log
+      then
+        List.iter
+          (fun (name, cv, tvv) ->
+            Printf.printf "top-vs-chip case cycle %d (%d after reset): %s chip=0x%x top=0x%x\n" !k dist name
+              cv tvv)
+          diffs;
+      (* The cycle's frame: the pads driven, and the outputs compared (the top's pins for a
+         polyglot run, the chip's for a cut run). *)
       Option.iter
         (fun t ->
-          Polyglot_lockstep.Vcd_export.chip_frame ~outs:(robs @ rbus) t ~rst:false ~ui:y.Chip_case.ui
-            ~uio:(to_int !(Sim.in_port sim "uio_in")))
+          let outs =
+            match tpins with
+            | Some (_, tv) -> tv
+            | None -> robs @ rbus
+          in
+          Polyglot_lockstep.Vcd_export.chip_frame ~outs t ~rst:false ~ui:y.Chip_case.ui ~uio:uio_pins)
         vcd;
       let mismatch = List.find_opt (fun (name, v) -> List.assoc name robs <> v) mobs in
       (match mismatch with
@@ -188,13 +252,23 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
        | None when M.unwritten_fetches m <> [] ->
          let sm, a = List.hd (M.unwritten_fetches m) in
          result := Some (Fail { cycle = !k; port = unwritten_port; model = a; rtl = sm })
+       | None when dist > 2 && diffs <> [] ->
+         let name, cv, tvv = List.hd diffs in
+         result := Some (Fail { cycle = !k; port = "TOP_VS_CHIP:" ^ name; model = cv; rtl = tvv })
        | None ->
          let out_m = M.step m ~ui_in:y.Chip_case.ui ~uio_ext:y.Chip_case.uio in
          let mbus = M.bus_ports out_m in
          (match List.find_opt (fun (name, v) -> List.assoc name rbus <> v) mbus with
           | Some (name, v) ->
             result := Some (Fail { cycle = !k; port = name; model = v; rtl = List.assoc name rbus })
-          | None -> rtl_clock sim)));
+          | None ->
+            rtl_clock sim;
+            Option.iter
+              (fun ts ->
+                Sim.cycle_at_clock_edge ts;
+                Sim.cycle_after_clock_edge ts;
+                Sim.cycle_check ts)
+              tsim)));
     incr k
   done;
   Option.iter (fun t -> ignore (Polyglot_lockstep.Vcd_export.finish t)) vcd;
@@ -203,9 +277,6 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
   | None -> Pass { cycles = n }
 ;;
 
-(* Shrink a failing case: cut it after the failing cycle, then delete chunks of cycles while the
-   case still fails. Deleting cycles changes the pin sequence, but every sequence has a defined
-   result, so a smaller case is a valid case. *)
 (* The number of cycles of a case in which some enabled SM's fetch address is a never-written IMEM
    word, by the model alone (no RTL). Used to count the cases a generator produces (chip_cli
    unwritten). *)
