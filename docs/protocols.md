@@ -185,3 +185,11 @@ Failures go to the owning lane as a test name, a stimulus and the values seen, n
   (`eth_tx_wire`, the committed trace in `programs/eth_udp_tx/eth_udp_tx.trace`).
 - Contract notes: the CRC preset (`LCU_CRC` written before each frame) keeps the preamble out of the
   CRC without a `set lcu` mid-frame. This is a host rule, and [NOTES.md](../programs/eth_udp_tx/NOTES.md) gives the value.
+
+## 10. USB low-speed device (block 6)
+
+`programs/usb_dev` (usb_rx on SM0 and SM1, usb_tx on SM2) and `sw/host/usbdev.py`: a vendor-class,
+EP0-only USB 1.1 low-speed device. Details, cuts (EP1 and the keyboard are cut; PID check bits are
+not verified) and the FIFO formats are in `programs/usb_dev/NOTES.md`. Pins: D+ 4, D- 5, ARMED 8,
+TAG 9, constant 0 on 13. IRQ 2 means reply now. Replies start 141 to 150 cycles after the host EOP
+(bound: 80 to 260, USB 2.0 7.1.18.1). Tests: `sw/host/test/test_usbdev.py`.
