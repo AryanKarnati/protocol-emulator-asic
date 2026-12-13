@@ -147,7 +147,12 @@ def _decode_frames(tp, tm):
         try:
             start, body, end = ew.find_frame(tp[off:], tm[off:])
         except ValueError:
-            break
+            # A rise that is not a frame (a link pulse) has no SFD: skip to the next rise.
+            nxt = ew.first_rise(tp, off + ew.HALF + 1)  # at least one cycle of progress
+            if nxt is None:
+                break
+            off = nxt - ew.HALF
+            continue
         out.append((off + start, off + end, body))
         nxt = ew.first_rise(tp, off + end)
         if nxt is None:
@@ -167,10 +172,16 @@ def _check_frame_on_wire(body):
     return info
 
 
+def _budget(frames):
+    """Cycles for the wire tool to send these frames: a poll block (about 34k cycles) to start each
+    frame from idle, plus its stream and FCS at 6 cycles a bit, and some slack."""
+    return sum(40000 + (len(eth.stream(f)) + 4) * 8 * 6 for f in frames) + 40000
+
+
 def test_min_frame_on_the_wire(tmp_path):
     payload = b"min"  # 14 + 20 + 8 + 3 = 45 bytes, padded to 60, plus the 4-byte FCS = 64 on the wire
     fr = eth.frame(payload, src_mac=SRC_MAC, src_ip=SRC_IP, src_port=68, dst_port=67)
-    tp, tm, pushes = _run_wire(tmp_path, [fr], 4000)
+    tp, tm, pushes = _run_wire(tmp_path, [fr], _budget([fr]))
     frames = _decode_frames(tp, tm)
     assert len(frames) == 1
     start, end, body = frames[0]
@@ -186,7 +197,7 @@ def test_max_frame_on_the_wire(tmp_path):
     payload = bytes((i * 37 + 11) & 0xFF for i in range(1472))
     fr = eth.frame(payload, src_mac=SRC_MAC, src_ip=SRC_IP)
     assert len(fr) == 1514
-    tp, tm, _ = _run_wire(tmp_path, [fr], 80000)
+    tp, tm, _ = _run_wire(tmp_path, [fr], _budget([fr]))
     frames = _decode_frames(tp, tm)
     assert len(frames) == 1
     _, _, body = frames[0]
@@ -195,37 +206,65 @@ def test_max_frame_on_the_wire(tmp_path):
     assert info["payload"] == payload
 
 
+def test_queued_frame_starts_within_one_poll_block(tmp_path):
+    # Queued while the program is counting down: it must start at the next poll, not after a
+    # full link-pulse interval (the poll is every 33 x 1024 cycles, about 0.56 ms).
+    fr = eth.frame(b"poll", src_mac=SRC_MAC, src_ip=SRC_IP)
+    tp, tm, pushes = _run_wire(tmp_path, [fr], _budget([fr]))
+    frames = _decode_frames(tp, tm)
+    assert len(frames) == 1
+    assert pushes[0][0] == 0
+    assert frames[0][0] <= 36000, frames[0][0]
+
+
+def test_next_frame_queued_early_decodes_both_frames(tmp_path):
+    # Frames of 60, 61, 100 and 60 bytes, all queued before the first is out. 60, 100 and 60 are
+    # word-aligned streams (the autopull dummy case); 61 is not. Every frame must decode.
+    sizes = [18, 19, 58, 18]  # payloads: frames of 60, 61, 100 and 60 bytes
+    frames_in = [eth.frame(bytes(range(n)), src_mac=SRC_MAC, src_ip=SRC_IP) for n in sizes]
+    tp, tm, pushes = _run_wire(tmp_path, frames_in, _budget(frames_in))
+    decoded = _decode_frames(tp, tm)
+    assert len(decoded) == len(frames_in), [d[2][:8].hex() for d in decoded]
+    for (start, end, body), n in zip(decoded, sizes):
+        info = _check_frame_on_wire(body)
+        assert info["payload"][:n] == bytes(range(n))
+
+
 def test_back_to_back_frames_keep_the_interframe_gap(tmp_path):
     a = eth.frame(b"first", src_mac=SRC_MAC, src_ip=SRC_IP)
     b = eth.frame(b"second, back to back", src_mac=SRC_MAC, src_ip=SRC_IP)
-    tp, tm, pushes = _run_wire(tmp_path, [a, b], 12000)
+    tp, tm, pushes = _run_wire(tmp_path, [a, b], _budget([a, b]))
     frames = _decode_frames(tp, tm)
     assert len(frames) == 2
     for _, _, body in frames:
         _check_frame_on_wire(body)
     gap = frames[1][0] - frames[0][1]
-    # 96 bit times = 576 cycles (9.6 us). The program's gap is 583 cycles: the look between frames
-    # adds the rest. It must not be shorter than the minimum.
+    # The program idles for its 9.6 us gap, then polls for the next header. The gap between two
+    # frames is the poll latency, so it is 9.6 us or more and about one poll block.
     assert gap >= 576, gap
-    assert gap <= 600, gap
+    assert gap <= 40000, gap
 
 
-def test_tp_idle_and_link_pulses(tmp_path):
+def test_tp_idle_end_pulse_and_link_pulses(tmp_path):
     fr = eth.frame(b"pulses", src_mac=SRC_MAC, src_ip=SRC_IP)
     cycles = 2100000
     tp, tm, _ = _run_wire(tmp_path, [fr], cycles)
     frames = _decode_frames(tp, tm)
     assert len(frames) == 1
     _, end, _ = frames[0]
-    # After the frame: TP_IDL (both pair halves low) until the first link pulse.
-    nxt = [i for i in range(end, cycles) if tp[i] == 1]
-    assert nxt, "no link pulse after the frame"
-    first = nxt[0]
-    assert all(tp[i] == 0 and tm[i] == 0 for i in range(end, first))
+    # End of packet: TD+ positive for 18 cycles (300 ns after the last cell), TD- low. The
+    # secondary sources give 250 to 350 ns; the clause text is not in the repo.
+    assert all(tp[i] == 1 and tm[i] == 0 for i in range(end, end + 18))
+    # Then TP_IDL (both pair halves low) until the first normal link pulse.
+    runs = ew.link_pulses(tp, tm, end + 18, cycles)
+    assert runs, "no link pulse after the frame"
+    first = runs[0][0]
+    assert all(tp[i] == 0 and tm[i] == 0 for i in range(end + 18, first))
+    # The first link pulse is at least 9.6 us (576 cycles) after the end of the packet.
+    assert first - (end + 18) >= 576, first - end
     # Pulse width: TD+ high, TD- low, 6 cycles = 100 ns (IEEE 802.3 clause 14, normal link pulse).
-    runs = ew.link_pulses(tp, tm, first, cycles)
-    width_ok = [w for (_, w, mneg) in runs if mneg == 0]
-    assert width_ok and all(w == 6 for w in width_ok[:3]), runs[:3]
+    widths = [w for (_, w, mneg) in runs if mneg == 0]
+    assert widths and all(w == 6 for w in widths[:3]), runs[:3]
     # Interval between pulses: 16 ms nominal, +-8 ms (clause 14). The program gives about 16.9 ms.
     starts = [s for (s, _, _) in runs]
     interval = starts[1] - starts[0]
@@ -235,7 +274,7 @@ def test_tp_idle_and_link_pulses(tmp_path):
 
 def test_manchester_cells_and_differential_pair(tmp_path):
     fr = eth.frame(b"cells", src_mac=SRC_MAC, src_ip=SRC_IP)
-    tp, tm, _ = _run_wire(tmp_path, [fr], 4000)
+    tp, tm, _ = _run_wire(tmp_path, [fr], _budget([fr]))
     frames = _decode_frames(tp, tm)
     start, end, _ = frames[0]
     # Every half-cell is exactly 3 cycles: every transition of TD+ lies on one 3-cycle grid. The
@@ -255,10 +294,10 @@ PGSIM = os.path.join(REPO, "_build", "default", "sw", "pgsim", "cli", "pgsim_cli
 PROG_JSON = os.path.join(REPO, "programs", "eth_udp_tx", "eth_udp_tx.json")
 
 
-def _link_run(sck_half, join, mode, payload_len):
+def _link_run(sck_half, join, mode, payload_len, cs_gap=4):
     import polyglot as pg
 
-    t = pg.SimTransport(pgsim=PGSIM, lcu=True, loop=False, sck_half=sck_half)
+    t = pg.SimTransport(pgsim=PGSIM, lcu=True, loop=False, sck_half=sck_half, cs_gap=cs_gap)
     try:
         chip = pg.Chip(t)
         loaded = chip.load(open(PROG_JSON).read(), page=0, offset=0)
@@ -297,3 +336,107 @@ def test_link_cannot_sustain_10mbit_at_10mhz():
 @pytest.mark.skipif(not os.path.exists(PGSIM), reason="build pgsim first (dune build --root .)")
 def test_one_word_per_put_cannot_sustain_10mbit_even_at_15mhz():
     assert _link_run(sck_half=2, join=True, mode="put", payload_len=18) is True
+
+
+@pytest.mark.skipif(not os.path.exists(PGSIM), reason="build pgsim first (dune build --root .)")
+def test_burst_margin_at_1514_bytes_is_cs_gap_18():
+    # The measured margin of the 15 MHz, 8-word joined, burst path at a full frame: the chip-select
+    # gap between link transactions may grow to 18 cycles without an underrun, and 19 underruns.
+    assert _link_run(sck_half=2, join=True, mode="burst", payload_len=1472, cs_gap=18) is False
+    assert _link_run(sck_half=2, join=True, mode="burst", payload_len=1472, cs_gap=19) is True
+
+
+class _FakeSm(object):
+    """A state machine stand-in: the TX FIFO is always empty, so every top-up is ready at once."""
+
+    def __init__(self, events):
+        self.n = 0
+        self.events = events  # the chip's log, so puts and bursts are in order
+
+    def put(self, w):
+        self.events.append(("put", w))
+
+    def tx_fifo(self):
+        return 0
+
+    def clear_txstall(self):
+        pass
+
+    def txstall(self):
+        return False
+
+    def active(self, v):
+        self.events.append(("active", v))
+
+
+class _FakeChip(object):
+    """Records the host's writes. The done IRQ reads 0 for the first `busy` polls, then 1."""
+
+    def __init__(self, busy):
+        self.busy = busy
+        self.polls = 0
+        self.events = []
+
+    def lcu_write_crc(self, n, v):
+        self.events.append(("preset", v))
+
+    def write(self, addr, words, fixed=False):
+        self.events.append(("burst", list(words)))
+
+    def irq(self):
+        self.polls += 1
+        return 1 if self.polls > self.busy else 0
+
+    def irq_clear(self, mask):
+        self.events.append(("irq_clear", mask))
+
+
+@pytest.mark.parametrize("mode", ["put", "burst"])
+def test_next_preset_waits_for_the_done_irq(mode):
+    # The second frame's LCU_CRC preset must come after the first frame's done IRQ has been seen
+    # and cleared, so it can never land inside the first frame's CRC.
+    import polyglot as pg  # noqa: F401  (send and burst_send import it)
+
+    chip = _FakeChip(busy=3)
+    sm = _FakeSm(chip.events)
+    f1 = eth.frame(b"one", src_mac=SRC_MAC, src_ip=SRC_IP)
+    f2 = eth.frame(b"two", src_mac=SRC_MAC, src_ip=SRC_IP)
+    send = eth.send if mode == "put" else eth.burst_send
+    send(chip, sm, f1)
+    assert [e for e in chip.events if e[0] == "preset"] == [("preset", eth.PREAMBLE_CRC_PRESET)]
+    assert chip.polls == 0  # nothing to wait for before the first frame
+    send(chip, sm, f2)
+    kinds = [e[0] for e in chip.events]
+    presets = [i for i, k in enumerate(kinds) if k == "preset"]
+    irq_clear = kinds.index("irq_clear")
+    # Every write of the first frame comes before the second frame's preset; the IRQ is cleared
+    # after the first frame's last write and before the second preset.
+    f1_writes = [i for i, k in enumerate(kinds[: presets[1]]) if k in ("put", "burst")]
+    assert f1_writes and max(f1_writes) < irq_clear < presets[1]
+    assert chip.polls > 3  # the second send polled the IRQ until it was set
+
+
+def test_host_loader_applies_mov_status_of_the_program():
+    # The host loader sets EXECCTRL STATUS_SEL and STATUS_N from the program's movStatus. The
+    # program's poll (`mov x, status`) depends on it: STATUS_N 1 with TX level selects "FIFO empty".
+    import json
+
+    import polyglot as pg
+
+    prog = pg.program_from_pgasm_json(json.load(open(PROG_JSON))["programs"][0])
+    assert prog.status_sel == 0  # TX level
+    assert prog.status_n == 1  # less than 1 word
+
+
+def test_tx_words_adds_the_autopull_dummy_only_for_word_aligned_streams():
+    # Stream bits a multiple of 32 (a whole number of words) get one dummy word after the stream;
+    # the program's last bit autopulls it. Other lengths get none.
+    aligned = eth.frame(b"x" * 18, src_mac=SRC_MAC, src_ip=SRC_IP)  # 60 bytes: 68-byte stream
+    unaligned = eth.frame(b"x" * 19, src_mac=SRC_MAC, src_ip=SRC_IP)  # 61 bytes: 69-byte stream
+    assert (len(eth.stream(aligned)) * 8) % 32 == 0
+    assert (len(eth.stream(unaligned)) * 8) % 32 != 0
+    wa = eth.tx_words(aligned)
+    wu = eth.tx_words(unaligned)
+    assert wa[-1] == 0
+    assert len(wa) == 1 + (len(eth.stream(aligned)) + 3) // 4 + 1
+    assert len(wu) == 1 + (len(eth.stream(unaligned)) + 3) // 4

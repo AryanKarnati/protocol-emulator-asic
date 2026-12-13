@@ -1,91 +1,114 @@
-# eth_udp_tx: 10BASE-T transmitter for UDP over IPv4 broadcast (own program, block 6)
+# eth_udp_tx: 10BASE-T transmitter for UDP over IPv4 broadcast (block 6)
 
 One SM transmits Ethernet II frames at 10 Mbit/s on a differential pair, with the Manchester
-encoding, the CRC-32 and the differential output from the LCU, and idles with normal link pulses.
-The host builds the frame (`sw/host/ethernet.py`) and streams it through the TX FIFO. Contract:
-[docs/lcu.md](../../docs/lcu.md) (the Manchester transmitter, DIFF, CRC-32) and
-[docs/protocols.md](../../docs/protocols.md) §3 (the protocol entry).
+encoding, the CRC-32 and the differential output from the LCU. Between frames it sends normal link
+pulses and polls the TX FIFO for the next frame. The host builds the frame (`sw/host/ethernet.py`)
+and streams it through the TX FIFO. Contract: [docs/lcu.md](../../docs/lcu.md) (Manchester, DIFF,
+CRC-32, CLR) and [docs/protocols.md](../../docs/protocols.md) §9.
 
 ## Files
 
 - `eth_udp_tx.pio`: the program. `eth_udp_tx.json`: the pgasm output (checked by `dune test`).
 - `eth_udp_tx.trace`: the TD+/TD- wire of one 69-byte frame, cycle by cycle, from pgsim. Made by
-  `sw/pgsim/test/eth_tx_wire.exe` and diffed by `dune test`.
+  `sw/pgsim/test/eth_tx_wire.exe` (fixture `sw/pgsim/test/eth_udp_frames.txt`) and diffed by `dune test`.
 - `sw/host/ethernet.py`: frame builder, checksums, TX words, LCU_CRC preset, send functions.
-- `sw/host/test/test_eth_tx.py`: the frame and wire tests. `sw/host/test/eth_wire.py`: the decoder.
+- `sw/host/test/test_eth_tx.py`: the frame, host and wire tests. `sw/host/test/eth_wire.py`: the decoder.
+
+## Instruction count and IMEM
+
+32 instructions, all on page 0 (IMEM words 0 to 31 of the 64). The program is exactly one page: a
+PIO jump is 5 bits, so the program cannot span two pages. Layout:
+
+| Address | Code | Role |
+| --- | --- | --- |
+| 0 to 1 | `set pindirs`, `set lcu` | init; the fall-through from the end of a frame lands here |
+| 2 to 14 | link pulse, countdown, poll | idle: NLP every 30 poll blocks; `mov x, status` polls the TX FIFO |
+| 15 to 31 | `pull`, header, stream bits, FCS, end pulse, done IRQ, gap | one frame |
 
 ## Algorithm
 
-Wire (one 100 ns bit cell, 6 cycles at 60 MHz, 3 cycles per half):
+Wire (one 100 ns bit cell, 6 cycles at 60 MHz, 3 per half):
 
 - Manchester per IEEE 802.3, the LCU's MANCH_INV 0 convention: a 1 is low then high at mid-cell,
   a 0 is high then low. Bits go out LSB first in each byte. Pin 7 is the complement of pin 6
-  (TX_DIFF), so the pair is always differential while a frame is sent.
+  (TX_DIFF), so the pair is differential while a frame is sent.
 - Stream: 7 bytes 0x55, the SFD 0xD5, then the frame from the destination MAC to the end of the
-  payload, with the minimum padding to 60 bytes. The program appends the FCS: the complement of the
-  CRC-32 (zlib's `crc32` of the frame, sent LSB first).
-- Idle (TP_IDL): both pair halves low (`set pins`, which bypasses the LCU). A normal link pulse is
-  TD+ high and TD- low for 6 cycles (100 ns), once every countdown of about 16.9 ms.
-- Between frames: TP_IDL for 583 cycles (9.72 µs), then the next look at the FIFO.
+  payload, with the minimum padding to 60 bytes. The LCU appends the FCS: `mov osr, ~crc`, then 32
+  bits, sent LSB first. The FCS is the complement of the reflected CRC-32 (zlib `crc32`).
+- End of packet: after the last FCS cell, TD+ is positive for 18 cycles (300 ns), then TP_IDL (both
+  halves low). The 300 ns value is from secondary sources (Pico-10BASE-T style bit-banged
+  transmitters, recalled, not fetched in this session); the clause text is not in the repo.
+- Done IRQ: `irq set 0` after the pulse, at address 29. The host waits for flag 0 before it writes
+  the next frame's preset (see "Host protocol").
+- Gap: after the done IRQ, `set y, 16 [31]` (32 cycles) and the loop `jmp y-- gap [31]` (17
+  passes of 32 cycles, 544 cycles), then the fall-through through addresses 0 and 1 (`set pindirs`,
+  `set lcu`, 2 cycles) into the poll loop. The first link pulse comes 580 cycles (9.7 µs) after
+  the end pulse. `set y, 16` is the smallest value that keeps that first NLP at least 576 cycles
+  (9.6 µs) after the pulse: `set y, 15` gives 548 cycles.
+- Idle: `set pins, 1 [5]` and `set pins, 0` make the NLP (TD+ high, TD- low, 6 cycles, 100 ns).
+  Then the countdown: 30 poll blocks, each 33 x 1024 cycles (33,8xx cycles, 0.56 ms). After each
+  block the program reads `mov x, status` (TX FIFO empty, from `.mov_status txfifo < 1`). If a
+  header is waiting it jumps to the frame. The NLP interval is 1,014,909 cycles (16.9 ms).
+- Frame latency: a frame queued during idle starts at the next poll, measured at 33,841 cycles
+  (0.56 ms) after the push in the wire harness. The test bound is 36,000.
 
-CRC. The CRC runs over the whole stream, preamble and SFD included. The host presets `LCU_CRC`
-before each frame to the value that makes the CRC equal its initial value after the 64 preamble
-bits (`ethernet.PREAMBLE_CRC_PRESET`, 0x26b6a4c8 for this preamble). Then the preamble and SFD have
-no effect on the CRC, which is the same as CRC_EN off for them, and no `set lcu` is needed in the
-middle of the frame. A `set lcu` there would cost a cycle and stretch one half-bit by 16.7 ns.
-The preset must be written before each frame, because the FCS bits go through the CRC too.
+Bit timing: a bit slot is `out pins,1 [2]` (first half, peeks), `out pins,1` (second half,
+consumes and feeds the CRC) and `jmp y-- … [1]` (2 cycles). The last stream bit is straight-line
+code so that `mov osr, ~crc` fits in its second half without stretching a cell.
 
-Program flow: `look` pulls a header (`pull noblock`, and the FIFO's "empty" is X = all ones). If there
-is one, the frame goes out: one bit loop over the stream (all bits but the last), the last bit as
-straight-line code, `mov osr, ~crc`, and the FCS loop, then TP_IDL and the 9.6 µs gap, then `look`
-again. With no frame, `idle` sends a link pulse and counts about 16.9 ms, in three nested loops
-(X, Y and ISR), then looks again. A frame queued during a countdown starts within one countdown, so
-the latency is up to about 16.9 ms.
+## Host protocol
 
-Bit timing: each bit is `out pins,1 [2]` (first half, peeks the OSR), `out pins,1` (second half,
-consumes and feeds the CRC) and `jmp y-- … [1]` (2 cycles). The jump's delay is what makes the
-slot 6 cycles. The last stream bit and the FCS start are straight-line code, so no half-bit is
-stretched at a boundary (an earlier version with a jump there lost the FCS, which the tests caught).
+`send()` and `burst_send()` do, for each frame:
+
+1. If the previous frame of this SM is in flight, wait for IRQ flag 0 (the program's done IRQ),
+   then clear it (`irq_clear(1)`).
+2. Write `LCU_CRC` = `PREAMBLE_CRC_PRESET` (0x26b6a4c8), so that the 64 preamble and SFD bits leave
+   the CRC at its initial value. This is the host-side rule that replaces CRC-off for the preamble
+   (functionally the same; no `set lcu` in the middle of the frame).
+3. Push the header and the stream words (`put` or fixed-address bursts), and return.
+
+So a frame's preset is never written while an earlier frame is still in its CRC. Queuing frame
+N+1 early is safe: its words wait in the FIFO, and the send waits for the done IRQ first.
+
+Why the handshake and not a program-side CRC reset: the CRC can be cleared only to all ones or all
+zeros (lcu.md, CRC_INIT), so a per-frame preset cannot come from the LCU. A CRC-off preamble with
+CRC_EN turned on after the SFD needs a counted boundary inside the frame (a second loop and a
+`set lcu` on bit 64, about 7 more instructions). With the polling countdown and the pulse and IRQ,
+that design needs about 40 instructions, over the 32-word page. So the host waits for the done IRQ.
 
 ## FIFO format
 
 The TX FIFO takes one header word, then the stream packed 4 bytes per word, first byte in [7:0]:
 
-1. Header: the stream bits minus 2, as one 32-bit word (`len(stream) * 8 - 2`). The program's
-   last stream bit is straight-line code, so the loop runs for all but the last bit.
+1. Header: the stream bits minus 2. The program's loop runs for all but the last stream bit, and
+   the last bit is straight-line code.
 2. The stream words: the 8 preamble and SFD bytes (`0x55555555`, `0xD5555555`, …), then the frame
    bytes. A partial last word is zero-padded and its unused bits are never sent.
+3. A dummy word (0) when the stream is a whole number of words (stream bits divisible by 32). The
+   last stream bit exhausts the OSR, and the autopull that goes with it takes the next FIFO word
+   before `mov osr, ~crc` discards it. If the next frame's header were already in the FIFO, that
+   word would be the header and the next frame would lose its preamble (the checker's case: two
+   60-byte frames queued in one FIFO line). The host never queues the next frame before the done
+   IRQ, so at that boundary the FIFO is empty. The pgsim model then decodes aligned frames without
+   the dummy too (no stall was seen). The dummy is kept so the boundary autopull always finds a
+   word, whatever the RTL does on an empty FIFO. It costs one word per word-aligned frame.
 
-The FCS is not pushed. The program adds it. The host writes LCU_CRC before the header.
-
-RX FIFO: unused. The program reads nothing back.
+RX FIFO: unused by the program. The host reads flag 0 of the IRQ register, not the RX FIFO.
 
 ## Pins
 
 | Signal | Program pin | Pad | Use |
 | --- | --- | --- | --- |
-| TD+ | 6 | `uio[6]` | OUT_BASE; `set pins` for TP_IDL and link pulses |
-| TD- | 7 | `uio[7]` | OUT_BASE + 1 with TX_DIFF (the complement of TD+); `set pins` for link pulses |
+| TD+ | 6 | `uio[6]` | OUT_BASE; `set pins` for the end pulse, the NLP and TP_IDL |
+| TD- | 7 | `uio[7]` | OUT_BASE + 1 with TX_DIFF (the complement of TD+); `set pins` for NLP and TP_IDL |
 
-Pins 6 and 7 are free in the protocols.md table, and they are not the USB pair (`uio[4]`, `uio[5]`).
-Pins 6 and 7 need an external transformer and resistor network (Pico-10BASE-T style, DESIGN §14).
-The SM config: OUT_BASE 6, OUT_COUNT 1, TX_DIFF 1, SET_BASE 6, SET_COUNT 2, autopull at 32 bits,
-clkdiv 1.0, `set pindirs, 3` at start.
+Pins 6 and 7 are free in the protocols.md table, and they are not the USB pair (`uio[4]`,
+`uio[5]`). They need an external transformer and resistor network (DESIGN §14).
 
-## IMEM use
+## Host-link rate: what the link must sustain
 
-32 instructions (one page). The second page of the 64-word IMEM is free.
-
-## Host-link rate needed, and measured
-
-The wire takes 192 cycles (3.2 µs) per 32-bit word. The link must deliver each word in less time
-than that, on average over a frame, and the FIFO must never run dry. A frame of N stream bytes
-needs N/4 words after the header.
-
-Measured with the library on `pgsim chip-serve --lcu` (SCK at 15 MHz = `sck_half` 2, and at 10 MHz
-= `sck_half` 3, cs setup and gap 4), TX FIFO joined to 8 words or not, feeding one frame. The
-criterion is TXSTALL (an underrun sets it, and it stays set). The sizes are the stream bytes
-without FCS:
+Within a frame the link must keep the FIFO fed: the wire takes 192 cycles per 32-bit word. Measured
+on `pgsim chip-serve --lcu` (TXSTALL = underrun):
 
 | Feed | SCK | FIFO | 60 B | 128 B | 256 B | 512 B | 1514 B |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -94,49 +117,54 @@ without FCS:
 | bursts (`burst_send`) | 15 MHz | 8 | pass | pass | pass | pass | pass |
 | bursts (`burst_send`) | 10 MHz | 8 | underrun | underrun | underrun | underrun | underrun |
 
-The 15 MHz joined-FIFO burst case passes with the feed-to-wire time ratio at 1.02 for 1514 bytes,
-so the margin is about 2%. The link needs SCK of 15 MHz, the maximum the 60 MHz chip accepts
-(DESIGN §6), with the TX FIFO joined and bursts of at least 4 words. At 10 MHz it cannot sustain
-10 Mbit/s for any frame size: each top-up is two link transactions (the level read and the burst
-write), and at 10 MHz their cost is more than the 192 cycles per word the wire takes.
+Margin at 1514 bytes, 15 MHz, 8-word joined FIFO, bursts: `cs_gap` (chip-select gap) up to 18 cycles
+passes and 19 underruns (the test `test_burst_margin_at_1514_bytes_is_cs_gap_18`). The nominal
+`cs_gap` is 4.
 
-So at 10 Mbit/s the host can stream every frame size from 60 to 1514 bytes, but only over a 15 MHz
-link with the 8-word FIFO joined. Single-word puts never keep up, at any SCK. The 15 MHz numbers
-are from the model's link timing, not from a board.
+Between frames the link is not the limit. The program starts the next frame only after the done IRQ
+and a poll, so the gap between frames is about 34,400 cycles (0.57 ms) with a host that answers at
+once (measured in the wire harness). A 1518-byte frame takes 73,056 cycles (1.22 ms) on the wire.
+So with this design a stream of full frames uses about 68% of the 10 Mbit/s line, and small frames
+much less. 10 Mbit/s on back-to-back frames would need the preset race removed, which the 32-word
+page does not allow (see above).
 
 ## Limits
 
 - Transmit only. The 10BASE-T receiver is not here (DESIGN §14, Tier 2).
-- Frames: 60 to 1514 bytes without FCS (the 1518-byte frame with FCS). Longer frames are not sent.
-- Idle frames are queued and started within one countdown (up to about 16.9 ms).
-- The link pulse interval is 16.9 ms, and it is 16 ms ± 8 ms as clause 14 asks. The first pulse
-  after a frame comes 9.7 µs after the frame, because the program goes straight to idle.
-- The IFG is 583 cycles, 9.72 µs, not 9.6 µs: the 7 extra cycles are the look between frames. That
-  is longer than the minimum, which is allowed.
-- No collision handling and no carrier sense: a single transmitter.
-- The TD pair output is a digital pair. The analogue front end (the transformer, the resistors and
-  the 2.5 V swing) is the board's job, and is not checked here.
-- The TP_IDL is differential zero (both pins low), and link pulses are TD+ high for 100 ns with TD-
-  low. Both are as the program drives them; clause 14 text is not in this repo (see below).
+- Frames: 60 to 1514 bytes without FCS (a 1518-byte frame with FCS). Payload at most 1472 bytes.
+- The back-to-back gap of earlier versions (583 cycles, 97.2 bit times, with the host's preset in the
+  gap) is gone: the handshake and the poll set the gap now.
+- Frames sent back to back are not 9.6 µs apart: the IFG is the done IRQ, the host's answer, and a
+  poll (about 0.57 ms with the host answering at once). The IFG is always at least 9.6 µs.
+- A frame queued while idle starts at the next poll, up to 0.56 ms later.
+- No collision handling, no carrier sense: a single transmitter.
+- The analogue front end (transformer, resistors, 2.5 V swing) is the board's job and is not checked
+  here.
 
-## Standards (802.3 clause 14, and clause 4)
+## Standards (802.3 clause 14, clause 4)
 
-The program uses these values. The clause text itself is not in this repository, so the subclause
-numbers and the exact polarity wording are from memory, and must be checked against the standard
-before the board demo:
+The program and the tests use these values. The clause text is not in this repository, so the
+subclause numbers and the exact polarity wording are from memory and must be checked against the
+standard before any board demo:
 
-- Manchester polarity: the LCU's MANCH_INV 0 (IEEE 802.3), a 1 is low then high (clause 14, data
-  encoding; the LCU contract, docs/lcu.md §10.1, says so).
+- Manchester polarity: the LCU's MANCH_INV 0 (IEEE 802.3): a 1 is low then high (clause 14, data
+  encoding; docs/lcu.md §10.1).
 - Bit time 100 ns (10 Mbit/s).
 - Normal link pulse: 100 ns wide, every 16 ms ± 8 ms (clause 14, link integrity test).
 - Interframe gap: 96 bit times, 9.6 µs (clause 4).
-- Minimum frame: 64 bytes including the FCS, so 60 bytes plus the FCS (clause 3).
+- Minimum frame: 64 bytes including the FCS (clause 3).
+- End of packet: TD+ positive for about 250 to 350 ns after the last cell, then TP_IDL. From
+  secondary sources (Pico-10BASE-T style transmitters), recalled, not fetched here. Program value 18
+  cycles (300 ns).
 
 ## Tests
 
-- `dune test`: the pgasm JSON matches `eth_udp_tx.json`; the wire trace of one frame matches
+- `dune test`: the pgasm JSON matches `eth_udp_tx.json`; the wire trace of the fixture frame matches
   `eth_udp_tx.trace`.
-- `sw/host/test/test_eth_tx.py`: the frame builder (checksum vectors, padding, layout, TX words,
-  the LCU_CRC preset), and on the wire (pgsim, decoded by `eth_wire.py`): the minimum and maximum
-  frames, back-to-back frames with the gap, TP_IDL and the link pulse width and interval, the
-  Manchester cell grid and the differential pair. Also the host-link results above.
+- `sw/host/test/test_eth_tx.py`: the frame builder (checksum vectors, padding, layout, TX words and
+  the autopull dummy, the LCU_CRC preset), the host IRQ handshake (fake chip, `put` and burst), and
+  the movStatus fields from the host loader. On the wire (pgsim, decoded by `eth_wire.py`): the
+  minimum and maximum frames, frames queued during idle (start within one poll), four frames queued
+  together (60, 61, 100, 60 bytes: word-aligned and not), back-to-back gap (≥ 576 and about one
+  poll), end pulse and link pulses (width, interval, first NLP at least 9.6 µs after the pulse),
+  Manchester cell grid and differential pair, and the link results above.
