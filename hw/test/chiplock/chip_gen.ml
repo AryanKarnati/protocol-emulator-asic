@@ -1303,8 +1303,39 @@ module Directed = struct
     finish b ~num_sms ~imem_depth
   ;;
 
+  (* Reset with CS_N low (chip.md 6.6: a frame in progress at reset is defined by 6.1 and 6.2). A
+     write frame is cut by two rst_n-low cycles with CS_N low and SCK/MOSI in the frame; the bits
+     go on after the release, and a second write follows the frame's gap. Both the model and the
+     RTL reset in the reset cycles, so the frame continuation must agree. *)
+  let reset_in_frame ~num_sms ~imem_depth : Chip_case.t =
+    let b = start () in
+    let emit_rst b ~csn ~mosi ~sck =
+      b.buf <- { ui = (csn lsl 7) lor (mosi lsl 6) lor (sck lsl 5); uio = 0; rst = true } :: b.buf
+    in
+    let bits = Array.concat [ Array.make 8 0; addr_bits 0x204; word_bits 0x0C40_0000 ] in
+    let n = Array.length bits in
+    for _ = 1 to 4 do emit b ~csn:0 ~mosi:bits.(0) ~sck:0 done;
+    Array.iteri
+      (fun j bit ->
+        if j = 12
+        then
+          for _ = 1 to 2 do
+            emit_rst b ~csn:0 ~mosi:1 ~sck:1
+          done;
+        for _ = 1 to 3 do emit b ~csn:0 ~mosi:bit ~sck:1 done;
+        let next = if j + 1 < n then bits.(j + 1) else 0 in
+        for _ = 1 to 3 do emit b ~csn:0 ~mosi:next ~sck:0 done)
+      bits;
+    for _ = 1 to 4 do emit b ~csn:1 ~mosi:0 ~sck:0 done;
+    write b 0x204 0x0C40_0000;
+    idle b 8;
+    read b 0x204;
+    finish b ~num_sms ~imem_depth
+  ;;
+
   let all =
-    [ "pad_inv_all_bits", pad_inv_all_bits
+    [ "reset_in_frame", reset_in_frame
+    ; "pad_inv_all_bits", pad_inv_all_bits
     ; "halt_with_forced_wait", halt_with_forced_wait
     ; "bus_wrap_burst", bus_wrap_burst
     ; "hostirq_en_bits", hostirq_en_bits

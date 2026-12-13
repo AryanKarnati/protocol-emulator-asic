@@ -252,15 +252,9 @@ let pio_frame ?(outs = []) t (i : Ports.inputs) =
 let chip_frame ?(outs = []) t ~rst ~ui ~uio =
   let v = Array.copy t.last in
   v.(0) <- (if rst then 0 else 1);
-  (* A reset cycle drives CS_N high and SCK, MOSI low, with uio low (H-RST, chip.md 6.6), as the
-     lockstep's reset does; the pads of a run cycle are the case's. *)
-  if rst
-  then (
-    v.(1) <- 0x80;
-    v.(2) <- 0)
-  else (
-    v.(1) <- ui;
-    v.(2) <- uio);
+  (* The pads are the cycle's own, in reset or not: a reset record of a case carries its pads. *)
+  v.(1) <- ui;
+  v.(2) <- uio;
   Array.blit v 0 t.last 0 t.n_in;
   frame t (full_values t v outs)
 ;;

@@ -36,24 +36,27 @@ let rtl_create ~cut ~lcu ~num_sms ~imem_depth =
   sim
 ;;
 
-(* A reset of the RTL. Earlier clocked resets drove rst_n low with the pads left as they were, so
-   CS_N was low (ui_in 0 at run start): that broke H-RST, and the RTL then showed MISO (uo_out[7])
-   = 1 where the model reads 0 (uo_out 0x80 vs 0x0). With CS_N high during the clocked reset the
-   mismatch is gone. *)
-let rtl_reset sim =
+(* One clocked cycle with rst_n low and the pads of the case's reset record (chip.md 6.6). The
+   model resets in the same cycle (the run loop), so both leave reset on the same edge. The
+   earlier 0x80-vs-0x0 MISO mismatch came from a reset with CS_N low and stale pads (H-RST broken);
+   the reset records of a case now carry their own pads. *)
+let rtl_reset_cycle sim ~ui ~uio =
+  set sim "rst_n" 1 0;
+  set sim "ui_in" 8 ui;
+  set sim "uio_in" 8 uio;
+  Sim.cycle_before_clock_edge sim;
+  Sim.cycle_at_clock_edge sim;
+  Sim.cycle_after_clock_edge sim;
+  Sim.cycle_check sim
+;;
+
+(* The run-start reset: Sim.reset, then two clocked rst_n-low cycles with CS_N high, SCK and MOSI
+   low, then rst_n released (H-RST). *)
+let rtl_start_reset sim =
   Sim.reset sim;
   Sim.cycle_check sim;
-  (* Two clocked rst_n-low cycles with the pads at the reset levels of H-RST (chip.md 6.6): CS_N
-     high, SCK and MOSI low. The model resets at the same point (the case's reset entry), so
-     the RTL state after the cycles is the model's reset state. *)
   for _ = 1 to 2 do
-    set sim "rst_n" 1 0;
-    set sim "ui_in" 8 0x80;
-    set sim "uio_in" 8 0;
-    Sim.cycle_before_clock_edge sim;
-    Sim.cycle_at_clock_edge sim;
-    Sim.cycle_after_clock_edge sim;
-    Sim.cycle_check sim
+    rtl_reset_cycle sim ~ui:0x80 ~uio:0
   done;
   set sim "rst_n" 1 1
 ;;
@@ -151,18 +154,18 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
       ~config ~outputs:chip_output_ports
   in
   (* Reset frames: the outputs are read in the reset state, not compared. *)
-  let reset_frames () =
+  let reset_frame ~ui ~uio =
     Option.iter
       (fun t ->
         let outs = List.map (fun (n, _) -> n, out sim n) chip_output_ports in
-        Polyglot_lockstep.Vcd_export.chip_frame ~outs t ~rst:true ~ui:0 ~uio:0;
-        Polyglot_lockstep.Vcd_export.chip_frame ~outs t ~rst:true ~ui:0 ~uio:0)
+        Polyglot_lockstep.Vcd_export.chip_frame ~outs t ~rst:true ~ui ~uio)
       vcd
   in
   (* The run starts from reset, as the file does: the cases' own reset cycles come on top. *)
   M.reset m;
-  rtl_reset sim;
-  reset_frames ();
+  rtl_start_reset sim;
+  reset_frame ~ui:0x80 ~uio:0;
+  reset_frame ~ui:0x80 ~uio:0;
   let n = Array.length c.Chip_case.cycles in
   let result = ref None in
   let k = ref 0 in
@@ -170,9 +173,10 @@ let run ?(model = chip_model) ?(cut = false) (c : Chip_case.t) : outcome =
     let y = c.Chip_case.cycles.(!k) in
     if y.Chip_case.rst
     then (
+      (* Model and RTL reset in the same cycle: rst_n low with the record's pads. *)
       M.reset m;
-      rtl_reset sim;
-      reset_frames ())
+      rtl_reset_cycle sim ~ui:y.Chip_case.ui ~uio:y.Chip_case.uio;
+      reset_frame ~ui:y.Chip_case.ui ~uio:y.Chip_case.uio)
     else (
       let mobs = M.observe m in
       rtl_drive sim ~ui:y.Chip_case.ui ~uio:y.Chip_case.uio;
