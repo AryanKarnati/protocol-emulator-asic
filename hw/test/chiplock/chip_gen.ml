@@ -64,6 +64,8 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
   let r32 () = (rint 0x10000 lsl 16) lor rint 0x10000 in
   let chance p = Random.State.float st 1.0 < p in
   let buf = ref [] in
+  (* Mid-frame resets are injected by [frame] unless this is off (see clean_write). *)
+  let rst_allowed = ref true in
   let len () = List.length !buf in
   let probes = ref [] in
   let probe sm kind = probes := { at = len (); sm; kind } :: !probes in
@@ -75,6 +77,12 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
   let rst_cycles n =
     for _ = 1 to n do
       emit ~csn:1 ~mosi:0 ~sck:0 ~rst:true
+    done
+  in
+  (* CS_N high, SCK and MOSI low, out of reset: the idle cycles H-RST asks for after a reset. *)
+  let idle n =
+    for _ = 1 to n do
+      emit ~csn:1 ~mosi:0 ~sck:0 ~rst:false
     done
   in
   (* One frame of [bits] (MSB first). SCK high and low phases are [hi] and [lo] cycles, equal in most
@@ -91,9 +99,13 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       let sck = if breach = Sck_rise_at_start && k = 1 then 1 else 0 in
       emit ~csn:0 ~mosi:first ~sck ~rst:false
     done;
+    (* A reset in the frame (rare): the frame is cut after [cut] bits, then reset with CS_N high
+       and four idle CS_N-high cycles (H-RST, chip.md 6.6). *)
+    let n0 = Array.length bits in
+    let abort = !rst_allowed && chance (0.0003 *. float_of_int n0) in
+    let cut = if abort then rint (max 1 n0) else n0 in
     Array.iteri
       (fun j b ->
-        if chance 0.0003 then rst_cycles (1 + rint 2);
         (* High phase: the rise is in the first cycle. *)
         for c = 0 to hi - 1 do
           let mosi = if breach = Mosi_at_rise && j = n / 2 && c = 0 then 1 - b else b in
@@ -105,7 +117,11 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
         for _ = 1 to lo do
           emit ~csn:0 ~mosi:next ~sck:0 ~rst:false
         done)
-      bits;
+      (Array.sub bits 0 cut);
+    if abort
+    then (
+      rst_cycles (1 + rint 2);
+      idle 4);
     (* Gap: CS_N high. SCK is high in the first gap cycle for the END breach, and random in the
        gap for the SCK-in-gap breach. *)
     for k = 1 to gap do
@@ -154,7 +170,12 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
   in
   (* An IMEM image word written without a protocol breach: a breached frame drops the write, and
      the word would stay undefined (chip.md 10). Breaches stay in the run's own traffic. *)
-  let clean_write addr data = write_words ~fixed:(chance 0.3) addr [ legal addr data ] in
+  let clean_write addr data =
+    (* No mid-frame reset: a reset drops the frame, and IMEM keeps its old word (chip.md 10). *)
+    rst_allowed := false;
+    write_words ~fixed:(chance 0.3) addr [ legal addr data ];
+    rst_allowed := true
+  in
   (* A read of [n] words from [addr], with [cut] bits removed from the end (a frame that ends
      before a commit, chip.md 6.4). *)
   let read_op ?(cut = 0) ~fixed addr n =
@@ -394,6 +415,9 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
   in
   (* Prefix: a legal program most of the time, an IMEM image otherwise, configurations and
      enables, as a host sets up a run. *)
+  (* The run starts from reset (the lockstep resets first), so four idle CS_N-high cycles follow
+     it before the first frame (H-RST). *)
+  idle 4;
   if chance 0.7
   then load_program (rint 1_000_000)
   else (
@@ -747,7 +771,9 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       ext_ui := rint 32;
       ext_uio := rint 256)
     else if r < 72 && chance 0.2
-    then rst_cycles (1 + rint 2)
+    then (
+      rst_cycles (1 + rint 2);
+      idle 4)
     else if r < 74
     then pin14_op ()
     else if r < 76
@@ -1046,8 +1072,15 @@ module Directed = struct
   ;;
 
   let idle b n = for _ = 1 to n do emit b ~csn:1 ~mosi:0 ~sck:0 done
+  (* Every directed case starts after reset with four idle CS_N-high cycles (H-RST), then writes
+     every IMEM word of the depth (zeros included), so no SM fetches an undefined word. *)
   let finish b ~num_sms ~imem_depth : Chip_case.t =
-    { num_sms; imem_depth; lcu = false; cycles = Array.of_list (List.rev b.buf) }
+    let pre = { buf = []; ext_ui = 0; ext_uio = 0 } in
+    idle pre 4;
+    for k = 0 to imem_depth - 1 do
+      write pre (0x100 + (4 * k)) 0
+    done;
+    { num_sms; imem_depth; lcu = false; cycles = Array.of_list (List.rev pre.buf @ List.rev b.buf) }
   ;;
 
   let start () = { buf = []; ext_ui = 0; ext_uio = 0 }

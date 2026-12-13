@@ -36,13 +36,26 @@ let rtl_create ~cut ~lcu ~num_sms ~imem_depth =
   sim
 ;;
 
-(* A reset: Cyclesim.reset, the state at creation, with no clocked cycles. The model's reset is the
-   same instant reset. Two clocked cycles with rst_n low were tried and removed: the RTL then leaves
-   the MISO bit (uo_out[7]) set where the model reads 0, so the lockstep failed (a finding for the
-   chip reset, not resolved here). *)
+(* A reset of the RTL. Earlier clocked resets drove rst_n low with the pads left as they were, so
+   CS_N was low (ui_in 0 at run start): that broke H-RST, and the RTL then showed MISO (uo_out[7])
+   = 1 where the model reads 0 (uo_out 0x80 vs 0x0). With CS_N high during the clocked reset the
+   mismatch is gone. *)
 let rtl_reset sim =
   Sim.reset sim;
-  Sim.cycle_check sim
+  Sim.cycle_check sim;
+  (* Two clocked rst_n-low cycles with the pads at the reset levels of H-RST (chip.md 6.6): CS_N
+     high, SCK and MOSI low. The model resets at the same point (the case's reset entry), so
+     the RTL state after the cycles is the model's reset state. *)
+  for _ = 1 to 2 do
+    set sim "rst_n" 1 0;
+    set sim "ui_in" 8 0x80;
+    set sim "uio_in" 8 0;
+    Sim.cycle_before_clock_edge sim;
+    Sim.cycle_at_clock_edge sim;
+    Sim.cycle_after_clock_edge sim;
+    Sim.cycle_check sim
+  done;
+  set sim "rst_n" 1 1
 ;;
 
 (* Drive one cycle's pins and settle the outputs. uio_in follows the pad rule on the RTL's own
