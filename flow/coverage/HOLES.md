@@ -51,3 +51,10 @@ Hole points inside the LCU instances, by signal (instances in brackets):
 - The stimulus column is written from the contract sections cited. It is not yet tied to directed case names in Model-A's generators.
 - Line holes in sm and the LCU blocks above are not named from the contract. Both need a mapping from polyglot.v line numbers to named signals.
 - The 40 pio_block failing outputs from the earlier corpus are resolved (reset-state rule, commit 4854beb). They are no longer holes.
+
+## Reset windows in the corpus (what the reset rule tests)
+
+- 165 reset windows over the 66 files: 66 start-of-file windows (chip 6, pio_block 60) and 99 mid-file windows (chip 9, pio_block 90).
+- Only the 99 mid-file windows test asynchronous assertion against the synchronous reset path. The 66 start-of-file windows are trivial: the replay starts in reset and nothing is asserted mid-run.
+- Reference inside the window: the reference for non-zero-reset outputs is the first recorded cycle inside the window, after the falling edge, where the recorded zero-reset outputs are 0. Where no such cycle exists, the window is checked against the contract zeros only: 12 windows (chip 8 of 15, pio_block 4 of 150). Those windows still check the zero-reset outputs and MISO on every reset cycle.
+- Mismatches outside reset cycles: 0 in all 66 files.

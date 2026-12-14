@@ -32,6 +32,7 @@ Outputs in WORK:
   replay_summary.txt                   per-VCD status and cycle counts
 """
 import argparse
+import collections
 import glob
 import os
 import struct
@@ -140,6 +141,30 @@ def read_raw(path):
 CONTRACT_RESET = {'uo_out': 0, 'uio_out': 0, 'uio_oe': 0}
 
 
+SHIPPED = {'num_sms': '3', 'lcu': 'true', 'cut': 'true', 'imem_depth': '64'}
+
+
+def vcd_config(path):
+    """The build configuration from the VCD's $comment header (the model lane writes
+    "$comment build: suite=... num_sms=N lcu=B cut=B imem_depth=D ... $end"). Returns (key, dict), with
+    key None when the header has no build comment."""
+    with open(path, errors='replace') as f:
+        for i, line in enumerate(f):
+            if i > 60 or line.startswith('$enddefinitions'):
+                break
+            if line.startswith('$comment') and 'build:' in line:
+                body = line.split('build:', 1)[1].replace('$end', '')
+                kv = dict(t.split('=', 1) for t in body.split() if '=' in t)
+                who = kv.get('suite') or kv.get('dut') or '?'
+                key = ' '.join([who] + [f'{k}={kv[k]}' for k in ('num_sms', 'lcu', 'cut', 'imem_depth') if k in kv])
+                return key, kv
+    return None, {}
+
+
+def is_shipped(kv):
+    return all(kv.get(k) == v for k, v in SHIPPED.items())
+
+
 # Outputs that the contract resets to 0 (engine.md R0: pins_out, pins_oe, IRQ flags, FDEBUG, FIFO level 0 with
 # the FIFOs empty, PC 0; chip.md 9.2 pads with PAD_OD and PAD_INV reset to 0, HOSTIRQ_EN 0; chip.md 10 and 6.5:
 # MISO cleared). Matched by port name; a port that a model does not have is skipped.
@@ -158,8 +183,10 @@ def compare_outputs(stem, dump, prepended, outs, ins):
 
     Reset windows (rst_n-0 cycles). For the zero-reset outputs, the replay must be 0 on every rst_n-0
     cycle (contract), and uo_out[7] (MISO) must be 0. The recording shows the pre-reset value on the
-    falling cycle, so the reference is the first recorded cycle after the falling edge (within the window
-    or the first rst_n-1 cycle after it) where the recorded zero-reset outputs are all 0. For the other
+    falling cycle, so the reference is the first recorded cycle after the falling edge, inside the window,
+    where the recorded zero-reset outputs are all 0. Windows with no such cycle (every one-cycle window and
+    any window where the recording shows pre-reset values to its last cycle) are checked against the contract
+    zeros only. For the other
     outputs on reset cycles the replay must equal the recorded reference row, when there is one.
 
     The golden file has one row per replayed cycle; the driver's dump has the same rows with no header."""
@@ -207,10 +234,12 @@ def compare_outputs(stem, dump, prepended, outs, ins):
             c += 1
         b = c - 1
         stats['windows'] += 1
-        # reference: first recorded cycle after the falling edge (a+1 .. up to the first rst_n-1 cycle)
+        # reference: first recorded cycle after the falling edge, inside the window (a+1 .. b)
         # where the zero-reset outputs are all 0 in the recording
         ref = None
-        for r in range(a + 1, min(b + 1, rows - 1) + 1):
+        # the reference must lie inside the window: cycles a+1 .. b. A window with no such cycle is
+        # checked against the contract zeros only (stats unreferenced_windows).
+        for r in range(a + 1, b + 1):
             if all(rec(r, k) == 0 for k in zidx):
                 ref = r
                 break
@@ -273,9 +302,14 @@ def main():
     groups = {m: [] for m in models}
     cycles_total = {m: 0 for m in models}
     skipped, failed = [], []
+    config_skips = collections.Counter()
     for path in vcds:
         name = os.path.splitext(os.path.basename(path))[0]
         stem = os.path.join(work, 'stim', name)
+        key, kv = vcd_config(path)
+        if not is_shipped(kv):
+            config_skips[key or 'no build comment'] += 1
+            continue
         chosen = None
         for m in models:
             module, mclock = MODELS[m]
@@ -359,6 +393,14 @@ def main():
             if rc.returncode != 0:
                 sys.exit('verilator_coverage failed: ' + rc.stderr)
 
+    print(f'config gate: replaying shipped config {SHIPPED}')
+    for key, n in sorted(config_skips.items()):
+        print(f'skipped (config not shipped) {n} VCDs: {key}')
+    print(f'shipped-config VCDs selected: {len(vcds) - sum(config_skips.values())} of {len(vcds)}')
+    summary.insert(0, f'CONFIG-GATE shipped={SHIPPED} selected={len(vcds) - sum(config_skips.values())} '
+                      f'skipped={sum(config_skips.values())}')
+    for key, n in sorted(config_skips.items()):
+        summary.insert(1, f'CONFIG-SKIP {n} {key}')
     with open(os.path.join(work, 'replay_summary.txt'), 'w') as f:
         f.write('\n'.join(summary) + '\n')
     for m in models:
