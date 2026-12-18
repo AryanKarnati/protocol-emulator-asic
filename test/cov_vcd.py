@@ -11,7 +11,6 @@
 # Off by default: without COVERAGE_VCD=1 nothing is started and normal runs are unchanged.
 
 import os
-import sys
 from pathlib import Path
 
 import cocotb
@@ -72,11 +71,11 @@ def maybe_start(dut):
     """Start the recorder for the running test, when COVERAGE_VCD=1. Returns the task or None."""
     if not enabled():
         return None
-    name = _test_name()
+    module, name = _test_ident()  # called from the test's own stack, so both are the test's
     if name in _ACTIVE:
         return None
     _ACTIVE.add(name)
-    return cocotb.start_soon(_record(dut, name))
+    return cocotb.start_soon(_record(dut, name, module))
 
 
 def _sampled():
@@ -84,47 +83,81 @@ def _sampled():
     return SIGNALS + OUTPUTS
 
 
-async def _record(dut, name):
+BRIDGE_TESTS = set()  # test names that drove the library through host_bridge.run_on_host
+
+
+def mark_bridge():
+    """Called by host_bridge when a test uses the bridge. The marker is per test: a test that
+    never calls it (a plain-SPI test) is not marked, even if a bridge module was imported."""
+    BRIDGE_TESTS.add(_test_ident()[1])
+
+
+def _test_ident():
+    """(module, test name) of the running test: the first frame up the call chain named test_*."""
+    import inspect
+
+    frame = inspect.currentframe()
+    while frame is not None:
+        name = frame.f_code.co_name
+        if name.startswith("test_"):
+            return frame.f_globals.get("__name__", "?"), name
+        frame = frame.f_back
+    return "?", "unnamed"
+
+
+def _header(name, module):
+    """The VCD header lines before the variable definitions: the build line for the config gate
+    (the same form as the lockstep VCDs), and the non-golden note for a bridge run."""
+    gates = "yes" if os.environ.get("GATES") == "yes" else "no"
+    lines = [
+        "$timescale 1ps $end\n",
+        f"$comment build: suite=cocotb dut=polyglot src=src/polyglot.v gates={gates} "
+        f"test={module}.{name} $end\n",
+    ]
+    if name in BRIDGE_TESTS:
+        lines.append("$comment bridge run (host_bridge.py): NOT reproducible cycle for cycle; "
+                     "non-golden, see test/README.md $end\n")
+    lines.append("$scope module tt_um_aryankarnati_polyglot $end\n")
+    return "".join(lines)
+
+
+async def _record(dut, name, module):
     OUT_DIR.mkdir(exist_ok=True)
     path = OUT_DIR / f"{name}.vcd"
     sigs = _sampled()
     handles = [getattr(dut, h) for (_, _, h) in sigs]
     last = [None] * len(sigs)
+    body = []  # the data lines; the header is written last, when the bridge use is known
     # The origin is the first rising edge after the recorder starts, and that edge is sample 0
     # (clk = 1 at t = 0). Every later sample is at an edge of clk, so the same run gives the same
     # file: the origin does not depend on when the recorder was started within the test.
     await RisingEdge(dut.clk)
     await ReadOnly()
     t0 = round(get_sim_time("ps"))
-    with open(path, "w") as f:
-        f.write("$timescale 1ps $end\n")
-        if "host_bridge" in sys.modules:  # the test drives the library through the bridge
-            f.write("$comment bridge run (host_bridge.py): NOT reproducible cycle for cycle; "
-                    "non-golden, see test/README.md $end\n")
-        f.write("$scope module tt_um_aryankarnati_polyglot $end\n")
-        for i, (sig, width, _) in enumerate(sigs):
-            f.write(f"$var wire {width} {_id(i)} {sig} $end\n")
-        f.write("$upscope $end\n$enddefinitions $end\n")
-        first = True
-        try:
-            while True:
-                if not first:
-                    await Edge(dut.clk)
-                    await ReadOnly()
-                first = False
-                t = round(get_sim_time("ps")) - t0
-                lines = []
-                for i, (sig, width, _) in enumerate(sigs):
-                    raw = str(handles[i].value)
-                    if "x" in raw.lower() or "z" in raw.lower():
-                        v = 0
-                    else:
-                        v = int(raw, 2) if raw else 0
-                    if v != last[i]:
-                        last[i] = v
-                        lines.append(_value(width, v) + (" " + _id(i) if width > 1 else _id(i)))
-                if lines:
-                    f.write(f"#{t}\n" + "\n".join(lines) + "\n")
-                    f.flush()
-        finally:
-            f.flush()
+    first = True
+    try:
+        while True:
+            if not first:
+                await Edge(dut.clk)
+                await ReadOnly()
+            first = False
+            t = round(get_sim_time("ps")) - t0
+            lines = []
+            for i, (sig, width, _) in enumerate(sigs):
+                raw = str(handles[i].value)
+                if "x" in raw.lower() or "z" in raw.lower():
+                    v = 0
+                else:
+                    v = int(raw, 2) if raw else 0
+                if v != last[i]:
+                    last[i] = v
+                    lines.append(_value(width, v) + (" " + _id(i) if width > 1 else _id(i)))
+            if lines:
+                body.append(f"#{t}\n" + "\n".join(lines) + "\n")
+    finally:
+        with open(path, "w") as f:
+            f.write(_header(name, module))
+            for i, (sig, width, _) in enumerate(sigs):
+                f.write(f"$var wire {width} {_id(i)} {sig} $end\n")
+            f.write("$upscope $end\n$enddefinitions $end\n")
+            f.write("".join(body))

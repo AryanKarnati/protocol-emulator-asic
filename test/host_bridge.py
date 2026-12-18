@@ -15,6 +15,8 @@ from pathlib import Path
 
 from cocotb._bridge import bridge, resume
 
+from cov_vcd import mark_bridge  # marks this test's VCD as a non-golden bridge run
+
 SW_HOST = Path(__file__).resolve().parent.parent / "sw" / "host"
 if str(SW_HOST) not in sys.path:
     sys.path.insert(0, str(SW_HOST))
@@ -51,4 +53,10 @@ def _call(fn, *args, **kwargs):
 
 # run_on_host(fn, *args) is awaited from a cocotb test: fn runs in a bridge thread and its return
 # value is the await result. Exceptions raised in fn are re-raised in the test.
-run_on_host = bridge(_call)
+_run_on_thread = bridge(_call)
+
+
+async def run_on_host(fn, *args):
+    """Awaited from a test: fn runs in a bridge thread. Marks the test's COVERAGE_VCD (if any)."""
+    mark_bridge()
+    return await _run_on_thread(fn, *args)
