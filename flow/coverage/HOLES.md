@@ -118,3 +118,24 @@ Hole groups, chip context (uncovered, not CONST or UNOBS; signal, direction, bit
 - sm_1.lcu: dm 1->0 x31 and 0->1 x30; in_val 1->0 x12 and in_val_0 1->0 x12; rxcfg_q x11 each; rxcfg_rd x11 each; in_val and in_val_0 0->1 x6 each; dbg_flags x2 each.
 
 Run: `coverage_report.sh MERGED.dat FLAT.json OUTDIR` (primary chip_context.txt, secondary module_context.txt).
+
+## Full union with Model-A campaign 1 (2026-12-18)
+
+Union: lockstep 66 (pio renamed to the chip prefix) + cocotb 118 + the 8 re-recorded i2c_target files + campaign 1 (306 VCDs, b6-model-a 7cd7afc, seeds 20000+i, shipped config, old generator). Campaign replay: 306 selected, 306 OK, 0 failed, 0 rejected, outputs checked in all 306, 13,711,133 cycles.
+
+| instance | toggle excl CONST+UNOBS | raw | excl CONST | previous excl CONST+UNOBS | line |
+|---|---|---|---|---|---|
+| sm | 98.52 | 96.20 | 97.78 | 96.17 | 100.00 |
+| sm_0 | 96.33 | 93.99 | 95.53 | 91.04 | 100.00 |
+| sm_1 | 97.87 | 95.49 | 97.06 | 92.94 | 100.00 |
+| sm.lcu | 92.99 | 87.60 | 90.40 | 92.82 | 100.00 |
+| sm_0.lcu | 90.98 | 85.74 | 88.48 | 90.98 | 100.00 |
+| sm_1.lcu | 89.23 | 84.11 | 86.80 | 87.90 | 100.00 |
+
+Line coverage is 100% for all six instances in this union (module-context line counts; line points do not depend on the classification).
+
+Hole groups for the instances under 95% (chip context, uncovered, not CONST or UNOBS):
+- sm.lcu: dm 0->1 x19 and 1->0 x19; rxcfg_q x11 each; rxcfg_rd x11 each; dbg_flags x1 each.
+- sm_0.lcu: dm 0->1 x31 and 1->0 x31; rxcfg_q x11 each; rxcfg_rd x11 each; dbg_flags x1 each.
+- sm_1.lcu: dm 1->0 x31 and 0->1 x30; rxcfg_q x11 each; rxcfg_rd x11 each; in_val and in_val_0 1->0 x7 each, 0->1 x4 each; dbg_flags x1 each.
+sm_0 (96.33) and sm_1 (97.87) are above 95 in this union. The sm_0 and sm_1 groups that remain are shiftctrl x16 each direction and lcu_rxcfg_rd x11 each direction.
