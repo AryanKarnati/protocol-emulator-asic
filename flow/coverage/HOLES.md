@@ -173,3 +173,18 @@ The chip-context figures for the six SM and LCU instances are unchanged to two d
 | sm.lcu | 86 | 52 | 96.70 | 87.60 | 93.85 | 100 |
 | sm_0.lcu | 86 | 52 | 94.62 | 85.74 | 91.86 | 100 |
 | sm_1.lcu | 86 | 52 | 92.80 | 84.11 | 90.12 | 100 |
+
+## Campaign 2 (pin-base bias, b6-model-a 6aa8e23), 2026-12-18
+
+Replay: 306 selected, 306 OK, 0 failed, 0 rejected, outputs checked in all 306, 13,711,133 cycles. 90 of the 306 files are byte-identical to campaign 1 files of the same name, so 216 are new. Union: lockstep 66 + cocotb 139 + campaign 1 + campaign 2.
+
+| instance | CONST | UNOBS | toggle excl CONST+UNOBS (bdaa3f1) | with campaign 2 | raw | excl CONST |
+|---|---|---|---|---|---|---|
+| sm | 142 | 60 | 99.73 | 99.82 | 96.28 | 99.05 |
+| sm_0 | 142 | 60 | 97.52 | 98.36 | 94.80 | 97.53 |
+| sm_1 | 142 | 60 | 99.08 | 99.26 | 95.66 | 98.42 |
+| sm.lcu | 86 | 52 | 96.70 | 96.79 | 87.67 | 93.94 |
+| sm_0.lcu | 86 | 52 | 94.62 | 94.62 | 85.74 | 91.86 |
+| sm_1.lcu | 86 | 52 | 92.80 | 94.88 | 85.97 | 92.11 |
+
+Line is 100% throughout. Remaining LCU holes: sm_0.lcu dm 0->1 x31 and 1->0 x31 (no change); sm.lcu dm 1->0 x19 and 0->1 x18; sm_1.lcu dm 1->0 x30 and 0->1 x29.
