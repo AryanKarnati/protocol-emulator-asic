@@ -59,17 +59,9 @@ SAMPLE_N = 200  # symbols sampled for a reply; decode cuts at the EOP
 MAX_NAK_RETRIES = 400
 
 
-SKIP_UNDER_DIAGNOSIS = "under diagnosis: SETUP reaches the chip (ACKed) but not the device firmware on RTL"
-
-
-def usb_dev_test(fn=None, skip_reason=None):
-    """A test of this module, 300 ms of sim time: enumeration runs the firmware through the bridge.
-    skip_reason marks a test that is known to fail on RTL, so it is counted as SKIP, not PASS."""
-    def deco(f):
-        skip = GATES or skip_reason is not None
-        return cocotb.test(skip=skip, timeout_time=300_000_000, timeout_unit="ns")(f)
-
-    return deco(fn) if fn is not None else deco
+def usb_dev_test(fn):
+    """A test of this module, 300 ms of sim time: enumeration runs the firmware through the bridge."""
+    return cocotb.test(skip=GATES, timeout_time=300_000_000, timeout_unit="ns")(fn)
 
 
 def setup_bytes(bm, req, wvalue, windex, wlength):
@@ -229,7 +221,7 @@ async def out_status(bus, addr):
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
-@usb_dev_test(skip_reason=SKIP_UNDER_DIAGNOSIS)
+@usb_dev_test
 async def test_usb_dev_setup_data0_acked(dut):
     """SETUP to address 0 with DATA0: ACK, 2 to 6.5 bit times after the EOP. The firmware then
     stages the descriptor (state IN). Also checked by sigrok: the host's DATA0 packet."""
@@ -240,7 +232,7 @@ async def test_usb_dev_setup_data0_acked(dut):
     record_sigrok("test_usb_dev_setup_data0_acked", usb_checks_host(u.PID_DATA0, GET_DEVICE))
 
 
-@usb_dev_test(skip_reason=SKIP_UNDER_DIAGNOSIS)
+@usb_dev_test
 async def test_usb_dev_in_returns_staged_data(dut):
     """After the SETUP, IN returns the first 8 bytes of the device descriptor as DATA."""
     bus, box, task = await bring_up(dut)
@@ -328,7 +320,7 @@ async def test_usb_dev_keep_alive_ignored(dut):
     await tear_down(box, task)
 
 
-@usb_dev_test(skip_reason=SKIP_UNDER_DIAGNOSIS)
+@usb_dev_test
 async def test_usb_dev_enumeration(dut):
     """GET_DESCRIPTOR (device), status, SET_ADDRESS 5, GET_DESCRIPTOR (configuration),
     SET_CONFIGURATION 1, all through the firmware. The host retries an IN that is NAKed."""
