@@ -82,3 +82,17 @@ async def test_eth_diff_burst(dut):
     """burst_send() of two 82-byte frames back to back, at the RTL link."""
     res = await _measure(dut, "burst")
     assert "burst" in res
+
+
+@cocotb.test(skip=GATES, timeout_time=600_000_000, timeout_unit="ns")
+async def test_eth_diff_send(dut):
+    """send() of two 82-byte frames, at the RTL link (FastLink): one put per link transaction."""
+    res = await _measure(dut, "send")
+    assert "send" in res
+
+
+@cocotb.test(skip=GATES, timeout_time=600_000_000, timeout_unit="ns")
+async def test_eth_diff_burst6(dut):
+    """burst_send(min_room=6) of two 82-byte frames, at the RTL link (FastLink)."""
+    res = await _measure(dut, "burst6")
+    assert "burst6" in res

@@ -76,7 +76,8 @@ The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.p
   the pins with exact timing (cs_setup + 8 * bytes * 2 * sck_half + cs_gap); the cocotbext master
   of test.py adds a full SCK period before and after each byte, which made bursts underrun. The
   default `burst_send` test passes (four frames decoded). `send()` and `min_room=6` stay skipped
-  (`SKIP_SEND`, `SKIP_ROOM6`: TXSTALL on frame 0).
+  (`SKIP_SEND`, `SKIP_ROOM6`): both TXSTALL on frame 0 on the RTL and on chip-serve, with the same
+  transactions and FLEVEL values, so the limit is in the host library's round sizes, not the chip.
 - `fast_link.py`: the link master for the bridge runs, at the chip-serve timing model. cs_setup
   must be at least 3 (chip.md section 6, H-CS), cs_gap at least 2.
 
@@ -97,13 +98,13 @@ So inputs and outputs in one sample are the values the chip sees and drives at t
 first sample is the first rising edge seen after the recorder starts, at timestamp 0 (clk = 1).
 Timestamps are ps from that edge. Values with X or Z are written as 0.
 
-`$comment edge_aligned_inputs=N $end` in the header counts the changes of `rst_n`, `ena`, `ui_in`
-and `uio_in` that are seen in a sample where clk is 1, excluding t = 0. A change of an input at a
-rising-edge timestamp is the case a replay can order differently. `uio_in` also carries the chip's
-own open-drain pad outputs (tb.v: `uio_in` is `uio_out` where `uio_oe` is 1, ANDed with `ext_uio`),
-so a chip output that changes at a rising edge also counts. The I2C target tests drive their
-controller on falling edges, so their remaining counts are all chip-driven (each one has a
-recorded `out_uio_out` or `out_uio_oe` change in the same time step).
+`$comment edge_aligned_inputs=N $end` in the header counts the changes of the test-driven inputs
+`rst_n`, `ena`, `ui_in` and the far-end level `ext_uio` that are seen in a sample where clk is 1,
+excluding t = 0 (one count per signal per sample). A change at a rising-edge timestamp is the case
+a replay can order differently. `$comment edge_feedback=M $end` counts the `uio_in` changes at a
+rising edge with `ext_uio` unchanged: they come from the chip's own pad outputs through tb.v
+(`uio_in` is `uio_out` where `uio_oe` is 1, ANDed with `ext_uio`), which the chip cannot sample at
+that edge, and they are reported apart.
 
 Determinism: a plain-SPI test (`test_id_hwcfg`, no bridge) records byte-identical files on two runs.
 A test that drives the library through the host bridge (`host_bridge.py`) does not: the bridge

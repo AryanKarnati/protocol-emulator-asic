@@ -105,16 +105,19 @@ def _test_ident():
     return "?", "unnamed"
 
 
-def _header(name, module, edge_aligned):
+def _header(name, module, edge_aligned, edge_feedback):
     """The VCD header lines before the variable definitions: the build line for the config gate
-    (the same form as the lockstep VCDs), the count of input changes at rising clk edges, and the
-    non-golden note for a bridge run."""
+    (the same form as the lockstep VCDs), the count of test-driven input changes at rising clk
+    edges, the count of uio_in changes at rising edges that the chip's own pad outputs produced
+    (tb.v: uio_in = ((uio_oe & uio_out) | ~uio_oe) & ext_uio), and the non-golden note for a bridge
+    run."""
     gates = "yes" if os.environ.get("GATES") == "yes" else "no"
     lines = [
         "$timescale 1ps $end\n",
         f"$comment build: suite=cocotb dut=polyglot src=src/polyglot.v gates={gates} "
         f"test={module}.{name} $end\n",
         f"$comment edge_aligned_inputs={edge_aligned} $end\n",
+        f"$comment edge_feedback={edge_feedback} $end\n",
     ]
     if name in BRIDGE_TESTS:
         lines.append("$comment bridge run (host_bridge.py): NOT reproducible cycle for cycle; "
@@ -129,12 +132,16 @@ async def _record(dut, name, module):
     sigs = _sampled()
     handles = [getattr(dut, h) for (_, _, h) in sigs]
     last = [None] * len(sigs)
-    # Inputs whose value changes in the same time step as a rising clk edge (excluding t = 0).
-    # The samples are taken in ReadOnly after every edge, so a change at a rising-edge timestamp
-    # shows up in a sample where clk is 1; a change at a falling-edge timestamp shows up in a
-    # sample where clk is 0 and is not counted.
-    counted_inputs = {i for i, (sig, _, _) in enumerate(sigs) if sig in ("rst_n", "ena", "ui_in", "uio_in")}
+    # Test-driven inputs changed in the same time step as a rising clk edge (excluding t = 0):
+    # rst_n, ena, ui_in, and the far end's level ext_uio (the BFM). A change at a rising-edge
+    # timestamp shows up in a sample where clk is 1; a change at a falling-edge timestamp shows up
+    # in a sample where clk is 0 and is not counted. uio_in changes at a rising edge with ext_uio
+    # unchanged come from the chip's own pad outputs through tb.v (edge_feedback, reported apart).
+    counted_inputs = {i for i, (sig, _, _) in enumerate(sigs) if sig in ("rst_n", "ena", "ui_in")}
+    uio_idx = next(i for i, (sig, _, _) in enumerate(sigs) if sig == "uio_in")
     edge_aligned = 0
+    edge_feedback = 0
+    last_ext = None
     body = []  # the data lines; the header is written last, when the bridge use is known
     # The origin is the first rising edge after the recorder starts, and that edge is sample 0
     # (clk = 1 at t = 0). Every later sample is at an edge of clk, so the same run gives the same
@@ -152,6 +159,9 @@ async def _record(dut, name, module):
             t = round(get_sim_time("ps")) - t0
             lines = []
             clk_high = int(str(handles[0].value)[-1]) == 1  # sigs[0] is clk
+            ext_now = int(str(dut.ext_uio.value), 2) if "x" not in str(dut.ext_uio.value).lower() else 0
+            ext_changed = last_ext is not None and ext_now != last_ext
+            last_ext = ext_now
             for i, (sig, width, _) in enumerate(sigs):
                 raw = str(handles[i].value)
                 if "x" in raw.lower() or "z" in raw.lower():
@@ -159,15 +169,20 @@ async def _record(dut, name, module):
                 else:
                     v = int(raw, 2) if raw else 0
                 if v != last[i]:
-                    if i in counted_inputs and last[i] is not None and clk_high:
-                        edge_aligned += 1
+                    if last[i] is not None and clk_high:
+                        if i in counted_inputs:
+                            edge_aligned += 1
+                        elif i == uio_idx and not ext_changed:
+                            edge_feedback += 1
                     last[i] = v
                     lines.append(_value(width, v) + (" " + _id(i) if width > 1 else _id(i)))
+            if ext_changed and clk_high:
+                edge_aligned += 1
             if lines:
                 body.append(f"#{t}\n" + "\n".join(lines) + "\n")
     finally:
         with open(path, "w") as f:
-            f.write(_header(name, module, edge_aligned))
+            f.write(_header(name, module, edge_aligned, edge_feedback))
             for i, (sig, width, _) in enumerate(sigs):
                 f.write(f"$var wire {width} {_id(i)} {sig} $end\n")
             f.write("$upscope $end\n$enddefinitions $end\n")

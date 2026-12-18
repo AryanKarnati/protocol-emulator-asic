@@ -107,17 +107,30 @@ def micro(chip, transport, sm):
     return res
 
 
-def burst(chip, transport, sm, frames):
-    """burst_send() of each frame back to back. Records every transaction, the FLEVEL reads in
-    order, and the error (if any) with the transaction index where it happened."""
+def _sender(kind):
+    """The library call for a send mode: send(), burst_send() with the default room, or
+    burst_send() with min_room 6."""
     import ethernet as lib
 
+    if kind == "send":
+        return lambda chip, sm, eth: lib.send(chip, sm, eth, depth=JOINED_DEPTH)
+    if kind == "burst":
+        return lambda chip, sm, eth: lib.burst_send(chip, sm, eth, depth=JOINED_DEPTH)
+    if kind == "burst6":
+        return lambda chip, sm, eth: lib.burst_send(chip, sm, eth, depth=JOINED_DEPTH, min_room=6)
+    raise ValueError(kind)
+
+
+def burst(chip, transport, sm, frames, kind="burst"):
+    """Each frame sent back to back with the library call for kind. Records every transaction, the
+    FLEVEL reads in order, and the error (if any) with the transaction index where it happened."""
+    send_fn = _sender(kind)
     out = {"frames": []}
     for i, eth in enumerate(frames):
         n0 = len(transport.log)
         err = None
         try:
-            lib.burst_send(chip, sm, eth, depth=JOINED_DEPTH)
+            send_fn(chip, sm, eth)
         except pg.ChipError as e:
             err = str(e)
         txns = _since(transport.log, n0)
@@ -145,6 +158,6 @@ def run(chip, transport, mode):
     sm = setup(chip)
     if mode == "micro":
         return {"micro": micro(chip, transport, sm)}
-    if mode == "burst":
-        return {"burst": burst(chip, transport, sm, plan())}
+    if mode in ("burst", "send", "burst6"):
+        return {mode: burst(chip, transport, sm, plan(), kind=mode)}
     raise ValueError(mode)

@@ -125,9 +125,11 @@ def _check_wire(plan, log):
     return gaps
 
 
-# Measured with FastLink at clk/4 (sck_half 2, cs_setup 3, cs_gap 2) on the RTL:
-SKIP_SEND = "send() puts one word per link transaction and underruns on frame 0 (TXSTALL)"
-SKIP_ROOM6 = "burst_send(min_room=6) underruns on frame 0 (TXSTALL); not diagnosed"
+# Measured at clk/4 (sck_half 2, cs_setup 3, cs_gap 2), on the RTL (FastLink) and on chip-serve:
+SKIP_SEND = ("send(): RTL and chip-serve both TXSTALL on frame 0 with identical transactions "
+             "(173) and FLEVEL; minimum TX level 0; every round is one word (a host-library limit)")
+SKIP_ROOM6 = ("burst_send(min_room=6): RTL and chip-serve both TXSTALL on frame 0 with identical "
+              "transactions (145), rounds 1,1,8,1,1,7,6,3,1, minimum TX level 1 (a host-library limit)")
 
 
 def _plan(mode):
