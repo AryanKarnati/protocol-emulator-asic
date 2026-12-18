@@ -155,6 +155,11 @@ let clkdiv_g : (int * int) G.t =
 (* Thresholds: boundary values often, the whole range otherwise. Register 0 means 32. *)
 let thresh_g = weighted [ 0.4, pick [ 1; 2; 31; 32 ]; 0.2, int_g 7 9; 0.4, int_g 1 32 ]
 
+(* Pin bases for pin writes (OUT, SET, SIDESET): half the time in pins 0 to 14, the chip's pad
+   range for the shipped chip (chip.md 9.2), the rest uniform over 0 to 31 so the wrap and the
+   high pins are exercised. *)
+let pin_base_g = weighted [ 0.5, int_g 0 14; 0.5, int_g 0 31 ]
+
 let sm_cfg_g ~len ~fjoin : Case.sm_cfg G.t =
   let ( let* ) x f = bind x f in
   let ( let+ ) x f = G.map x ~f in
@@ -177,9 +182,9 @@ let sm_cfg_g ~len ~fjoin : Case.sm_cfg G.t =
   let* set_count = int_g 0 5 in
   let* out_count = int_g 0 32 in
   let* in_base = int_g 0 31 in
-  let* sideset_base = int_g 0 31 in
-  let* set_base = int_g 0 31 in
-  let+ out_base = int_g 0 31 in
+  let* sideset_base = pin_base_g in
+  let* set_base = pin_base_g in
+  let+ out_base = pin_base_g in
   let c =
     { Config.clkdiv_int = clkint
     ; clkdiv_frac = clkfrac
