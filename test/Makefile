@@ -43,7 +43,7 @@ VERILOG_SOURCES += $(PWD)/tb.v
 TOPLEVEL = tb
 
 # List test modules to run, separated by commas and without the .py suffix:
-COCOTB_TEST_MODULES = test,test_debug,test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la,test_proto_lcu,test_proto_usb_host,test_proto_eth,test_proto_eth_tx,test_proto_usb_dev,test_host_bridge,test_eth_bridge
+COCOTB_TEST_MODULES = test,test_debug,test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la,test_proto_lcu,test_proto_usb_host,test_proto_eth,test_proto_eth_tx,test_proto_usb_dev,test_host_bridge,test_eth_bridge,test_reset_path
 
 # COVERAGE_VCD=1 records the top-level inputs of each chip test to cov_vcd/<test>.vcd (cov_vcd.py).
 # Off by default; the runs are unchanged without it.
@@ -60,7 +60,7 @@ PROTO_SIGROK_TESTS ?= test_uart_tx_115200 test_uart_tx_1000000 test_ws2812_800k 
 ifeq ($(PROTO),1)
 COMPILE_ARGS += -DVCD_DUMP
 FST =
-COCOTB_TEST_MODULES = test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la,test_proto_lcu,test_proto_usb_host,test_proto_eth,test_proto_eth_tx,test_proto_usb_dev,test_host_bridge,test_eth_bridge
+COCOTB_TEST_MODULES = test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la,test_proto_lcu,test_proto_usb_host,test_proto_eth,test_proto_eth_tx,test_proto_usb_dev,test_host_bridge,test_eth_bridge,test_reset_path
 SIM_BUILD = $(PROTO_SIM_BUILD)
 endif
 
