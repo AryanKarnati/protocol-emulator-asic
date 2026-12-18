@@ -29,7 +29,7 @@ import cocotb
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly
 
 from proto_common import A_PAD_INV, start
-from test import A_PAD_OD, A_PAD_OE, A_PAD_OUT, A_SCRATCH, GATES, check
+from test import A_PAD_OD, A_PAD_OE, A_PAD_OUT, A_SCRATCH, GATES, be_words, check, hdr
 
 RST_HOLD = 6  # cycles rst_n stays low
 # chip.md 9.2: the pads follow pins_out and pins_oe of the engines, not PAD_OUT or PAD_OE. With no
@@ -168,3 +168,68 @@ async def test_rst_release_sck_edge_at_3(dut):
 async def test_rst_release_sck_edge_at_4(dut):
     """As test_rst_release_sck_edge_at_1, the first SCK pulse 4 cycles after the release."""
     await _rst_sync_case(dut, 4)
+
+
+# Edge-boundary cases. Slot k is the falling edge between rising edges E_k and E_(k+1), with rst_n
+# released at slot 0 (between E0 and E1). From the chip.md 6.1 and 10 derivation, the two-flop
+# release counts an SCK rise between E3 and E4 (slot 3) and drops one between E2 and E3 (slot 2).
+# Each bit takes 6 cycles: MOSI set at slot a, SCK rises at a+2 and falls at a+4, so MOSI is stable
+# 2 cycles before and after each rise and SCK high and low phases are 2 cycles each.
+SCRATCH_V = 0x5A3C_96C1
+WRITE_SCRATCH_BITS = [(b >> (7 - i)) & 1 for b in hdr(0x00, A_SCRATCH) + be_words([SCRATCH_V])
+                      for i in range(8)]  # 56 bits, MSB first: a write frame of SCRATCH
+
+
+async def _release_with_bits(dut, base, bits):
+    """Called at a falling edge with rst_n low and CS_N low. Releases rst_n at slot 0 and drives
+    bit k on SCK rise slot base + 6k + 2 (MOSI set at base + 6k), then CS_N high."""
+    sched = {}
+    for k, b in enumerate(bits):
+        a = base + 6 * k
+        for j, sck in enumerate((0, 0, 1, 1, 0, 0)):
+            sched[a + j] = (b, sck)
+    end = base + 6 * len(bits)
+    await FallingEdge(dut.clk)  # slot 0
+    dut.rst_n.value = 1
+    for s in range(end):
+        if s > 0:
+            await FallingEdge(dut.clk)
+        mosi, sck = sched.get(s, (0, 0))
+        dut.spi_mosi.value = mosi
+        dut.spi_sck.value = sck
+    await FallingEdge(dut.clk)
+    dut.spi_cs_n.value = 1
+    dut.spi_sck.value = 0
+    dut.spi_mosi.value = 0
+
+
+async def _edge_boundary_case(dut, base, bits, what):
+    link = await start(dut, sck_half=2, cs_high=4)
+    await FallingEdge(dut.clk)
+    dut.rst_n.value = 0
+    dut.spi_cs_n.value = 0
+    dut.spi_sck.value = 0
+    dut.spi_mosi.value = 0
+    await ClockCycles(dut.clk, RST_HOLD)
+    assert int(dut.uo_out.value) >> 7 == 0, "MISO is not 0 during reset"
+    await _release_with_bits(dut, base, bits)
+    await ClockCycles(dut.clk, 4)  # CS_N high for at least 4 cycles (H-RST)
+    got = await link.reg(A_SCRATCH)
+    check(link, f"SCRATCH after {what}", got, SCRATCH_V)
+
+
+@rst_test
+async def test_rst_release_dropped_edge(dut):
+    """A rise between E2 and E3 (slot 2), with MOSI 1, is dropped by the two-flop release (chip.md
+    6.1). A complete SCRATCH write frame follows on the next six rises, and SCRATCH must read the
+    written value. A one-flop release would count the first rise as bit 0 (a read), and SCRATCH
+    would stay at 0."""
+    await _edge_boundary_case(dut, 0, [1] + WRITE_SCRATCH_BITS, "a dropped first rise")
+
+
+@rst_test
+async def test_rst_release_first_counted_edge(dut):
+    """A rise between E3 and E4 (slot 3) is bit 0 of a complete SCRATCH write frame, and the frame
+    must be counted: SCRATCH must read the written value. A synchroniser one flop too deep drops
+    this rise and fails."""
+    await _edge_boundary_case(dut, 1, WRITE_SCRATCH_BITS, "a counted first rise")
