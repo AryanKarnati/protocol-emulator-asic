@@ -116,11 +116,15 @@ def sample_rising_edges(path, ids, clock, names):
     return rows, xcount
 
 
-def convert(path, clock, ins, outs, ignore, want_outputs):
+def convert(path, clock, ins, outs, ignore, want_outputs, alias=None):
+    """alias maps a module output name to the VCD variable that records it (for example uo_out to
+    out_uo_out, the cocotb recorder's name). Ports and the output columns keep the module names."""
     ids, widths = read_header(path)
     names = set(widths)
+    alias = alias or {}
     in_names = {n for n, _ in ins}
-    out_names = {n for n, _ in outs}
+    out_vcd = {n: alias.get(n, n) for n, _ in outs}
+    out_names = set(out_vcd.values())
     have_outs = out_names & names
     if have_outs and have_outs != out_names:
         return None, f"partial outputs recorded: missing {sorted(out_names - names)}"
@@ -130,8 +134,9 @@ def convert(path, clock, ins, outs, ignore, want_outputs):
     if missing or extra:
         return None, f"port set mismatch: missing {sorted(missing)} extra {sorted(extra)}"
     for n, w in ins + outs:
-        if n in widths and widths[n] != w:
-            return None, f"width mismatch on {n}: vcd {widths[n]} module {w}"
+        v = out_vcd.get(n, n)
+        if v in widths and widths[v] != w:
+            return None, f"width mismatch on {v}: vcd {widths[v]} module {w}"
     rows, xcount = sample_rising_edges(path, ids, clock, names)
     return (rows, xcount, bool(have_outs and want_outputs)), None
 
@@ -145,6 +150,7 @@ def main():
     ap.add_argument('--mclock', default=None, help='clock port name in the module (default: --clock)')
     ap.add_argument('--out', required=True)
     ap.add_argument('--ignore', default='')
+    ap.add_argument('--output-prefix', default='', help='VCD name prefix of recorded outputs, for example out_ (cocotb)')
     ap.add_argument('--text', action='store_true')
     ap.add_argument('--reset-cycles', type=int, default=0,
                     help='if the first sampled rst_n is 1, prepend this many cycles with rst_n=0 and the '
@@ -155,7 +161,11 @@ def main():
     mclock = a.mclock or a.clock
     ins = [(n, w) for n, w in ins if n != mclock]
     ignore = [x for x in a.ignore.split(',') if x]
-    res, err = convert(a.vcd, a.clock, ins, outs, ignore, True)
+    alias = {}
+    if a.output_prefix:
+        _, widths = read_header(a.vcd)
+        alias = {n: a.output_prefix + n for n, _ in outs if (a.output_prefix + n) in widths}
+    res, err = convert(a.vcd, a.clock, ins, outs, ignore, True, alias)
     if err:
         print(f"SKIP {a.vcd}: {err}")
         sys.exit(3)
@@ -183,7 +193,7 @@ def main():
             for _ in range(prepended):
                 f.write(struct.pack('<%dI' % len(outs), *([0] * len(outs))))
             for r in rows[prepended:]:
-                f.write(struct.pack('<%dI' % len(outs), *[(r[n] or 0) & 0xFFFFFFFF for n, _ in outs]))
+                f.write(struct.pack('<%dI' % len(outs), *[(r[alias.get(n, n)] or 0) & 0xFFFFFFFF for n, _ in outs]))
     if a.text:
         with open(a.out + '.txt', 'w') as f:
             for r in rows:

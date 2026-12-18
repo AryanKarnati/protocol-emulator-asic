@@ -158,7 +158,9 @@ def vcd_config(path):
                 who = kv.get('suite') or kv.get('dut') or '?'
                 key = ' '.join([who] + [f'{k}={kv[k]}' for k in ('num_sms', 'lcu', 'cut', 'imem_depth') if k in kv])
                 return key, kv
-    return None, {}
+    # No lockstep build line: the cocotb suite. Its build compiles src/project.v and src/polyglot.v
+    # (test/Makefile PROJECT_SOURCES), so it is the shipped netlist by construction.
+    return 'cocotb', dict(SHIPPED)
 
 
 def is_shipped(kv):
@@ -303,10 +305,13 @@ def main():
     cycles_total = {m: 0 for m in models}
     skipped, failed = [], []
     config_skips = collections.Counter()
+    suite_counts = collections.Counter()
     for path in vcds:
         name = os.path.splitext(os.path.basename(path))[0]
         stem = os.path.join(work, 'stim', name)
         key, kv = vcd_config(path)
+        suite = 'cocotb' if key == 'cocotb' else 'lockstep'
+        suite_counts[suite] += 1
         if not is_shipped(kv):
             config_skips[key or 'no build comment'] += 1
             continue
@@ -315,7 +320,8 @@ def main():
             module, mclock = MODELS[m]
             for vclock in ('clock', 'clk'):
                 cmd = [sys.executable, a.converter, '--verilog', SRC, '--module', module, '--vcd', path,
-                       '--clock', vclock, '--mclock', mclock, '--ignore', 'ena', '--out', stem]
+                       '--clock', vclock, '--mclock', mclock, '--ignore', 'ena', '--out', stem,
+                       '--output-prefix', 'out_']
                 if m == 'polyglot' and vclock == 'clock':
                     cmd += ['--reset-cycles', str(a.reset_cycles)]
                 r = subprocess.run(cmd, capture_output=True, text=True)
@@ -393,6 +399,7 @@ def main():
             if rc.returncode != 0:
                 sys.exit('verilator_coverage failed: ' + rc.stderr)
 
+    print(f'suites in the directory: {dict(suite_counts)} (cocotb = no lockstep build line, shipped by construction)')
     print(f'config gate: replaying shipped config {SHIPPED}')
     for key, n in sorted(config_skips.items()):
         print(f'skipped (config not shipped) {n} VCDs: {key}')
