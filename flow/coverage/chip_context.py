@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Classify coverage points in the shipped chip's context (block 6 ruling 15).
+
+Usage:
+  yosys -q -s flow/coverage/chip_context.yss   (writes flat.json in the working directory)
+  chip_context.py FLAT.JSON MERGED.dat [--examples 5] [--groups 15]
+
+The netlist is the polyglot top flattened and techmapped to single-bit gates and flops, so a
+backward cone walk over the cell connections is exact at bit level. Every cell's input ports
+(from port_directions) are fan-in of its output ports; a flop's D, C, R and E count as fan-in.
+
+CONST: the coverage bit's netname bit is the constant "0" or "1".
+UNOBS: the bit's net id is not in the backward cone of the polyglot output bits uo_out, uio_out
+       and uio_oe. A bit whose name has no netname is reported as UNMAPPED, not UNOBS; the
+       numbers of unmapped points are printed separately.
+Coverage names map to netnames by stripping TOP.polyglot. and joining signal and bit:
+TOP.polyglot.pio_block.sm.lcu + dm[3] -> pio_block.sm.lcu.dm, bit 3.
+"""
+import argparse
+import collections
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import cov_report  # noqa: E402
+
+OUTPUTS = ('uo_out', 'uio_out', 'uio_oe')
+
+
+def net_of(c):
+    if isinstance(c, int):
+        return c
+    return c  # '0' or '1' (constants)
+
+
+def build(flat):
+    m = flat['modules']['polyglot']
+    cells = m['cells']
+    driver = {}
+    for name, c in cells.items():
+        if c['type'] == '$scopeinfo':
+            continue
+        dirs = c.get('port_directions', {})
+        for port, bits in c['connections'].items():
+            if dirs.get(port) == 'output':
+                for b in bits:
+                    if isinstance(b, int):
+                        driver.setdefault(b, []).append((name, port))
+    ports = {}
+    for pname, p in m['ports'].items():
+        ports[pname] = p['bits']
+    return m, cells, driver, ports
+
+
+def cone(cells, driver, roots):
+    """Backward cone (net ids) from the root net ids."""
+    seen = set()
+    stack = [b for b in roots if isinstance(b, int)]
+    while stack:
+        n = stack.pop()
+        if n in seen:
+            continue
+        seen.add(n)
+        for cname, _ in driver.get(n, []):
+            c = cells[cname]
+            dirs = c.get('port_directions', {})
+            for port, bits in c['connections'].items():
+                if dirs.get(port) == 'input':
+                    for b in bits:
+                        if isinstance(b, int) and b not in seen:
+                            stack.append(b)
+    return seen
+
+
+GATES = {'$_AND_', '$_OR_', '$_XOR_', '$_NOT_', '$_MUX_', '$_NAND_', '$_NOR_', '$_XNOR_', '$_ANDNOT_',
+         '$_ORNOT_'}
+
+
+def propagate_constants(cells):
+    """Forward constant propagation over single-bit gates. A net is constant when its value follows
+    from constant inputs; flops and unknown inputs stay unknown (conservative). Returns net -> 0|1."""
+    val = {}
+    for c in cells.values():
+        for port, bits in c['connections'].items():
+            for b in bits:
+                if b in ('0', '1'):
+                    val[b] = int(b)
+    changed = True
+    while changed:
+        changed = False
+        for c in cells.values():
+            t = c['type']
+            if t not in GATES:
+                continue
+            dirs = c.get('port_directions', {})
+            conn = c['connections']
+            outs = [b for p, bits in conn.items() if dirs.get(p) == 'output' for b in bits]
+            if len(outs) != 1 or not isinstance(outs[0], int) or outs[0] in val:
+                continue
+            def v(b):
+                if b in ('0', '1'):
+                    return int(b)
+                return val.get(b)
+            ins = {p: (v(bits[0]) if bits else None) for p, bits in conn.items() if dirs.get(p) == 'input'}
+            r = None
+            if t == '$_NOT_':
+                r = None if ins.get('A') is None else 1 - ins['A']
+            elif t == '$_MUX_':
+                a, b_, sel = ins.get('A'), ins.get('B'), ins.get('S')
+                if sel is not None:
+                    r = a if sel == 0 else b_
+                elif a is not None and a == b_:
+                    r = a
+            else:
+                a, b_ = ins.get('A'), ins.get('B')
+                if t == '$_AND_' and (a == 0 or b_ == 0):
+                    r = 0
+                elif t == '$_OR_' and (a == 1 or b_ == 1):
+                    r = 1
+                elif a is not None and b_ is not None:
+                    r = {'$_AND_': a & b_, '$_OR_': a | b_, '$_XOR_': a ^ b_, '$_NAND_': 1 - (a & b_),
+                         '$_NOR_': 1 - (a | b_), '$_XNOR_': 1 - (a ^ b_), '$_ANDNOT_': a & (1 - b_),
+                         '$_ORNOT_': a | (1 - b_)}.get(t)
+            if r is not None:
+                val[outs[0]] = r
+                changed = True
+    return val
+
+
+def prefix_for(hier):
+    rest = hier[len('TOP.polyglot'):] if hier.startswith('TOP.polyglot') else None
+    if rest is None:
+        return None
+    rest = rest.lstrip('.')
+    return (rest + '.') if rest else ''
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('flat')
+    ap.add_argument('merged')
+    ap.add_argument('--examples', type=int, default=5)
+    ap.add_argument('--groups', type=int, default=15)
+    ap.add_argument('--json-out')
+    a = ap.parse_args()
+    flat = json.load(open(a.flat))
+    m, cells, driver, ports = build(flat)
+    netnames = {k: v['bits'] for k, v in m['netnames'].items()}
+    out_roots = []
+    for o in OUTPUTS:
+        out_roots += ports[o]
+    C = cone(cells, driver, out_roots)
+    const_val = propagate_constants(cells)
+    # undriven nets: referenced as a cell input, with no driving cell and not a top-level input
+    driven = set(driver.keys())
+    for pname, p in m['ports'].items():
+        if p.get('direction') == 'input':
+            driven.update(b for b in p['bits'] if isinstance(b, int))
+    undriven = set()
+    for c in cells.values():
+        dirs = c.get('port_directions', {})
+        for port, bits in c['connections'].items():
+            if dirs.get(port) == 'input':
+                for b in bits:
+                    if isinstance(b, int) and b not in driven:
+                        undriven.add(b)
+    for b in undriven:
+        const_val.setdefault(b, 'x')
+    print('undriven nets feeding cells:', len(undriven))
+    toggles, _ = cov_report.load(a.merged)
+
+    stats = collections.defaultdict(collections.Counter)
+    examples = collections.defaultdict(lambda: collections.defaultdict(list))
+    unmapped = []
+    holes = collections.defaultdict(collections.Counter)  # (hier,sig,dir) -> uncovered count
+    point_rows = []
+    for (mod, hier, sig, bit, direction), count in toggles.items():
+        pre = prefix_for(hier)
+        if pre is None:
+            continue
+        name = pre + sig
+        cls = None
+        if name in netnames and bit < len(netnames[name]):
+            b = netnames[name][bit]
+            if b in ('0', '1') or (isinstance(b, int) and b in const_val):
+                cls = 'CONST'
+            elif b == 'x':
+                cls = 'CONST'
+                stats[hier]['undriven'] += 1
+            elif isinstance(b, int) and b not in C:
+                cls = 'UNOBS'
+            else:
+                cls = 'LIVE'
+        else:
+            cls = 'UNMAPPED'
+            if len(unmapped) < 10:
+                unmapped.append(f'{hier} {sig}[{bit}] {direction}')
+        stats[hier]['points'] += 1
+        stats[hier]['unmapped' if cls == 'UNMAPPED' else cls.lower()] += 1
+        if count > 0:
+            stats[hier]['hit_all'] += 1
+            if cls != 'CONST':
+                stats[hier]['hit_nonconst'] += 1
+        if cls in ('CONST', 'UNOBS') and len(examples[hier][cls]) < a.examples:
+            examples[hier][cls].append(f'{sig}[{bit}] {direction}')
+        if cls == 'LIVE' or cls == 'UNMAPPED':
+            if count > 0:
+                stats[hier]['hit'] += 1
+            else:
+                holes[hier][(sig, direction)] += 1
+    print('UNMAPPED coverage points:', sum(s['unmapped'] for s in stats.values()), 'first 10:', unmapped)
+    print('cone size (nets):', len(C))
+    print('sanity: lcu.pins[24..31] CONST?')
+    for lcu in ('pio_block.sm.lcu', 'pio_block.sm_0.lcu', 'pio_block.sm_1.lcu'):
+        n = lcu + '.pins'
+        if n in netnames:
+            bits = netnames[n]
+            print('  %s bits 24..31:' % n, [bits[i] for i in range(24, 32)])
+        else:
+            print('  %s: no netname' % n)
+    n = 'pio_block.sm_0.lvl_new_val'
+    if n in netnames:
+        b = netnames[n][20]
+        print('sanity: sm_0.lvl_new_val[20] net', b, 'in cone:', b in C if isinstance(b, int) else 'const')
+    n = 'pio_block.pins_out'
+    if n in netnames:
+        bits = netnames[n]
+        inc = [isinstance(bits[i], int) and bits[i] in C for i in range(32)]
+        print('sanity: pins_out bit in cone (0..15):', inc[:16])
+        print('sanity: pins_out[0..14] all in cone:', all(inc[:15]), '| pins_out[15] in cone:', inc[15])
+    else:
+        print('sanity: pins_out has no netname')
+    print('constant-propagated nets:', len(const_val))
+    print('pins_in bits 24..31:', [netnames['pio_block.pins_in'][i] for i in range(24, 32)] if 'pio_block.pins_in' in netnames else 'no netname')
+    for hier in sorted(stats):
+        s = stats[hier]
+        print(hier, dict(s))
+    print('CONST points with a nonzero count (must be 0):', sum(1 for (mod, hier, sig, bit, d), c in toggles.items() if c > 0 and prefix_for(hier) is not None and prefix_for(hier) + sig in netnames and bit < len(netnames[prefix_for(hier) + sig]) and netnames[prefix_for(hier) + sig][bit] in ('0', '1', 'x')))
+    if a.json_out:
+        json.dump({h: dict(stats[h]) for h in stats}, open(a.json_out, 'w'), indent=1)
+    for hier in sorted(examples):
+        for cls in ('CONST', 'UNOBS'):
+            if examples[hier][cls]:
+                print('EXAMPLES', hier, cls, examples[hier][cls])
+    # top hole groups per instance (uncovered, not CONST/UNOBS)
+    for hier in sorted(holes):
+        top = holes[hier].most_common(a.groups)
+        print('HOLES', hier, [(f'{s}', d, n) for (s, d), n in top])
+
+
+if __name__ == '__main__':
+    main()
