@@ -72,8 +72,13 @@ The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.p
   `pgsim chip-serve` through `SimTransport` (`sck_half` 2, `cs_setup` 2, `cs_gap` 2). The RTL
   side prints `ETH_DIFF_RTL`, the chip-serve side (`eth_diff_serve.py PGSIM_CLI micro|burst`)
   prints `ETH_DIFF_SERVE`. Clock units differ (rising edges vs chip-serve cycles).
-  `test_eth_bridge.py` is the same burst path on the wire; its three tests stay skipped
-  (reason in `SKIP_UNDERRUN`) while the closed-loop underrun is open.
+  `test_eth_bridge.py`: the same host code on the wire, through `fast_link.py`. `FastLink` drives
+  the pins with exact timing (cs_setup + 8 * bytes * 2 * sck_half + cs_gap); the cocotbext master
+  of test.py adds a full SCK period before and after each byte, which made bursts underrun. The
+  default `burst_send` test passes (four frames decoded). `send()` and `min_room=6` stay skipped
+  (`SKIP_SEND`, `SKIP_ROOM6`: TXSTALL on frame 0).
+- `fast_link.py`: the link master for the bridge runs, at the chip-serve timing model. cs_setup
+  must be at least 3 (chip.md section 6, H-CS), cs_gap at least 2.
 
 ## COVERAGE_VCD (block 6 ruling 3)
 

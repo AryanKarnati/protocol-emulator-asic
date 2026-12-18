@@ -11,6 +11,10 @@
 # FCS, IPv4 and UDP checksums, padding. The gap between frames must be at least 576 cycles
 # (9.6 us, IFG_MIN, unverified value; the measured gap is recorded in the report).
 #
+# The frames go through fast_link.FastLink, not the cocotbext master of test.py: the cocotbext
+# master adds one SCK period before and after every byte (8 cycles per byte at clk/4), and the
+# bursts underran with it. With FastLink the frame timing is the chip-serve model (test_eth_diff).
+#
 # A ChipError from the library (TXSTALL, the FIFO ran dry mid-frame) is captured in the host
 # thread with the FIFO level and STATUS, so the test reports the underrun and where it fell.
 
@@ -23,6 +27,7 @@ from cocotb.triggers import ClockCycles
 from host_bridge import LinkTransport, run_on_host  # puts sw/host on sys.path
 
 import ethernet as ef  # the library's frame builder
+from fast_link import FastLink
 from proto_common import start
 from test import GATES
 from test_proto_eth_tx import (
@@ -38,6 +43,7 @@ from test_proto_eth_tx import (
 
 PROGRAM = Path(__file__).resolve().parent.parent / "programs" / "eth_udp_tx" / "eth_udp_tx.json"
 SCK_HALF = 2  # SCK = clk/4
+CS_SETUP = 3  # chip.md section 6, H-CS: at least 3 cycles from CS_N falling to the first SCK rise
 JOINED_DEPTH = 8  # the TX FIFO joined to 8 words (SHIFTCTRL FJOIN_TX)
 MIN_SEG_CYCLES = 200  # a frame is much longer than this on the pair
 
@@ -94,7 +100,8 @@ class _Seg:
 
 
 async def _run_plan(dut, plan):
-    link = await start(dut, sck_half=SCK_HALF, cs_high=2)
+    await start(dut, sck_half=SCK_HALF, cs_high=2)  # reset; the frames go through FastLink
+    link = FastLink(dut, sck_half=SCK_HALF, cs_setup=CS_SETUP, cs_gap=2)
     log = PairLog(dut).start()
     report = await run_on_host(_host_eth, LinkTransport(link), plan)
     await ClockCycles(dut.clk, 60_000)  # the last frame on the wire; idle after it
@@ -118,6 +125,11 @@ def _check_wire(plan, log):
     return gaps
 
 
+# Measured with FastLink at clk/4 (sck_half 2, cs_setup 3, cs_gap 2) on the RTL:
+SKIP_SEND = "send() puts one word per link transaction and underruns on frame 0 (TXSTALL)"
+SKIP_ROOM6 = "burst_send(min_room=6) underruns on frame 0 (TXSTALL); not diagnosed"
+
+
 def _plan(mode):
     """Four frames: lengths 82 (unaligned), 84 (aligned), 85 (unaligned), 88 (aligned)."""
     return [
@@ -128,11 +140,8 @@ def _plan(mode):
     ]
 
 
-SKIP_UNDERRUN = "closed-loop burst_send underruns on RTL; under diagnosis"
-
-
-@cocotb.test(skip=True, timeout_time=600_000_000, timeout_unit="ns")  # 
-# skip reason: SKIP_UNDERRUN (cocotb 2.0 has no skip-reason field; the reason is this constant)
+# skip reason: SKIP_SEND (cocotb 2.0 has no skip-reason field; the reason is this constant)
+@cocotb.test(skip=True, timeout_time=600_000_000, timeout_unit="ns")
 async def test_eth_bridge_send_back_to_back(dut):
     """Four frames back to back through ethernet.send() over the bridge at SCK clk/4."""
     plan = _plan("send")
@@ -142,8 +151,7 @@ async def test_eth_bridge_send_back_to_back(dut):
     print(f"eth_bridge: send() {len(plan)} frames decoded; gap minimum {min(gaps)} cycles")
 
 
-@cocotb.test(skip=True, timeout_time=600_000_000, timeout_unit="ns")  # 
-# skip reason: SKIP_UNDERRUN (cocotb 2.0 has no skip-reason field; the reason is this constant)
+@cocotb.test(skip=GATES, timeout_time=600_000_000, timeout_unit="ns")
 async def test_eth_bridge_burst_back_to_back(dut):
     """Four frames back to back through ethernet.burst_send() over the bridge at SCK clk/4."""
     plan = _plan("burst")
@@ -153,8 +161,8 @@ async def test_eth_bridge_burst_back_to_back(dut):
     print(f"eth_bridge: burst_send() {len(plan)} frames decoded; gap minimum {min(gaps)} cycles")
 
 
-@cocotb.test(skip=True, timeout_time=600_000_000, timeout_unit="ns")  # 
-# skip reason: SKIP_UNDERRUN (cocotb 2.0 has no skip-reason field; the reason is this constant)
+# skip reason: SKIP_ROOM6 (cocotb 2.0 has no skip-reason field; the reason is this constant)
+@cocotb.test(skip=True, timeout_time=600_000_000, timeout_unit="ns")
 async def test_eth_bridge_burst_min_room6_back_to_back(dut):
     """Four frames through burst_send(min_room=6) over the bridge at clk/4: does a larger
     minimum room, which means fewer and larger bursts, hold the FIFO?"""

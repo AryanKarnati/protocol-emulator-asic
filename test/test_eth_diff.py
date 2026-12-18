@@ -4,7 +4,7 @@
 # in the bridge thread (host_bridge.py) against src/polyglot.v at sck_half 2, cs_high 2 (SCK
 # clk/4). Clock units are rising clk edges, counted in this module. Each test starts from a reset
 # of its own: "micro" (one transaction of each kind) and "burst" (burst_send of two frames). The
-# chip-serve side is eth_diff_serve.py with the same two modes, at sck_half 2, cs_setup 2, cs_gap 2.
+# chip-serve side is eth_diff_serve.py with the same two modes, at sck_half 2, cs_setup 3, cs_gap 2 (cs_setup 2 for a second run).
 #
 # The result is printed as "ETH_DIFF_RTL {json}": each transaction's clock before and after, the
 # CS_N falling edges (the rising-edge index at each one), and the FLEVEL reads in order.
@@ -20,8 +20,10 @@ from host_bridge import LinkTransport, run_on_host  # puts sw/host on sys.path f
 import eth_diff_host as ed
 import polyglot as pg
 from proto_common import start
+from fast_link import FastLink
 from test import GATES
 
+CS_SETUP = 3  # chip.md section 6, H-CS: at least 3 cycles from CS_N falling to the first SCK rise
 EDGES = [0]  # rising clk edges since the test started
 CS_FALLS = []  # the value of EDGES at each falling edge of CS_N
 
@@ -61,7 +63,8 @@ async def _measure(dut, mode):
     cocotb.start_soon(_count_edges(dut))
     cocotb.start_soon(_watch_cs(dut))
     link = await start(dut, sck_half=2, cs_high=2)
-    transport = ed.Logged(LinkTransport(link), clock=_edges)
+    fl = FastLink(dut, sck_half=2, cs_setup=CS_SETUP, cs_gap=2)
+    transport = ed.Logged(LinkTransport(fl), clock=_edges)
     res = await run_on_host(_host, transport, mode)
     _report(mode, res)
     return res
