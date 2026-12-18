@@ -53,6 +53,26 @@ let () =
   Printf.printf "chip shipped lockstep: %d cases at 3 SMs, 64 words, cuts 1 and 2; HWCFG 0x3D400304\n" cases
 ;;
 
+(* Coverage campaign (LOCKSTEP_VCD_CASES=N with the shipped VCD-only mode): N generator-random
+   cases at the shipped config (3 SMs, 64 words, cuts 1 and 2), each recorded to a VCD (file name
+   from the case digest) and checked in lockstep. A separate job, not part of the default run. *)
+let () =
+  let n =
+    match Sys.getenv_opt "LOCKSTEP_VCD_CASES" with Some s -> int_of_string s | None -> 0
+  in
+  if vcd_shipped && n > 0
+  then (
+    for i = 0 to n - 1 do
+      let seed = 20000 + i in
+      let c = Chip_gen.generate ~target:cycles ~seed ~imem_depth:64 ~lcu:true ~num_sms:3 () in
+      match Chip_lockstep.run ~cut:true c with
+      | Chip_lockstep.Pass _ -> ()
+      | Chip_lockstep.Fail f ->
+        failwith (Printf.sprintf "campaign case %d (seed %d): %s" i seed (Chip_lockstep.describe f))
+    done;
+    Printf.printf "campaign: %d shipped cases recorded and all passing\n" n)
+;;
+
 (* The LCU profile (Chip_profile): every case is run through the lockstep at each configuration,
    and its probes and counters are summed for the coverage gate, per SM. PROFILE_CASES sets the
    number of cases per configuration (default 6, the CI run; a longer run for the mutant
