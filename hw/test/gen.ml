@@ -146,6 +146,9 @@ let clkdiv_g : (int * int) G.t =
     ; 0.1, G.map (G.both (int_g 7 255) (int_g 0 255)) ~f:(fun (i, f) -> i, (if f < 128 then 0 else f))
     ; 0.05, ret (0, 0)
     ; 0.05, G.map (int_g 0 255) ~f:(fun f -> 0, (if f = 0 then 0 else 0))
+    ; (* the full 16-bit INT (SM_CLKDIV, engine.md 3): INT 0 is 65536 and needs FRAC 0 (the
+         contract), so FRAC is zeroed there *)
+      0.1, G.map (G.both (int_g 0 65535) (int_g 0 255)) ~f:(fun (i, f) -> i, (if i = 0 then 0 else f))
     ]
 ;;
 
