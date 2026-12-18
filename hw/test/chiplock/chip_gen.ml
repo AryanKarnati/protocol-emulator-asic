@@ -57,7 +57,7 @@ let dbg_offsets = [ 0x00; 0x04; 0x08; 0x0C; 0x10; 0x14; 0x18; 0x2C; 0x30; 0x34; 
    written and read through the host link (+0x1C to +0x28 of each SM block), and the programs are
    LCU programs from Gen.generate_lcu_one. *)
 let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu = false)
-    ?(lcu_profile = false) ?(cut = false) ~seed ~num_sms () : Chip_case.t * probe list =
+    ?(lcu_profile = false) ?(cut = false) ?(lcu_segments = false) ~seed ~num_sms () : Chip_case.t * probe list =
   let st = st_of seed in
   let rint n = Random.State.int st n in
   (* A uniform 32-bit value (Random.State.int takes bounds below 2^30). *)
@@ -892,12 +892,60 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     else status_poll ()
   done
   end;
+  (* Campaign segments (lcu.md 4.3, 4.4), when lcu_segments is set. Each SM gets a TX_DIFF segment
+     (coded OUT with TX_DIFF = 1 at OUT_BASE (7 seed + 11 sm) mod 32, NRZ or NRZI by seed, mixed data)
+     and an LCU IN segment (IN from the LCU with bit count 15 to 32 after a receive window has staged
+     mixed bits, IN_SHIFTDIR by seed). Each segment writes its own LCU config first. *)
+  if lcu_segments
+  then (
+    let sbase sm = 0x200 + (0x40 * sm) in
+    let ins = Isa.encode in
+    let out1 = ins (Isa.Out { delay_side = 0; dest = Isa.Out_pins; bit_count = 1 }) in
+    let mov_null_osr inv =
+      ins
+        (Isa.Mov
+           { delay_side = 0; dest = Isa.Mov_osr; op = (if inv then Isa.Op_invert else Isa.Op_none)
+           ; source = Isa.Ms_null })
+    in
+    let set_lcu data = ins (Isa.Set { delay_side = 0; dest = Isa.Set_lcu; data }) in
+    let cfg sm ~tx_code ~rx_code ~tx_diff ~crc_dir =
+      write_op (sbase sm + 0x1C)
+        (Polyglot_lockstep.Gen.lcu_cfg_word ~tx_code ~nrzi_ones:0 ~manch_inv:0 ~tx_diff ~stuff_n:0
+           ~stuff_same:0 ~rx_code ~se0:0 ~crc_dir ~crc_w:8 ~refl:0 ~init_ones:1 ~resync:0 ~idle_bits:0)
+    in
+    for sm = 0 to num_sms - 1 do
+      let b = sbase sm in
+      (* TX_DIFF: OUT_COUNT 1 at OUT_BASE, coded OUT with TXCODE_EN and TX_DIFF, mixed OSR bits *)
+      let out_base = ((seed * 7) + (11 * sm)) mod 32 in
+      cfg sm ~tx_code:(if seed land 1 = 1 then 1 else 0) ~rx_code:0 ~tx_diff:1 ~crc_dir:1;
+      write_op (b + 0x14) ((1 lsl 20) lor out_base);
+      write_op (b + 0x10) (set_lcu (16 lor 4 lor 8));
+      for k = 0 to 15 do
+        write_op (b + 0x10) (mov_null_osr (k land 1 = 1));
+        write_op (b + 0x10) out1
+      done;
+      (* LCU IN: stage 48 mixed bits on the SM's RX pin (16 + sm, bit sm of ext_ui), 32 cycles each *)
+      let n = 15 + ((seed + sm) mod 18) in
+      let dir = (seed / 2) land 1 = 1 in
+      cfg sm ~tx_code:0 ~rx_code:0 ~tx_diff:0 ~crc_dir:1;
+      write_op (b + 0x24) (((16 * 32) lsl 8) lor (16 + sm));
+      write_op (b + 0x10) (set_lcu (8 lor 16));
+      write_op (b + 8) (if dir then 0x000C_0000 else 0x0008_0000);
+      for _ = 1 to 48 do
+        let l = rint 2 in
+        for _ = 1 to 32 do
+          ext_ui := (!ext_ui land lnot (1 lsl sm)) lor (l lsl sm);
+          emit ~csn:1 ~mosi:0 ~sck:0 ~rst:false
+        done
+      done;
+      write_op (b + 0x10) (ins (Isa.In { delay_side = 0; source = In_lcu; bit_count = n }))
+    done);
   let cycles = Array.of_list (List.rev !buf) in
   ({ num_sms; imem_depth; lcu; cycles }, List.rev !probes)
 
 (* The case of [generate_full] without its probes. *)
-let generate ?target ?programs ?imem_depth ?lcu ?lcu_profile ?cut ~seed ~num_sms () : Chip_case.t =
-  fst (generate_full ?target ?programs ?imem_depth ?lcu ?lcu_profile ?cut ~seed ~num_sms ())
+let generate ?target ?programs ?imem_depth ?lcu ?lcu_profile ?cut ?lcu_segments ~seed ~num_sms () : Chip_case.t =
+  fst (generate_full ?target ?programs ?imem_depth ?lcu ?lcu_profile ?cut ?lcu_segments ~seed ~num_sms ())
 
 (* The corpus through the host link (chip.md 11): each program is loaded as a host loads it, with
    IMEM writes, the SM configuration and the enable. It then runs for [cycles] cycles with CS_N
