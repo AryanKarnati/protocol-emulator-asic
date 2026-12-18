@@ -106,6 +106,12 @@ rising edge with `ext_uio` unchanged: they come from the chip's own pad outputs 
 (`uio_in` is `uio_out` where `uio_oe` is 1, ANDed with `ext_uio`), which the chip cannot sample at
 that edge, and they are reported apart.
 
+Accepted edge-aligned writes: an edge-aligned test-driven write (rst_n, ena, ui_in, ext_uio) is
+accepted when the recording's Verilator replay matches its outputs, since Verilator schedules
+independently and agreement shows the ordering did not change behaviour. At 88cd5fa, 65 of the 139
+recordings have `edge_aligned_inputs` > 0. Moving the remaining BFMs (the Link master, ExtBit and
+the far ends) to one falling-edge writer is backlog, not a block 6 gate.
+
 Determinism: a plain-SPI test (`test_id_hwcfg`, no bridge) records byte-identical files on two runs.
 A test that drives the library through the host bridge (`host_bridge.py`) does not: the bridge
 thread sends each SPI frame to the simulator in real time, so a frame can start one cycle later
