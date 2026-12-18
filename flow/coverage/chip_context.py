@@ -78,51 +78,106 @@ GATES = {'$_AND_', '$_OR_', '$_XOR_', '$_NOT_', '$_MUX_', '$_NAND_', '$_NOR_', '
          '$_ORNOT_'}
 
 
+FLOP_RESET = {'$_DFF_PN0_': 0, '$_DFF_PN1_': 1, '$_DFFE_PN0P_': 0, '$_DFFE_PN1P_': 1}
+
+
+def gate_result(t, ins):
+    """Output of a single-bit gate from its input values (None where unknown)."""
+    if t == '$_NOT_':
+        return None if ins.get('A') is None else 1 - ins['A']
+    if t == '$_MUX_':
+        a, b_, sel = ins.get('A'), ins.get('B'), ins.get('S')
+        if sel is not None:
+            return a if sel == 0 else b_
+        if a is not None and a == b_:
+            return a
+        return None
+    a, b_ = ins.get('A'), ins.get('B')
+    if t == '$_AND_' and (a == 0 or b_ == 0):
+        return 0
+    if t == '$_OR_' and (a == 1 or b_ == 1):
+        return 1
+    if a is None or b_ is None:
+        return None
+    return {'$_AND_': a & b_, '$_OR_': a | b_, '$_XOR_': a ^ b_, '$_NAND_': 1 - (a & b_),
+            '$_NOR_': 1 - (a | b_), '$_XNOR_': 1 - (a ^ b_), '$_ANDNOT_': a & (1 - b_),
+            '$_ORNOT_': a | (1 - b_)}.get(t)
+
+
 def propagate_constants(cells):
-    """Forward constant propagation over single-bit gates. A net is constant when its value follows
-    from constant inputs; flops and unknown inputs stay unknown (conservative). Returns net -> 0|1."""
+    """Forward constant propagation over single-bit gates and reset flops. A net is constant when its
+    value follows from constant inputs. A reset flop bit is constant c when every value it can load is
+    c: its enable is constant 0 (it never loads), or its D input evaluates to c under the hypothesis
+    that the flop itself holds c (so a hold mux between Q and the constant c is covered). Flops with no
+    reset never qualify. Returns net -> 0|1."""
     val = {}
+    drv = {}
     for c in cells.values():
+        dirs = c.get('port_directions', {})
         for port, bits in c['connections'].items():
             for b in bits:
                 if b in ('0', '1'):
                     val[b] = int(b)
+            if dirs.get(port) == 'output':
+                for b in bits:
+                    if isinstance(b, int):
+                        drv.setdefault(b, []).append(c)
+
+    def eval_net(net, hyp, depth, memo):
+        if net in ('0', '1'):
+            return int(net)
+        if net in val:
+            return val[net]
+        if net in hyp:
+            return hyp[net]
+        if net in memo:
+            return memo[net]
+        if depth == 0:
+            return None
+        memo[net] = None
+        res = None
+        for c in drv.get(net, []):
+            if c['type'] not in GATES:
+                continue
+            dirs = c.get('port_directions', {})
+            ins = {p: (eval_net(bits[0], hyp, depth - 1, memo) if bits else None)
+                   for p, bits in c['connections'].items() if dirs.get(p) == 'input'}
+            res = gate_result(c['type'], ins)
+            if res is not None:
+                break
+        memo[net] = res
+        return res
+
     changed = True
     while changed:
         changed = False
         for c in cells.values():
             t = c['type']
-            if t not in GATES:
-                continue
             dirs = c.get('port_directions', {})
             conn = c['connections']
+            if t in FLOP_RESET:
+                qs = conn.get('Q', [])
+                ds = conn.get('D', [])
+                if len(qs) != 1 or len(ds) != 1 or not isinstance(qs[0], int) or qs[0] in val:
+                    continue
+                q, r = qs[0], FLOP_RESET[t]
+                en = conn.get('E', [None])[0] if t.startswith('$_DFFE') else None
+                if en is not None and eval_net(en, {}, 8, {}) == 0:
+                    val[q] = r
+                    changed = True
+                    continue
+                if eval_net(ds[0], {q: r}, 8, {}) == r:
+                    val[q] = r
+                    changed = True
+                continue
+            if t not in GATES:
+                continue
             outs = [b for p, bits in conn.items() if dirs.get(p) == 'output' for b in bits]
             if len(outs) != 1 or not isinstance(outs[0], int) or outs[0] in val:
                 continue
-            def v(b):
-                if b in ('0', '1'):
-                    return int(b)
-                return val.get(b)
-            ins = {p: (v(bits[0]) if bits else None) for p, bits in conn.items() if dirs.get(p) == 'input'}
-            r = None
-            if t == '$_NOT_':
-                r = None if ins.get('A') is None else 1 - ins['A']
-            elif t == '$_MUX_':
-                a, b_, sel = ins.get('A'), ins.get('B'), ins.get('S')
-                if sel is not None:
-                    r = a if sel == 0 else b_
-                elif a is not None and a == b_:
-                    r = a
-            else:
-                a, b_ = ins.get('A'), ins.get('B')
-                if t == '$_AND_' and (a == 0 or b_ == 0):
-                    r = 0
-                elif t == '$_OR_' and (a == 1 or b_ == 1):
-                    r = 1
-                elif a is not None and b_ is not None:
-                    r = {'$_AND_': a & b_, '$_OR_': a | b_, '$_XOR_': a ^ b_, '$_NAND_': 1 - (a & b_),
-                         '$_NOR_': 1 - (a | b_), '$_XNOR_': 1 - (a ^ b_), '$_ANDNOT_': a & (1 - b_),
-                         '$_ORNOT_': a | (1 - b_)}.get(t)
+            ins = {p: (eval_net(bits[0], {}, 8, {}) if bits else None)
+                   for p, bits in conn.items() if dirs.get(p) == 'input'}
+            r = gate_result(t, ins)
             if r is not None:
                 val[outs[0]] = r
                 changed = True

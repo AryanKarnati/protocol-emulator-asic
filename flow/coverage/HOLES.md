@@ -139,3 +139,22 @@ Hole groups for the instances under 95% (chip context, uncovered, not CONST or U
 - sm_0.lcu: dm 0->1 x31 and 1->0 x31; rxcfg_q x11 each; rxcfg_rd x11 each; dbg_flags x1 each.
 - sm_1.lcu: dm 1->0 x31 and 0->1 x30; rxcfg_q x11 each; rxcfg_rd x11 each; in_val and in_val_0 1->0 x7 each, 0->1 x4 each; dbg_flags x1 each.
 sm_0 (96.33) and sm_1 (97.87) are above 95 in this union. The sm_0 and sm_1 groups that remain are shiftctrl x16 each direction and lcu_rxcfg_rd x11 each direction.
+
+## Reset flops folded as constant (2026-12-18)
+
+chip_context.py now folds a reset flop bit to a constant c when every value it can load is c: its enable is constant 0, or its D input evaluates to c under the hypothesis that the flop holds c (reset value c). Flops with no reset never qualify. Union: the same as the full union above.
+
+| instance | CONST before | CONST after | toggle excl CONST+UNOBS before | after | raw after | excl CONST after |
+|---|---|---|---|---|---|---|
+| sm | 82 | 142 | 98.52 | 99.73 | 96.20 | 98.97 |
+| sm_0 | 82 | 142 | 96.33 | 97.52 | 93.99 | 96.70 |
+| sm_1 | 82 | 142 | 97.87 | 99.08 | 95.49 | 98.24 |
+| sm.lcu | 40 | 86 | 92.99 | 96.70 | 87.60 | 93.85 |
+| sm_0.lcu | 40 | 86 | 90.98 | 94.62 | 85.74 | 91.86 |
+| sm_1.lcu | 40 | 86 | 89.23 | 92.80 | 84.11 | 90.12 |
+
+The rule folds 134 flop outputs. Named ones: LCU rxcfg_q[5..7] and [24..31] (11 bits each LCU), rxcfg_rd and lcu_rxcfg_rd (11 each), shiftctrl0..2 (16 each), clkdiv0..2 (8 each), execctrl0..2 (2 each), fdebug and fdebug_q (17 each), halt and sm_enable bit 3 (the fourth SM, absent with num_sms=3), and single bits of lcu_flags and dbg_flags. The rest are internal nets (_N) of the same registers. UNOBS counts are unchanged (60 for the SMs, 52 for the LCUs).
+
+Remaining LCU hole groups (chip context, all in dm and in_val): sm.lcu dm 0->1 x19 and 1->0 x19; sm_0.lcu dm 0->1 x31 and 1->0 x31; sm_1.lcu dm 1->0 x31 and 0->1 x30, in_val and in_val_0 1->0 x7 each and 0->1 x4 each.
+
+Sanity: rxcfg_q[5..7] and [24..31] are CONST in all three LCUs; rxcfg_q[0..4] and [8..23] stay countable. Yosys netlist as before (opt_expr and opt_clean only).
