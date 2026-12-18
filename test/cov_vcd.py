@@ -105,14 +105,16 @@ def _test_ident():
     return "?", "unnamed"
 
 
-def _header(name, module):
+def _header(name, module, edge_aligned):
     """The VCD header lines before the variable definitions: the build line for the config gate
-    (the same form as the lockstep VCDs), and the non-golden note for a bridge run."""
+    (the same form as the lockstep VCDs), the count of input changes at rising clk edges, and the
+    non-golden note for a bridge run."""
     gates = "yes" if os.environ.get("GATES") == "yes" else "no"
     lines = [
         "$timescale 1ps $end\n",
         f"$comment build: suite=cocotb dut=polyglot src=src/polyglot.v gates={gates} "
         f"test={module}.{name} $end\n",
+        f"$comment edge_aligned_inputs={edge_aligned} $end\n",
     ]
     if name in BRIDGE_TESTS:
         lines.append("$comment bridge run (host_bridge.py): NOT reproducible cycle for cycle; "
@@ -127,6 +129,12 @@ async def _record(dut, name, module):
     sigs = _sampled()
     handles = [getattr(dut, h) for (_, _, h) in sigs]
     last = [None] * len(sigs)
+    # Inputs whose value changes in the same time step as a rising clk edge (excluding t = 0).
+    # The samples are taken in ReadOnly after every edge, so a change at a rising-edge timestamp
+    # shows up in a sample where clk is 1; a change at a falling-edge timestamp shows up in a
+    # sample where clk is 0 and is not counted.
+    counted_inputs = {i for i, (sig, _, _) in enumerate(sigs) if sig in ("rst_n", "ena", "ui_in", "uio_in")}
+    edge_aligned = 0
     body = []  # the data lines; the header is written last, when the bridge use is known
     # The origin is the first rising edge after the recorder starts, and that edge is sample 0
     # (clk = 1 at t = 0). Every later sample is at an edge of clk, so the same run gives the same
@@ -143,6 +151,7 @@ async def _record(dut, name, module):
             first = False
             t = round(get_sim_time("ps")) - t0
             lines = []
+            clk_high = int(str(handles[0].value)[-1]) == 1  # sigs[0] is clk
             for i, (sig, width, _) in enumerate(sigs):
                 raw = str(handles[i].value)
                 if "x" in raw.lower() or "z" in raw.lower():
@@ -150,13 +159,15 @@ async def _record(dut, name, module):
                 else:
                     v = int(raw, 2) if raw else 0
                 if v != last[i]:
+                    if i in counted_inputs and last[i] is not None and clk_high:
+                        edge_aligned += 1
                     last[i] = v
                     lines.append(_value(width, v) + (" " + _id(i) if width > 1 else _id(i)))
             if lines:
                 body.append(f"#{t}\n" + "\n".join(lines) + "\n")
     finally:
         with open(path, "w") as f:
-            f.write(_header(name, module))
+            f.write(_header(name, module, edge_aligned))
             for i, (sig, width, _) in enumerate(sigs):
                 f.write(f"$var wire {width} {_id(i)} {sig} $end\n")
             f.write("$upscope $end\n$enddefinitions $end\n")

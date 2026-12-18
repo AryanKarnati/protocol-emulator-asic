@@ -97,6 +97,14 @@ So inputs and outputs in one sample are the values the chip sees and drives at t
 first sample is the first rising edge seen after the recorder starts, at timestamp 0 (clk = 1).
 Timestamps are ps from that edge. Values with X or Z are written as 0.
 
+`$comment edge_aligned_inputs=N $end` in the header counts the changes of `rst_n`, `ena`, `ui_in`
+and `uio_in` that are seen in a sample where clk is 1, excluding t = 0. A change of an input at a
+rising-edge timestamp is the case a replay can order differently. `uio_in` also carries the chip's
+own open-drain pad outputs (tb.v: `uio_in` is `uio_out` where `uio_oe` is 1, ANDed with `ext_uio`),
+so a chip output that changes at a rising edge also counts. The I2C target tests drive their
+controller on falling edges, so their remaining counts are all chip-driven (each one has a
+recorded `out_uio_out` or `out_uio_oe` change in the same time step).
+
 Determinism: a plain-SPI test (`test_id_hwcfg`, no bridge) records byte-identical files on two runs.
 A test that drives the library through the host bridge (`host_bridge.py`) does not: the bridge
 thread sends each SPI frame to the simulator in real time, so a frame can start one cycle later

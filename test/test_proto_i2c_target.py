@@ -17,7 +17,7 @@
 # (programs/i2c_target/NOTES.md, Hold requirement) is met with margin.
 
 import cocotb
-from cocotb.triggers import ClockCycles, Timer
+from cocotb.triggers import ClockCycles, FallingEdge
 from cocotb.utils import get_sim_time
 from cocotbext.i2c import I2cMaster
 
@@ -115,65 +115,79 @@ class TargetHost:
 
 
 class UmI2cMaster(I2cMaster):
-    """UM10204-conforming controller on the given pads (see the module docstring)."""
+    """UM10204-conforming controller on the given pads (see the module docstring).
 
-    def __init__(self, sda, sda_o, scl, scl_o, speed):
+    Every phase is a whole number of clk cycles, and every pad write happens right after a falling
+    clk edge (_cy ends on one). So no SCL or SDA change lands on a rising edge: a change at a
+    rising edge is seen differently by a flop-level model and by the RTL (the 54ded4f ruling and
+    the Flow replay of test_i2c_target recordings). The bit time is the nominal one, to within a
+    clock cycle; the low phase is rounded up so tLOW is met."""
+
+    def __init__(self, sda, sda_o, scl, scl_o, speed, clk):
         super().__init__(sda=sda, sda_o=sda_o, scl=scl, scl_o=scl_o, speed=speed)
-        period = round(1e9 / speed)  # ns
-        low = max(period // 2, UM10204_TLOW_NS[speed])
-        self._high = period - low
+        self.clk = clk
+        total = round(1e12 / speed / CLK_PERIOD_PS)  # bit period in clk cycles
+        tlow_ps = UM10204_TLOW_NS[speed] * 1000
+        low = max(total // 2, -(-tlow_ps // CLK_PERIOD_PS))  # ceil(tLOW)
+        self._high = total - low
+        self._low = low
         self._low_a = low // 2  # SDA set-up before SCL rises
         self._low_b = low - self._low_a  # SDA hold after SCL falls
-        self._low = low
+        self.bit_cycles = total
+
+    async def _cy(self, n):
+        """n clk cycles from a falling edge to the next falling edge."""
+        await ClockCycles(self.clk, n)
+        await FallingEdge(self.clk)
 
     async def _wait_scl_high(self):
         for _ in range(100_000):  # 10 ms: the target's stretch ends long before this
             if int(self.scl.value):
                 return
-            await Timer(100, "ns")
+            await self._cy(6)  # about 100 ns
         raise AssertionError("SCL stayed low: the target never released it")
 
     async def _raise_scl(self):
         self._set_scl(1)
-        await Timer(10, "ns")  # let the pad settle before reading the bus
+        await self._cy(1)  # let the pad settle before reading the bus
         await self._wait_scl_high()
 
     async def send_start(self):
-        """START, or repeated START when SCL is low (SDA released, SCL high, SDA falls)."""
+        await FallingEdge(self.clk)  # every transaction starts on a falling edge
         self._set_sda(1)
-        await Timer(self._low_a, "ns")
+        await self._cy(self._low_a)
         await self._raise_scl()
-        await Timer(self._high, "ns")
+        await self._cy(self._high)
         self._set_sda(0)
-        await Timer(self._high, "ns")
+        await self._cy(self._high)
         self._set_scl(0)
-        await Timer(self._low_b, "ns")
+        await self._cy(self._low_b)
 
     async def send_stop(self):
         self._set_sda(0)
-        await Timer(self._low_a, "ns")
+        await self._cy(self._low_a)
         await self._raise_scl()
-        await Timer(self._high, "ns")
+        await self._cy(self._high)
         self._set_sda(1)
-        await Timer(self._low, "ns")  # bus free before the next START
+        await self._cy(self._low)  # bus free before the next START
 
     async def send_bit(self, b):
         self._set_sda(bool(b))
-        await Timer(self._low_a, "ns")
+        await self._cy(self._low_a)
         await self._raise_scl()
-        await Timer(self._high, "ns")
+        await self._cy(self._high)
         self._set_scl(0)
-        await Timer(self._low_b, "ns")
+        await self._cy(self._low_b)
 
     async def recv_bit(self):
         self._set_sda(1)  # release SDA for the target
-        await Timer(self._low_a, "ns")
+        await self._cy(self._low_a)
         await self._raise_scl()
-        await Timer(self._high // 2, "ns")
+        await self._cy(self._high // 2)
         b = int(self.sda.value)  # sampled while SCL is high, after the stretch
-        await Timer(self._high - self._high // 2, "ns")
+        await self._cy(self._high - self._high // 2)
         self._set_scl(0)
-        await Timer(self._low_b, "ns")
+        await self._cy(self._low_b)
         return b
 
     async def write(self, addr, data):
@@ -212,6 +226,7 @@ def _controller(dut, speed):
         scl=dut.probe_i2t_scl,
         scl_o=ExtBit(dut, "ext_uio", SCL_PIN),
         speed=speed,
+        clk=dut.clk,
     )
 
 
