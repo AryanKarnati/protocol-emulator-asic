@@ -91,3 +91,30 @@ Evidence (test_i2c_target_write_100k, iverilog FST against a Verilator --trace r
 ## Points credited only by pio_block-top stimulus (2026-12-18)
 
 The pio_block-top replays (60 shipped pio VCDs) hit 26,593 toggle points in the renamed union; the chip-level runs (6 lockstep chip + 118 cocotb) hit 24,160. 4,420 points are hit only by pio_block-top stimulus. These are reachable in the chip, because the same module is instantiated in polyglot, so they count in the union. Per instance (module-context names, before the chip-context classification of ruling 15): sm_0 1,313; sm 711; sm_1 584; sm_0.lcu 110, sm.lcu 132, sm_1.lcu 107; fifo_join_0 249, fifo_join_1 261, fifo_join 42; sm_0.clkdiv_dbg 48, sm_1.clkdiv_dbg 34, sm.clkdiv_dbg 7; sm.decode 11, sm_0.decode 29, sm_1.decode 17; other 765 (pio_block-level signals).
+
+## Chip-context coverage (ruling 15, official measure)
+
+Classification: flow/coverage/chip_context.py on the polyglot netlist (chip_context.yss). CONST and UNOBS are structural in the shipped chip. The module-context table (exclusions.txt) is kept beside it as a secondary column. Line coverage is unchanged by the classification and is reported once, from the module-context run. Union: lockstep 66 (renamed) plus cocotb 118.
+
+| instance | points | CONST | UNOBS | chip raw | chip excl CONST | chip excl CONST+UNOBS | module raw | module excl CONST | module excl CONST+UNOBS | line |
+|---|---|---|---|---|---|---|---|---|---|---|
+| sm | 5074 | 82 | 60 | 93.91 | 95.45 | 96.17 | 93.91 | 97.36 | 97.35 | 98.63 |
+| sm_0 | 5074 | 82 | 60 | 88.85 | 90.30 | 91.04 | 88.85 | 92.23 | 92.37 | 98.63 |
+| sm_1 | 5074 | 82 | 60 | 90.70 | 92.19 | 92.94 | 90.70 | 94.15 | 94.30 | 99.09 |
+| sm.lcu | 1290 | 40 | 52 | 87.44 | 90.24 | 92.82 | 87.44 | 96.58 | 96.58 | 78.87 |
+| sm_0.lcu | 1290 | 40 | 52 | 85.74 | 88.48 | 90.98 | 85.74 | 94.69 | 94.69 | 76.06 |
+| sm_1.lcu | 1290 | 40 | 52 | 82.87 | 85.52 | 87.90 | 82.87 | 91.52 | 91.52 | 77.46 |
+
+Module-context CONST and UNOBS counts for the sm instances are 186 and 12, and for the LCUs 122 CONST. The chip-context denominators are larger, because points that the module exclusions removed now count.
+
+Examples (chip context): sm CONST sm_num[0], sm_num[1], dbg_cnt[14]; sm UNOBS execctrl[31], in_sel[24], in_sel[25]; sm.lcu CONST vdd[0], gnd[0], vpins_0[5]; sm.lcu UNOBS pins[24], pins[25], pins[26]. The sm_0 and sm_1 examples match sm; the LCU examples match sm.lcu.
+
+Sanity checks: lcu.pins[24..31] is UNOBS (dangling in the netlist; the LCU reads pins[23:0]); the chip ties them to 0, so both labels exclude them. sm_0.lvl_new_val[20] is not UNOBS: it reaches the outputs through the register read pmux (PAD_OUT and PAD_OE over MISO, chip.md section 8). pins_out[0..14] and pins_out[15] are in the cone for the same reason. 263 CONST-classified points are hit by pio_block-top stimulus only; the chip-level runs hit none of them.
+
+Hole groups, chip context (uncovered, not CONST or UNOBS; signal, direction, bits):
+- sm_0 (SM1): ss_lvl_val 0->1 x19 and 1->0 x19; dir_eff_val and dir_new_val 0->1 and 1->0 x18 each; shiftctrl 0->1 and 1->0 x16 each; lcu_rxcfg_rd 0->1 and 1->0 x11 each; clkdiv_int 1->0 x10; dir_eff_mask and dir_new_mask 0->1 and 1->0 x10 each.
+- sm_1 (SM2): lvl_new_val 1->0 x22 and lvl_eff_val 1->0 x22; lvl_new_val and lvl_eff_val 0->1 x21 each; shiftctrl 0->1 and 1->0 x16 each; lcu_rxcfg_rd x11 each; ss_dir_val x11 each; ss_lvl_val x9 each; dir_eff_val and dir_new_val x8 each.
+- sm_0.lcu: dm 0->1 x31 and 1->0 x31; rxcfg_q x11 each; rxcfg_rd x11 each; dbg_flags x1 each.
+- sm_1.lcu: dm 1->0 x31 and 0->1 x30; in_val 1->0 x12 and in_val_0 1->0 x12; rxcfg_q x11 each; rxcfg_rd x11 each; in_val and in_val_0 0->1 x6 each; dbg_flags x2 each.
+
+Run: `coverage_report.sh MERGED.dat FLAT.json OUTDIR` (primary chip_context.txt, secondary module_context.txt).
