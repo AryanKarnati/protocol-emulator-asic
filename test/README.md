@@ -61,10 +61,19 @@ The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.p
   `min_room=6` does not help.
 - `test_proto_usb_dev.py`: the USB device (`programs/usb_dev`) with `usbdev.py` as the firmware
   and the `LsBus` BFM as the host. Checks SETUP ACK timing, NAK, OUT ACK, silence for other
-  address, endpoint, bad CRC5 and bad CRC16, keep-alive. Three tests (setup_data0_acked,
-  in_returns_staged_data, enumeration) are marked skip with reason "under diagnosis: SETUP
-  reaches the chip (ACKed) but not the device firmware on RTL". cocotb 2.0 has no skip-reason
-  field, so the reason is in the decorator (`skip_reason=`) and this file.
+  address, endpoint, bad CRC5 and bad CRC16, keep-alive, and enumeration. All nine pass on RTL
+  (the SETUP split across two `read_packets` passes is fixed on main).
+- `test_reset_path.py`: the rst_n path (chip.md 6.1, 6.6, 9.2, 10). PAD_OD and PAD_INV at reset
+  on the cycle rst_n falls and after release; the release edge with CS_N low: a dropped rise
+  (slot 2) and a counted rise (slot 3), each followed by a SCRATCH write frame.
+- `test_eth_diff.py` with `eth_diff_host.py` and `eth_diff_serve.py`: the Ethernet link
+  differential (step 4). The same host code (`micro`: one transaction of each kind; `burst`:
+  `burst_send` of two 82-byte frames) runs on the RTL through the bridge and on
+  `pgsim chip-serve` through `SimTransport` (`sck_half` 2, `cs_setup` 2, `cs_gap` 2). The RTL
+  side prints `ETH_DIFF_RTL`, the chip-serve side (`eth_diff_serve.py PGSIM_CLI micro|burst`)
+  prints `ETH_DIFF_SERVE`. Clock units differ (rising edges vs chip-serve cycles).
+  `test_eth_bridge.py` is the same burst path on the wire; its three tests stay skipped
+  (reason in `SKIP_UNDERRUN`) while the closed-loop underrun is open.
 
 ## COVERAGE_VCD (block 6 ruling 3)
 
