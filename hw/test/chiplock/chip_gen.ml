@@ -532,7 +532,9 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     let ins = Isa.encode in
     (* CLR with the enables first, so the CRC is at its init value at the start of each frame
        and holds the frame's bits for the rest of the loop (where the host reads it). *)
-    let enables = 13 lor if stuff_on then 2 else 0 in
+    (* STUFF_EN is on in the shared loop: its set lcu is re-issued every iteration, so the
+       guaranteed segments that need stuffing could not hold it otherwise. *)
+    let enables = 13 lor 2 in
     (* The shared loop (22 words). Every SM runs it, so every SM is TX and RX at once, and the
        TX line carries LCU state: the decoded RX bits (block A), the LCU virtual pins through
        IN_BASE 24 (block B, ERR, IDLE, SE0, STUFF_DUE, the RX level), the CRC (block C) and a run
@@ -589,12 +591,18 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     write_op 0x008 ((1 lsl num_sms) - 1);
     (* RX: one frame per SM in a window. The bits are random, with a run of 6 or 7 equal bits in
        about a third of the frames (stuffing and stuffing-error material). *)
-    let rx_window ?(run_p = 0.35) () =
+    let rx_window ?(run_p = 0.35) ?enc () =
       let rng = Random.State.make [| seed; len (); 0x5C |] in
       let evs = Array.make num_sms (1, []) in
       let wlen = ref 0 in
       for sm = 0 to num_sms - 1 do
         let n = 4 + rint 6 in
+        (* enc (code, stuff_n) overrides the SM's own coding for an explicit segment (stuff_same 0) *)
+        let code, sn, ss =
+          match enc with
+          | Some (c, k) -> (c, k, 0)
+          | None -> (stim_code rx_code.(sm), (if stuff_on then stuff_n.(sm) else 0), same.(sm))
+        in
         let bits = Array.init n (fun _ -> rint 2) in
         if chance run_p
         then (
@@ -603,14 +611,14 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
             if s + k < n then bits.(s + k) <- v
           done);
         let idle, segs =
-          Polyglot_lockstep.Gen.lcu_frame_encode ~code:(stim_code rx_code.(sm)) ~nrzi_ones:nrzi.(sm)
-            ~manch_inv:inv.(sm) ~stuff_n:(if stuff_on then stuff_n.(sm) else 0) ~stuff_same:same.(sm)
+          Polyglot_lockstep.Gen.lcu_frame_encode ~code ~nrzi_ones:nrzi.(sm)
+            ~manch_inv:inv.(sm) ~stuff_n:sn ~stuff_same:ss
           (Array.to_list bits)
         in
         (* Manchester violations (full config, RX_CODE 2): in a third of the frames one bit has no
            mid-bit transition *)
         let segs =
-          if (not cut) && rx_code.(sm) = 2 && chance 0.33
+          if (not cut) && code = 2 && chance 0.33
           then (
             let k = rint (max 1 (List.length segs)) in
             List.mapi (fun i sub -> match sub with [ a; _ ] when i = k -> [ a; a ] | _ -> sub) segs)
@@ -618,7 +626,7 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
         in
         let e =
           Polyglot_lockstep.Gen.lcu_frame_events ~pin:sm ~per16:per16.(sm) ~start:1
-            ~code:(stim_code rx_code.(sm)) ~jit_p:0.1 ~rng (idle, segs)
+            ~code ~jit_p:0.1 ~rng (idle, segs)
         in
         evs.(sm) <- (idle, e);
         List.iter (fun (t, _) -> wlen := max !wlen (t + 1)) e;
@@ -661,19 +669,105 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     in
     let target_len = 16000 in
     let start = len () in
-    (* Guaranteed traffic (the profile's floors are per case): 48 RX windows, each with a frame on
-       every SM, before the random loop (rx_bits, stuffing and error material on every SM). *)
-    for _ = 1 to 48 do rx_window () done;
+    (* Explicit LCU configuration per guaranteed segment (lcu.md 2 and 4). Each segment writes
+       LCU_CFG, LCU_RXCFG (a short PERIOD on RX_PIN 16 + sm, the pin the frames drive) and the
+       enables by a forced set lcu (imm5 bit 0 CRC_EN, 1 STUFF_EN, 2 TXCODE_EN, 3 RX_EN, 4 CLR). *)
+    let seg_cfg sm ~tx_code ~rx_code ~stuff_n ~se0 ~idle_bits ~stuff_en ~txcode_en =
+      let b = base sm in
+      per16.(sm) <- 16 * (24 + rint 16);
+      write_op (b + 0x1C)
+        (Polyglot_lockstep.Gen.lcu_cfg_word ~tx_code ~nrzi_ones:nrzi.(sm) ~manch_inv:0 ~tx_diff:0
+           ~stuff_n ~stuff_same:0 ~rx_code ~se0 ~crc_dir:1 ~crc_w:w_of.(sm) ~refl:0 ~init_ones:1
+           ~resync:0 ~idle_bits);
+      write_op (b + 0x24) ((per16.(sm) lsl 8) lor (16 + sm));
+      write_op (b + 0x10)
+        (ins
+           (Isa.Set
+              { delay_side = 0; dest = Set_lcu
+              ; data = 16 lor 1 lor (if stuff_en then 2 else 0) lor (if txcode_en then 4 else 0) lor 8
+              }))
+    in
+    let seg_all ~tx_code ~rx_code ~stuff_n ~se0 ~idle_bits ~stuff_en ~txcode_en =
+      for sm = 0 to num_sms - 1 do
+        seg_cfg sm ~tx_code ~rx_code ~stuff_n ~se0 ~idle_bits ~stuff_en ~txcode_en
+      done
+    in
+    (* Pin levels on the host-driven pins 16 to 20 (ext_ui bits 0 to 4), held for n cycles. *)
+    let set_pins levels n =
+      for _ = 1 to n do
+        List.iter
+          (fun (bit, l) -> ext_ui := (!ext_ui land lnot (1 lsl bit)) lor (l lsl bit))
+          levels;
+        emit ~csn:1 ~mosi:0 ~sck:0 ~rst:false
+      done
+    in
     let crc_probe sm =
       let b = base sm in
       probe sm (Crc_read { addr = b + 0x28; init = hw sm ((1 lsl w_of.(sm)) - 1) });
       read_op ~fixed:false (b + 0x28) 1
     in
-    (* Guaranteed CRC reads: 6 per SM, after the 48 RX windows, so the LCU CRC holds the frames' CRC. *)
-    for _ = 1 to 6 do for sm = 0 to num_sms - 1 do crc_probe sm done done;
-    (* Guaranteed error material: 12 RX windows whose frames all carry a run of 6 or 7 equal bits
-       (stuffing error, err_rise and stuff_sent on every SM), then 4 TX words per SM (tx_pin_changes). *)
-    for _ = 1 to 12 do rx_window ~run_p:1.0 () done;
+    let forced sm w = write_op (base sm + 0x10) w in
+    let forced_osr sm ~ones =
+      forced sm (mov_osr Isa.Ms_null (if ones then Isa.Op_invert else Isa.Op_none))
+    in
+    let forced_out sm n =
+      for _ = 1 to n do
+        forced sm out1
+      done
+    in
+    (* rx_bits: 16 RX windows, NRZ with STUFF_N 3, frames stuffed the same way (no error). *)
+    seg_all ~tx_code:0 ~rx_code:0 ~stuff_n:3 ~se0:0 ~idle_bits:0 ~stuff_en:true ~txcode_en:true;
+    for _ = 1 to 16 do
+      rx_window ~enc:(0, 3) ()
+    done;
+    for _ = 1 to 6 do
+      for sm = 0 to num_sms - 1 do
+        crc_probe sm
+      done
+    done;
+    (* err_rise (lcu.md 4.6 step 1): STUFF_N 3, frames sent unstuffed, so each run of 6 or 7 equal
+       bits has a wrong stuff bit on the fourth. 12 windows, a run in every frame. *)
+    seg_all ~tx_code:0 ~rx_code:0 ~stuff_n:3 ~se0:0 ~idle_bits:0 ~stuff_en:true ~txcode_en:true;
+    for _ = 1 to 12 do
+      rx_window ~run_p:1.0 ~enc:(0, 0) ()
+    done;
+    (* stuff_sent (lcu.md 4.4, 4.5): NRZ with TXCODE_EN and STUFF_EN, STUFF_N 1, forced OUT of
+       all-zero and all-one OSR (16 bits each, 4 rounds per SM). *)
+    seg_all ~tx_code:0 ~rx_code:0 ~stuff_n:1 ~se0:0 ~idle_bits:0 ~stuff_en:true ~txcode_en:true;
+    for sm = 0 to num_sms - 1 do
+      for _ = 1 to 4 do
+        forced_osr sm ~ones:false;
+        forced_out sm 16;
+        forced_osr sm ~ones:true;
+        forced_out sm 16
+      done
+    done;
+    (* tx_pin_changes: NRZI with TXCODE_EN, zero bits from OSR, so each coded OUT toggles the
+       SM's own OUT pin (lcu.md 4.4). 40 bits per SM. *)
+    seg_all ~tx_code:1 ~rx_code:0 ~stuff_n:0 ~se0:0 ~idle_bits:0 ~stuff_en:false ~txcode_en:true;
+    for sm = 0 to num_sms - 1 do
+      forced_osr sm ~ones:false;
+      forced_out sm 40
+    done;
+    (* se0_rise (lcu.md 4.7 row 24): RX_SE0_EN, RX_PIN = 16 + sm; both pins low, release the upper
+       one, repeat. Six rises per SM. *)
+    for sm = 0 to num_sms - 1 do
+      seg_cfg sm ~tx_code:0 ~rx_code:0 ~stuff_n:0 ~se0:1 ~idle_bits:0 ~stuff_en:true ~txcode_en:true;
+      let p = per16.(sm) / 16 in
+      for _ = 1 to 6 do
+        set_pins [ sm, 0; sm + 1, 0 ] (2 * p);
+        set_pins [ sm + 1, 1 ] p
+      done
+    done;
+    (* idle_rise (lcu.md 4.7 row 27): IDLE_BITS 0, RX_EN; the pin is held for four bit periods
+       and toggled, ten times per SM. *)
+    for sm = 0 to num_sms - 1 do
+      seg_cfg sm ~tx_code:0 ~rx_code:0 ~stuff_n:0 ~se0:0 ~idle_bits:0 ~stuff_en:true ~txcode_en:true;
+      let p = per16.(sm) / 16 in
+      for k = 1 to 10 do
+        set_pins [ sm, k land 1 ] (4 * p)
+      done
+    done;
     for _ = 1 to 4 do
       for sm = 0 to num_sms - 1 do
         write_words ~fixed:false (0x040 + (4 * sm)) (List.init 4 (fun _ -> r32 ()))
