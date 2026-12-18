@@ -145,22 +145,40 @@ SHIPPED = {'num_sms': '3', 'lcu': 'true', 'cut': 'true', 'imem_depth': '64'}
 
 
 def vcd_config(path):
-    """The build configuration from the VCD's $comment header (the model lane writes
-    "$comment build: suite=... num_sms=N lcu=B cut=B imem_depth=D ... $end"). Returns (key, dict), with
-    key None when the header has no build comment."""
+    """Classify a VCD by its header, failing closed. Returns (key, kv, reason):
+    key 'cocotb' with kv = SHIPPED for a cocotb recording; key 'lockstep ...' with kv from the build
+    comment for a lockstep recording; key None (and a reason) for anything else, which is rejected.
+
+    cocotb: a "$comment build: suite=cocotb dut=polyglot src=src/polyglot.v ..." line (model lane
+    5dca536 onward), or no build line at all but the cocotb output names (out_uo_out, out_uio_out,
+    out_uio_oe) that vcd2stim reads. A cocotb build line must name dut=polyglot and src=src/polyglot.v.
+    lockstep: a build line whose suite is not cocotb and which carries num_sms=."""
+    build = None
+    out_names = set()
     with open(path, errors='replace') as f:
         for i, line in enumerate(f):
-            if i > 60 or line.startswith('$enddefinitions'):
+            if line.startswith('$enddefinitions'):
                 break
-            if line.startswith('$comment') and 'build:' in line:
-                body = line.split('build:', 1)[1].replace('$end', '')
-                kv = dict(t.split('=', 1) for t in body.split() if '=' in t)
-                who = kv.get('suite') or kv.get('dut') or '?'
-                key = ' '.join([who] + [f'{k}={kv[k]}' for k in ('num_sms', 'lcu', 'cut', 'imem_depth') if k in kv])
-                return key, kv
-    # No lockstep build line: the cocotb suite. Its build compiles src/project.v and src/polyglot.v
-    # (test/Makefile PROJECT_SOURCES), so it is the shipped netlist by construction.
-    return 'cocotb', dict(SHIPPED)
+            if line.startswith('$comment') and 'build:' in line and build is None:
+                build = line.split('build:', 1)[1].replace('$end', '')
+            if line.startswith('$var'):
+                p = line.split()
+                if len(p) >= 5:
+                    out_names.add(p[4])
+    if build is not None:
+        kv = dict(t.split('=', 1) for t in build.split() if '=' in t)
+        suite = kv.get('suite')
+        if suite == 'cocotb':
+            if kv.get('dut') == 'polyglot' and kv.get('src') == 'src/polyglot.v':
+                return 'cocotb', dict(SHIPPED), ''
+            return None, kv, 'cocotb build line with unexpected dut/src'
+        if suite and 'num_sms' in kv:
+            key = ' '.join([suite] + [f'{k}={kv[k]}' for k in ('num_sms', 'lcu', 'cut', 'imem_depth') if k in kv])
+            return 'lockstep ' + key, kv, ''
+        return None, kv, 'build line is neither cocotb nor lockstep'
+    if {'out_uo_out', 'out_uio_out', 'out_uio_oe'} <= out_names:
+        return 'cocotb', dict(SHIPPED), ''
+    return None, {}, 'no build line and no out_ outputs'
 
 
 def is_shipped(kv):
@@ -303,17 +321,20 @@ def main():
     summary = []
     groups = {m: [] for m in models}
     cycles_total = {m: 0 for m in models}
-    skipped, failed = [], []
+    skipped, failed, rejected = [], [], []
     config_skips = collections.Counter()
     suite_counts = collections.Counter()
     for path in vcds:
         name = os.path.splitext(os.path.basename(path))[0]
         stem = os.path.join(work, 'stim', name)
-        key, kv = vcd_config(path)
+        key, kv, reason = vcd_config(path)
+        if key is None:
+            rejected.append(f'{name}: {reason}')
+            continue
         suite = 'cocotb' if key == 'cocotb' else 'lockstep'
         suite_counts[suite] += 1
         if not is_shipped(kv):
-            config_skips[key or 'no build comment'] += 1
+            config_skips[key] += 1
             continue
         chosen = None
         for m in models:
@@ -399,12 +420,13 @@ def main():
             if rc.returncode != 0:
                 sys.exit('verilator_coverage failed: ' + rc.stderr)
 
-    print(f'suites in the directory: {dict(suite_counts)} (cocotb = no lockstep build line, shipped by construction)')
+    print(f'suites in the directory: {dict(suite_counts)} (cocotb = cocotb build line or out_ outputs, shipped by construction)')
+    print(f'rejected (fail closed) {len(rejected)} VCDs' + (': ' + '; '.join(rejected[:20]) if rejected else ''))
     print(f'config gate: replaying shipped config {SHIPPED}')
     for key, n in sorted(config_skips.items()):
         print(f'skipped (config not shipped) {n} VCDs: {key}')
-    print(f'shipped-config VCDs selected: {len(vcds) - sum(config_skips.values())} of {len(vcds)}')
-    summary.insert(0, f'CONFIG-GATE shipped={SHIPPED} selected={len(vcds) - sum(config_skips.values())} '
+    print(f'shipped-config VCDs selected: {len(vcds) - sum(config_skips.values()) - len(rejected)} of {len(vcds)}')
+    summary.insert(0, f'CONFIG-GATE shipped={SHIPPED} selected={len(vcds) - sum(config_skips.values()) - len(rejected)} rejected={len(rejected)} '
                       f'skipped={sum(config_skips.values())}')
     for key, n in sorted(config_skips.items()):
         summary.insert(1, f'CONFIG-SKIP {n} {key}')

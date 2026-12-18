@@ -1,10 +1,20 @@
+"""Edge-aligned input experiment for one cocotb VCD (see HOLES.md, ruling 14). Experiment only.
+
+Usage: edge_exp.py VCD_NAME [full|scan]
+Environment (or the defaults shown):
+  REPO          repository root (default: two levels above this file's directory)
+  FLOW_SCRATCH  scratch root holding tests_b6/test/cov_vcd and the work dirs (required)
+  REPLAY        replay_polyglot binary (default: FLOW_SCRATCH/work_cocotb/replay_polyglot)
+"""
 import sys, os, struct, subprocess, shutil
-REPO = '/home/aryan/protocol-emulator-asic/.claude/worktrees/agent-ae25f69b277f48f20'
+REPO = os.environ.get('REPO') or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, 'flow/coverage'))
 import replay
-F = '' + os.environ.get('FLOW_SCRATCH', '/tmp/flow-scratch') + ''
-VCDDIR = F + '/tests_b6/test/cov_vcd'
-REPLAY = F + '/work_cocotb/replay_polyglot'
+F = os.environ.get('FLOW_SCRATCH')
+if not F:
+    sys.exit('set FLOW_SCRATCH to the scratch root')
+VCDDIR = os.path.join(F, 'tests_b6/test/cov_vcd')
+REPLAY = os.environ.get('REPLAY') or os.path.join(F, 'work_cocotb/replay_polyglot')
 WANT = {'clk': None, 'rst_n': None, 'ui_in': None, 'uio_in': None}
 
 def scan(path):
