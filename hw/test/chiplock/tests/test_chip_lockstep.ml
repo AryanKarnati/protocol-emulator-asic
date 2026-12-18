@@ -10,7 +10,12 @@ open Polyglot_chiplock
    need it), and the 4-SM, 64-word chip of the block 3 exit checks. The absent-SM mutants need a
    3-SM config, and both 3-SM configs have one (SM3 is absent). The list order is the one the CI
    budget was measured with (docs/chip.md 13). *)
-let configs = [ 3, 32; 4, 64; 3, 64 ]
+let all_configs = [ 3, 32; 4, 64; 3, 64 ]
+
+(* VCD-only shipped mode: with LOCKSTEP_VCD_DIR and LOCKSTEP_VCD_SHIPPED set, only the shipped
+   configuration (3 SMs, 64 words) runs, and the mutant sweep is skipped. The VCDs are the output. *)
+let vcd_shipped = Sys.getenv_opt "LOCKSTEP_VCD_DIR" <> None && Sys.getenv_opt "LOCKSTEP_VCD_SHIPPED" <> None
+let configs = if vcd_shipped then [ 3, 64 ] else all_configs
 
 let clean_cases = 4
 let cycles = 3000
@@ -105,10 +110,12 @@ let () =
           incr i
         done;
         if not !caught then missed := name :: !missed))
-    Polyglot_chip_mutants.Chip_mutants.models;
+    (if vcd_shipped then [] else Polyglot_chip_mutants.Chip_mutants.models);
   if !missed <> []
   then failwith ("chip mutants not caught in CI: " ^ String.concat " " (List.rev !missed));
-  print_endline
+  if vcd_shipped
+  then print_endline "chip lockstep: VCD-only shipped mode (3 SMs, 64 words): clean and directed cases run, mutants skipped"
+  else print_endline
     "chip lockstep: clean cases pass at 3 SMs and 32 words, 4 SMs and 64 words, and 3 SMs and 64 words; \
      the directed cases pass at each configuration; every CI chip mutant is caught"
 ;;

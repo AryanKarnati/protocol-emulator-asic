@@ -13,6 +13,10 @@ let cases =
 
 let cycles = 3000
 
+(* VCD-only shipped mode (LOCKSTEP_VCD_DIR and LOCKSTEP_VCD_SHIPPED): only the shipped (cut) runs,
+   and the profile gate is not evaluated. *)
+let vcd_shipped = Sys.getenv_opt "LOCKSTEP_VCD_DIR" <> None && Sys.getenv_opt "LOCKSTEP_VCD_SHIPPED" <> None
+
 let () =
   (* HWCFG (chip.md 8.1): version 3, LCU, 3 SMs, 64 words. *)
   let m = Chip.create ~num_sms:3 ~imem_depth:64 ~lcu:true () in
@@ -26,7 +30,7 @@ let () =
   if v <> 0x3D40_0304
   then failwith (Printf.sprintf "HWCFG shipped: 0x%08x, expected 0x3D400304" v);
   Chip_lockstep.check_port_list ();
-  for i = 0 to cases - 1 do
+  for i = 0 to (if vcd_shipped then -1 else cases - 1) do
     let seed = 8000 + i in
     let c = Chip_gen.generate ~target:cycles ~seed ~imem_depth:64 ~lcu:true ~num_sms:3 () in
     match Chip_lockstep.run c with
@@ -34,7 +38,7 @@ let () =
     | Chip_lockstep.Fail f ->
       failwith (Printf.sprintf "LCU chip case %d (seed %d): %s" i seed (Chip_lockstep.describe f))
   done;
-  Printf.printf "chip lcu lockstep: %d cases at 3 SMs, 64 words, all passing; HWCFG 0x31400304\n" cases;
+  if not vcd_shipped then Printf.printf "chip lcu lockstep: %d cases at 3 SMs, 64 words, all passing; HWCFG 0x31400304\n" cases;
   (* The shipped config (ruling 19): the same generator, the RTL circuit_cut and the model with both
      cuts, LCU on every SM (lcu_sms = 3). *)
   for i = 0 to cases - 1 do
@@ -84,13 +88,17 @@ let () =
           let floor = if cname = "se0_rise" then 1 else per_case * n in
           let k = Chip_profile.index cname in
           for sm = 0 to num_sms - 1 do
+            Printf.printf "margin %s %s sm%d count %d floor %d (%.2fx)\n" name cname sm acc.(k).(sm)
+              floor
+              (float_of_int acc.(k).(sm) /. float_of_int (max 1 floor));
             if acc.(k).(sm) < floor
             then
               gate_failures :=
                 Printf.sprintf "%s %s sm%d (%d < %d)" name cname sm acc.(k).(sm) floor :: !gate_failures
           done)
         Chip_profile.floors_per_case)
-    [ "full LCU", false; "shipped (cuts 1 and 2)", true ];
+    (List.filter (fun (_, cut) -> cut || not vcd_shipped) [ "full LCU", false; "shipped (cuts 1 and 2)", true ]);
+  if vcd_shipped then print_endline "chip profile: VCD-only shipped mode, gate not evaluated" else
   match !gate_failures with
   | [] -> print_endline "chip profile coverage gate: all floors met on every SM"
   | l ->
