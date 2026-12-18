@@ -158,3 +158,18 @@ The rule folds 134 flop outputs. Named ones: LCU rxcfg_q[5..7] and [24..31] (11 
 Remaining LCU hole groups (chip context, all in dm and in_val): sm.lcu dm 0->1 x19 and 1->0 x19; sm_0.lcu dm 0->1 x31 and 1->0 x31; sm_1.lcu dm 1->0 x31 and 0->1 x30, in_val and in_val_0 1->0 x7 each and 0->1 x4 each.
 
 Sanity: rxcfg_q[5..7] and [24..31] are CONST in all three LCUs; rxcfg_q[0..4] and [8..23] stay countable. Yosys netlist as before (opt_expr and opt_clean only).
+
+## Cocotb corpus at b6-tests 88cd5fa (139 recordings, 2026-12-18)
+
+The cocotb set is now the full 139-recording corpus from Model-B's run at 88cd5fa (copied to scratch before use). Replay: 139 selected, 139 OK, 0 failed, 0 rejected, outputs checked in all 139, 4,408,486 cycles. The old 118 + 8 cocotb set is dropped from the union. Union: lockstep 66 + cocotb 139 + campaign 306.
+
+The chip-context figures for the six SM and LCU instances are unchanged to two decimals from the bb19506 union: the 139-recording set adds 67 hit points, all in fifo_join_0 and fifo_join_1 word bits.
+
+| instance | CONST | UNOBS | toggle excl CONST+UNOBS | raw | excl CONST | line |
+|---|---|---|---|---|---|---|
+| sm | 142 | 60 | 99.73 | 96.20 | 98.97 | 100 |
+| sm_0 | 142 | 60 | 97.52 | 93.99 | 96.70 | 100 |
+| sm_1 | 142 | 60 | 99.08 | 95.49 | 98.24 | 100 |
+| sm.lcu | 86 | 52 | 96.70 | 87.60 | 93.85 | 100 |
+| sm_0.lcu | 86 | 52 | 94.62 | 85.74 | 91.86 | 100 |
+| sm_1.lcu | 86 | 52 | 92.80 | 84.11 | 90.12 | 100 |
