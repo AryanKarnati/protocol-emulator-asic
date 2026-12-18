@@ -1449,6 +1449,12 @@ module Directed = struct
     write b 0x208 0x800C0000;
     if num_sms >= 2 then write b 0x248 0x400C0000;
     idle b 120;
+    (* Capacity-0 attempts (engine.md 3, the coverage bins fifo.cap0): a forced PULL on SM0, whose
+       TX FIFO has capacity 0 (FJOIN_RX), and a forced PUSH on SM1, whose RX FIFO has capacity 0
+       (FJOIN_TX). Both are non-blocking, so they do not stall the case. *)
+    write b 0x210 (Isa.encode (Isa.Pull { delay_side = 0; if_empty = false; block = false }));
+    if num_sms >= 2
+    then write b 0x250 (Isa.encode (Isa.Push { delay_side = 0; if_full = false; block = false }));
     read b 0x00C;
     idle b 8;
     finish b ~num_sms ~imem_depth

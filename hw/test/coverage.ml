@@ -221,6 +221,7 @@ let required : (string * string list) list =
       @ List.concat_map
           (fun f -> List.map (fun b -> Printf.sprintf "pull.ifempty%d.block%d" f b) [ 0; 1 ])
           [ 0; 1 ] )
+  ; ( "fifo_cap0", [ "fifo.cap0.rx.push"; "fifo.cap0.tx.pull" ] )
   ; ( "mov"
     , List.concat_map
         (fun (_, d) ->
@@ -414,10 +415,14 @@ let keys (a : Pgsim.attempt) : string list =
      if fx "autopull" then add ("cfg.autopull." ^ thresh_cls c.Config.pull_thresh)
    | Isa.Push { if_full; block; _ } ->
      add "op.push";
-     add (Printf.sprintf "push.iffull%d.block%d" (b01 if_full) (b01 block))
+     add (Printf.sprintf "push.iffull%d.block%d" (b01 if_full) (b01 block));
+     (* PUSH writes the RX FIFO: capacity 0 when FJOIN_TX joins the TX FIFO into it *)
+     if c.Config.fjoin_tx then add "fifo.cap0.rx.push"
    | Isa.Pull { if_empty; block; _ } ->
      add "op.pull";
-     add (Printf.sprintf "pull.ifempty%d.block%d" (b01 if_empty) (b01 block))
+     add (Printf.sprintf "pull.ifempty%d.block%d" (b01 if_empty) (b01 block));
+     (* PULL reads the TX FIFO: capacity 0 when FJOIN_RX joins the RX FIFO into it *)
+     if c.Config.fjoin_rx then add "fifo.cap0.tx.pull"
    | Isa.Mov { dest; op; source; _ } ->
      add "op.mov";
      add
