@@ -343,20 +343,30 @@ class Node(object):
 
 
 class CanBus(object):
-    """The wired-AND bus between the chip (uo_out[3] -> ui_in[4]) and the model nodes."""
+    """The wired-AND bus between the chip (uo_out[3] -> ui_in[4]) and the model nodes.
 
-    def __init__(self, t, nodes, chunk=CHUNK):
+    delay is a one-way propagation delay in cycles between the chip and the model nodes: the nodes
+    see the chip's pad delay cycles late, and the chip sees the nodes' drive delay cycles late (the
+    chip's own pad reaches its input at once). It is rounded down to whole chunks."""
+
+    def __init__(self, t, nodes, chunk=CHUNK, delay=0):
         self.t, self.nodes, self.chunk = t, list(nodes), chunk
+        self.k = delay // chunk
         self.cycle = t.cycle()
         self.level = 1
         t.ext(0x10, 0)
         self.chip = None
+        self.chip_hist = []
+        self.drv_hist = []
         self.chip_edges = []  # (cycle, level) of every change of the chip's TX pad
         self.bus_edges = []
 
     def sync(self):
         """After host operations (SPI transfers) advanced the simulation by themselves."""
         self.cycle = self.t.cycle()
+
+    def _back(self, hist):
+        return hist[-1 - self.k] if len(hist) > self.k else 1
 
     def step(self, n=None):
         n = n or self.chunk
@@ -367,14 +377,18 @@ class CanBus(object):
         if chip != self.chip:
             self.chip_edges.append((self.cycle, chip))
             self.chip = chip
-        bus = chip
+        self.chip_hist.append(chip)
+        seen = self._back(self.chip_hist)
         for nd in self.nodes:
-            bus &= nd.drive
+            drv = 1
+            for o in self.nodes:
+                drv &= o.drive
+            nd.step(self.cycle, seen & drv)
+        drv = 1
         for nd in self.nodes:
-            nd.step(self.cycle, bus)
-        new = chip
-        for nd in self.nodes:
-            new &= nd.drive
+            drv &= nd.drive
+        self.drv_hist.append(drv)
+        new = chip & self._back(self.drv_hist)
         if new != self.level:
             self.t.ext(new << 4, 0)
             self.level = new

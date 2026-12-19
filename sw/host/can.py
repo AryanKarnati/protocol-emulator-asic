@@ -16,6 +16,7 @@ PIN_TX = 11  # uo_out[3]; dominant (0) from reset until SM0 starts, see NOTES.md
 PIN_RX = 20  # ui_in[4]
 PIN_TXING = 9  # uo_out[1]: SM0 raises it while it sends, SM1 reads it
 IRQ_GO, IRQ_ACK, IRQ_TOKEN = 4, 5, 6
+MOV_PINS_RECESSIVE = 0xA00B  # mov pins, ~null
 CLOCK = 60000000
 STUFF_N = 5
 HDR_BITS = 19  # SOF, identifier (11), RTR, IDE, r0, DLC (4)
@@ -53,6 +54,8 @@ def frame_bits(ident, data=b"", rtr=False, dlc=None):
     CRC and the CRC delimiter (1). A remote frame has no data; dlc is then the requested length."""
     if not 0 <= ident < 0x800:
         raise ValueError("identifier is 11 bits")
+    if ident >= 0x7F0:
+        raise ValueError("identifiers 0x7F0 to 0x7FF are not allowed (Part A 3.1.1: ID-10 to ID-4 not all recessive)")
     data = bytes(data)
     if rtr:
         if data:
@@ -189,6 +192,7 @@ class SendResult(object):
 
     def __init__(self):
         self.status = self.PENDING
+        self.whole = False  # SM0 sent every bit to the CRC delimiter; the ACK slot is still to judge
         self.slot = None  # the slot of the mismatch for LOST and BIT_ERROR
 
 
@@ -215,14 +219,14 @@ class CanNode(object):
         c = self.chip
         tx = self._load(self.paths[0], 0, 0)
         rx = self._load(self.paths[1], 1, 0)
-        ack = self._load(self.paths[2], 0, 24)
+        ack = self._load(self.paths[2], 0, 26)
         self.prog = (tx, rx, ack)
         s0, s1, s2 = c.sm(SM_TX), c.sm(SM_RX), c.sm(SM_ACK)
         for sm in (s0, s1, s2):
             sm.active(0)
         d = float(self.div)
-        s0.init(prog=tx, clkdiv=d, in_base=PIN_RX, out_base=PIN_TX, out_count=1, set_base=PIN_TXING,
-                set_count=1, jmp_pin=PIN_TX, out_shiftdir=1, autopull=True, pull_thresh=32,
+        s0.init(prog=tx, clkdiv=d, in_base=PIN_TX, out_base=PIN_TX, out_count=1, set_base=PIN_TXING,
+                set_count=1, jmp_pin=PIN_RX, out_shiftdir=1, autopull=True, pull_thresh=32,
                 autopush=False)
         s1.init(prog=rx, clkdiv=d, in_base=26, jmp_pin=PIN_TXING, in_shiftdir=0, autopush=True,
                 push_thresh=32, fifo_join=pg.PIO_JOIN_RX)
@@ -272,9 +276,9 @@ class CanNode(object):
             self._report(s0.get())
         while s1.rx_fifo():
             self.words.append(s1.get())
-        if c._reg_read(pg.REG_FDEBUG) & (1 << (8 + SM_RX)):
+        if c._reg_read(pg.REG_FDEBUG) & (1 << SM_RX):  # RXSTALL: SM1 found its FIFO full
             self.overrun = True
-            c._reg_write(pg.REG_FDEBUG, 1 << (8 + SM_RX))
+            c._reg_write(pg.REG_FDEBUG, 1 << SM_RX)
         while self.words:
             q, _ = stream_words(self.words[0])
             if len(self.words) < q:
@@ -294,7 +298,7 @@ class CanNode(object):
         if res.status != SendResult.PENDING:
             return
         if word == 0xFFFFFFFF:
-            res.status = "whole"  # settled by the own-frame stream (ack slot and bit check)
+            res.whole = True  # settled by the own-frame stream (ack slot and bit check)
             return
         slot = len(stuffed) - 1 - word
         res.slot = slot
@@ -308,10 +312,10 @@ class CanNode(object):
         if self.sent is None:
             return
         res, bits, stuffed, ident, arb = self.sent
-        if res.status != "whole":
+        if res.status != SendResult.PENDING or not res.whole:
             return
-        if f.ident != ident:
-            return
+        if f.bits[:HDR_BITS] != bits[:HDR_BITS]:
+            return  # another node's frame: the own stream has our header
         if f.bits[: len(bits) - 1] != bits[:-1]:
             res.status = SendResult.BIT_ERROR
         elif not f.ack_seen:
@@ -319,6 +323,14 @@ class CanNode(object):
         else:
             res.status = SendResult.SENT
         f.own = True
+
+    def stop(self):
+        """Disable the three SMs and release pin 11. Disabling during an ACK pulse would leave pin 11
+        dominant, so a forced `mov pins, ~null` on SM0 (OUT_BASE 11) follows."""
+        c = self.chip
+        for n in (SM_TX, SM_RX, SM_ACK):
+            c.sm(n).active(0)
+        c.sm(SM_TX).exec(MOV_PINS_RECESSIVE)
 
     def take(self):
         """Pop the received frames since the last call (our own frames are included)."""

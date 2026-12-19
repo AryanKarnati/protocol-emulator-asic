@@ -12,19 +12,21 @@ start:
     wait 1 irq 4              ; go: the host has loaded the frame
     pull block                ; word 0: the slot count - 1 (SOF to CRC delimiter, stuff bits
     out x, 8                  ; counted) in its low 8 bits, then the frame bits
-    wait 1 irq 6              ; token: the bus is idle (RX program)
+tok: wait 1 irq 6             ; token: the bus is idle (RX program)
     set y, 29
-ifs: jmp y--, ifs [13]        ; 420 ticks: the rest of EOF 7 and the intermission
+ifs: jmp pin, ok              ; JMP_PIN = pin 20, the bus: recessive, go on
+    jmp tok                   ; dominant: another node started. Cancel, wait for the next token
+ok: jmp y--, ifs [12]         ; 14 ticks a pass, 420 ticks: the rest of EOF 7 and the intermission
     set pins, 1               ; TXING (pin 9) high
 bit: out pins, 1 [31]         ; tick 0: a data bit, or a stuff bit when one is due
     mov isr, null [31]
     mov y, y [25]
-    in pins, 1                ; tick 90: the bus (pin 20), 75 percent of the bit
+    in pins, 1                ; tick 90: the TX level read back (pin 11), IN_BASE 11
     mov y, isr
-    jmp pin, t1               ; JMP_PIN = pin 11, the TX level read back
-    jmp y--, mm               ; sent dominant, bus recessive
+    jmp pin, t1               ; JMP_PIN = pin 20, the bus, at tick 90 (75 percent of the bit)
+    jmp y--, mm               ; bus dominant, sent recessive
     jmp nxt
-t1: jmp y--, nxt [1]          ; sent recessive, bus recessive
+t1: jmp y--, nxt [1]          ; bus recessive, sent recessive
 mm: mov pins, ~null           ; mismatch: release the bus
     jmp rep
 nxt: jmp x--, bit [24]

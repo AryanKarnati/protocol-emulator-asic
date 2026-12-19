@@ -2,16 +2,19 @@
 
 A node for a classical CAN bus: base frame format, 11-bit identifiers, data and remote frames,
 DLC 0 to 8, at 500 kbit/s or 125 kbit/s from the 60 MHz clock. It is programs and host code only:
-no chip change. It uses three state machines and 63 of the 64 IMEM words. The host side is
+no chip change. It uses three state machines and 64 of the 64 IMEM words (no word is spare). The host side is
 `sw/host/can.py`. The tests are `sw/host/test/test_can_node.py`, with an independent second node in
 `sw/host/test/can_model.py`.
 
-Specification: Bosch, CAN Specification 2.0, part A (September 1991), the sections on Frame formats
-(data frame, remote frame; the fields), Coding (bit stuffing), Error detection (bit, stuff, CRC,
-form and acknowledgement errors), Bus arbitration, Interframe space and Bit timing requirements.
-The bus-integration rule (11 recessive bits) is from ISO 11898-1, which part A does not state. I did
-not have the documents open while building this; the clause names above are from memory, not page
-numbers. The tests check the behaviour against my own reading of them (can_model.py).
+Specification: Bosch, CAN Specification 2.0 (September 1991), part A. Sections used: 2 (arbitration),
+3.1.1 (data frame; the identifier's 7 most significant bits must not all be recessive, so 0x7F0 to
+0x7FF are forbidden and `can.py` rejects them), 3.1.2 (remote frame), 3.1.5 (interframe spacing:
+intermission of 3 bits), 4 (message validation), 5 (coding, bit stuffing), 6.1 (error detection),
+6.2 (error signalling), 7 (fault confinement), 8 (bit timing requirements) and 9 (oscillator
+tolerance). Section numbers are as the independent checker gave them; I have not re-checked them
+against the document. The bus-integration rule (11 recessive bits) is from ISO 11898-1 and its
+clause numbers are unverified. The tests check the behaviour against my reading of the spec
+(`can_model.py`).
 
 It is AI-written code. Its checks are independent of the code under test: can_model.py is a second
 node written from the spec, with its own CRC, stuffing and arbitration. It shares no code with
@@ -21,11 +24,11 @@ can.py, with `lcu_can_tx`/`lcu_can_rx` or with the cocotb lane's node.
 
 | File | Where | Words |
 | --- | --- | --- |
-| `can_tx.pio` | SM0, page 0, origin 0 | 24 |
-| `can_ack.pio` | SM2, page 0, origin 24 | 6 |
+| `can_tx.pio` | SM0, page 0, origin 0 | 26 |
+| `can_ack.pio` | SM2, page 0, origin 26 | 6 |
 | `can_rx.pio` | SM1, page 1, origin 0 | 32 |
 
-Total 62 words of 64 (page 0: 30 of 32, page 1: 32 of 32). `lcu_can_tx` and `lcu_can_rx` are
+Total 64 words of 64 (page 0: 32 of 32, page 1: 32 of 32). `lcu_can_tx` and `lcu_can_rx` are
 unchanged and still pass their own tests; this node does not use them.
 
 ## Pins
@@ -92,9 +95,12 @@ A mismatch ends the frame for the transmitter, whatever the field: arbitration i
 same comparison. The host decides what a mismatch is (`CanNode._report`):
 
 - sent recessive, read dominant, in slots 1 to the end of RTR (stuff bits included), SOF excluded:
-  **arbitration lost** (spec: Bus arbitration). The node released the bus at that slot, so it drove
+  **arbitration lost** (spec: section 2 arbitration). The node released the bus at that slot, so it drove
   nothing dominant afterwards. It keeps receiving: SM1 saw the whole frame and delivers it (the
   winner's frame), and acknowledges it if its CRC is good.
+  A dominant bit seen on a recessive stuff bit inside the arbitration field is also LOST (the
+  literal reading of 6.1: the bit-error exception covers the stuffed arbitration field). Contenders
+  share the prefix and so the stuff bits, so it can come only from a disturbance.
 - any other mismatch (including sent dominant read recessive anywhere, and any mismatch after the
   RTR bit): **bit error** (spec: Error detection, Bit error). Not an error in the ACK slot: SM0
   does not compare the tail.
@@ -102,12 +108,21 @@ same comparison. The host decides what a mismatch is (`CanNode._report`):
 The report word is the number of slots still to send (0xFFFFFFFF if the frame went out whole);
 SM0 pushes it to its RX FIFO.
 
-**Start rule.** A node starts a frame only when the bus is idle. SM1 raises the token at the sample
-of EOF bit 7. SM0 then waits 420 ticks (the rest of EOF 7, then the 3 bits of the intermission) and
-sends the SOF. So a frame starts after 11 recessive bits following the ACK delimiter's end: the
-ACK delimiter, EOF (7) and the intermission (3) (spec: Interframe space; ISO 11898-1 for the 11).
-After reset or an error the token comes only after SM1's IDLE flag (12 quiet bit times: the LCU
-counts in whole 2-bit steps), which is the bus integration, one bit more than ISO 11898-1's 11.
+**Start rule.** A node starts a frame only when the bus is idle: 3.1.5 allows a SOF after the
+intermission, that is 10 recessive bits after the ACK delimiter (EOF 7 and intermission 3), and
+ISO 11898-1 adds the 11-bit bus integration after reset or an error. SM1 raises the token (IRQ 6)
+at the sample of EOF bit 7. SM0 consumes it, then runs a 30 pass wait of 14 ticks (420 ticks: the
+rest of EOF 7 and the 3 intermission bits), and sends the SOF at the end. **On every pass the wait
+reads the bus (JMP_PIN is pin 20, the bus) and a dominant level cancels the start:** SM0 goes back
+to waiting for a token (the frame stays in the OSR and the FIFO), and SM1 receives the frame that
+started. So the bus has been recessive through the whole wait up to the SOF, whether the host's go
+came before EOF 7 or long after the last frame (the token stays set until the next SOF, so a late
+go still waits the 420 ticks). Measured (`test_frame_spacing_is_eof_plus_intermission`): the SOF is 10.13 bit times after the end of the ACK delimiter, 16 cycles later than the nominal 10, from the token latency and the wait loop. A start by another node less than one pass (14 ticks) before the
+SOF is not seen: the two SOFs are 14 cycles apart at most, 12 percent of a bit, and arbitration
+goes on as for a same-edge start (the compare at 75 percent). To have JMP_PIN on the bus, SM0
+reads its TX level back with `in pins, 1` (IN_BASE 11) and the bus with `jmp pin`: the compare in
+the bit loop is the same code with the roles swapped. The wait costs the 2 words that were free on
+page 0: the program is now 26 words and the ACK program starts at word 26.
 
 **Two nodes starting together.** Both see the same SOF edge; the model in the test starts at the
 chip's SOF (`start="sof"`). The bits are compared in lockstep; the loser (recessive against dominant)
@@ -191,20 +206,29 @@ Every program timing is in ticks, 120 to a bit. At 500 kbit/s the SM clock divid
   edge, so it is more tolerant to a slow or fast transmitter, and less to a noise edge in the middle
   of a bit (which a spec node would correct by at most SJW, and this one follows). The transmit side
   does not resync: it counts exact bit slots from its own SM clock.
-- **Oscillator tolerance.** Receive: because the LCU restarts its phase on every edge, the error
-  that builds up is the drift over the longest edge-free run, 6 bit times at most (five equal bits
-  and a stuff bit), plus the 50 percent sample margin: the limit is about +/- 8 percent
-  in theory (half a bit over 6). Measured in the sim (a frame of 8 data bytes with long runs, sent by
-  can_model.py with its bit time scaled): the chip received it correctly from a node 7 percent fast
-  to 10 percent slow, and failed at 10 percent fast (the 0.93 to 1.10 sweep; 0.90 failed); the
-  suite tests 0.96, 0.98, 1.02 and 1.04. The spec asks for 1.58 percent at most, so this is
-  far inside it. Transmit: the bit slots are exact counts of the chip's clock, so the transmit
-  error is the chip's own oscillator; a receiver with the spec's 1.58 percent has to be within that
-  of the chip. The model node is itself limited (SJW of 10 percent of a bit, resync of 12 cycles
-  at most): at 3 percent it loses a chip frame of eight zero bytes, which is the model's limit, not the
-  chip's. The sim has no clock jitter.
+- **Oscillator tolerance (spec section 9: 1.58 percent needed).** Receive: because the LCU restarts
+  its phase on every edge, the error that builds up is the drift over the longest edge-free run,
+  6 bit times at most (five equal bits and a stuff bit), against the 50 percent sample margin: about
+  +/- 8 percent in theory (half a bit over 6). Measured: my sweep (8 data bytes with long runs, from
+  `can_model.py` with its bit time scaled, steps of 2 to 3 percent) received correctly from a node
+  7 percent fast to 10 percent slow. The independent checker measured 9 percent fast to 10 percent
+  slow, which I take as the better figure. Acknowledgement is stricter: the checker found the model
+  accepting the chip's ACK only up to 3 percent slow at an 87.5 percent sample point and 5 percent at
+  75 percent, because the chip's ACK pulse is placed from its own sample of the CRC delimiter (60
+  ticks later, 120 long). A transmitting node whose clock is slow by more than that sees an ACK error
+  from a conforming chip. Transmit: the bit slots are exact counts of the chip's clock, so the error
+  is the chip's oscillator. The model node is limited too (SJW of 10 percent of a bit): at 3 percent
+  it loses a chip frame of eight zero bytes; that is the model, not the chip. The sim has no jitter.
 - **Bus loop delay.** The chip's own loop (pad to the synchroniser to `in pins`) is 3 to 4 cycles,
-  small against the 90 of the 75 percent point.
+  small against the 90 of the 75 percent point. `test_compare_point_is_75_percent` delays the model's
+  view and its drive by 30 and 36 cycles each way: the loss is still found at tick 90 and a compare at
+  tick 64 would miss it.
+- **Bus length (an estimate, not measured).** The compare at tick 90 must see a contender's
+  dominant bit: twice the one-way propagation delay, plus the transceiver loop delays at both ends
+  and the synchroniser, must fit in the 90 cycles (1.5 us at 500 kbit/s). With about 5 ns per metre,
+  and an assumed 150 to 250 ns of transceiver loop delay per node, that gives about 60 to 70 m at
+  500 kbit/s (the checker's figure). At 125 kbit/s the 75 percent point is 6 us and the bus can be
+  several times longer, with the same assumptions. A real bus has to respect the same figure.
 
 ## Limits (what this node does not do)
 
@@ -223,9 +247,10 @@ Every program timing is in ticks, 120 to a bit. At 500 kbit/s the SM clock divid
   it ends with a bad CRC, it is not acknowledged and SM1 re-integrates (`ST_EXT` is set in the
   status of the stream). A node on a bus that carries extended frames would hold them in the
   errored state.
-- **DLC 9 to 15 are not clamped to 8.** The spec says such a frame carries 8 data bytes. SM1 reads
-  DLC bytes (up to 15), so the frame is mis-sized, ends in a bad CRC and is not acknowledged.
-  `can.py` sets `ST_DLC`.
+- **DLC 9 to 15.** Part A forbids these values (the data length code is 0 to 8). The builder
+  rejects them for sending. As a receiver, SM1 reads DLC data bytes (up to 15) and does not clamp to
+  8, so a frame with such a DLC is read at the wrong length, ends in a bad CRC, gets no ACK, and
+  `can.py` sets `ST_DLC` on it.
 - **Join-as-transmitter on a SOF in the third intermission bit** (spec: Interframe space, a
   dominant bit there is a SOF) is not done: SM0 starts at the end of that bit. A node that starts
   there on the same edge still arbitrates (tested).
@@ -235,7 +260,9 @@ Every program timing is in ticks, 120 to a bit. At 500 kbit/s the SM clock divid
   on the next frame, from FDEBUG.
 - **One frame in flight** for the transmit side. SM0's TX FIFO is 4 words (8 joined is not used,
   since the RX FIFO is SM0's report path).
-- **Pin 11 hazard** (above).
+- **Pin 11 hazard** (above). `CanNode.stop()` disables the SMs and then forces `mov pins, ~null`
+  on SM0, so that a stop during an ACK pulse does not leave pin 11 dominant. Calling `active(0)` on
+  the SMs alone does.
 
 ## Host-link latency budget
 
@@ -255,8 +282,10 @@ flushes the TX FIFO and the report is looked up at the same time as the stream.
 **To receive.** One frame produces 3 to 6 words, the last at about EOF 7. The 8-word FIFO holds
 at least one whole maximum frame. If frames come back to back, the host must have taken the words
 of the frame before the next frame's words fill the FIFO: for DLC 0 frames (3 words each, about 60
-slots apart: 120 us at 500 kbit/s, 480 us at 125 kbit/s) the host must read within 2 frames of the
-first word (about 2 x 60 bit times). For longer frames it has longer. In SPI terms the cost is a
+47 bits apart: 44 bits and the 3 bit intermission, 94 us at 500 kbit/s, 376 us at 125 kbit/s) the
+host must drain at least once every 2 frames (188 us at 500 kbit/s, 752 us at 125 kbit/s): the
+8-word FIFO is full in the third frame. When it is, SM1 stalls (FDEBUG RXSTALL, bit 1) and
+frames are lost; `can.py` reads and clears the bit and sets `ST_OVERRUN`. For longer frames it has longer. In SPI terms the cost is a
 status read plus up to 6 word reads per frame: well within budget at both rates on a 15 MHz link, if
 the RP2350 polls at least every frame time. Words stay valid until read, so a late read costs only
 overrun risk, never corruption.
@@ -265,7 +294,7 @@ overrun risk, never corruption.
 sample to the dominant ACK is about 60 ticks, which no host step touches.
 
 **Deadlines in one line.** Per frame, the host must (1) not call `send` while the previous result is
-unread, (2) drain SM1's FIFO within about 2 minimum frames (120 us at 500 kbit/s, 480 us at 125 kbit/s)
+unread, (2) drain SM1's FIFO within about 2 minimum frames (188 us at 500 kbit/s, 752 us at 125 kbit/s)
 under a continuous burst, otherwise within the idle time to the next frame.
 
 ## Verified (sim) and not verified

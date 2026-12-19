@@ -1,7 +1,7 @@
 ; can_ack: CAN 2.0A node, ACK driver (SM2, page 0, after can_tx). NOTES.md has the design.
 .program can_ack
 .page 0
-.origin 24
+.origin 26
 .wrap_target
     wait 1 irq 5 [31]         ; the RX program sampled the CRC delimiter of a good frame
     mov y, y [23]             ; half a bit to the ACK slot
