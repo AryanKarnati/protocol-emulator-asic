@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Step 4, the chip-serve side: the host measurement of eth_diff_host.py through SimTransport to
-# `pgsim chip-serve` (the shipped 3 SMs, 64 words), at sck_half 2, cs_setup 2, cs_gap 2. Prints one
+# `pgsim chip-serve` (the shipped 3 SMs, 64 words), at sck_half 2, cs_setup 3 (default; H-CS), cs_gap 2. Prints one
 # JSON line, "ETH_DIFF_SERVE {...}", for comparison with the RTL run (test_eth_diff.py).
 #
 # Usage: eth_diff_serve.py PGSIM_CLI (micro|burst) [CS_SETUP, default 3]

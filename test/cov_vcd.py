@@ -135,7 +135,9 @@ async def _record(dut, name, module):
     # Test-driven inputs changed in the same time step as a rising clk edge (excluding t = 0):
     # rst_n, ena, ui_in, and the far end's level ext_uio (the BFM). A change at a rising-edge
     # timestamp shows up in a sample where clk is 1; a change at a falling-edge timestamp shows up
-    # in a sample where clk is 0 and is not counted. uio_in changes at a rising edge with ext_uio
+    # in a sample where clk is 0 and is not counted. This is an upper bound on changes at a rising
+    # edge: a change made in the middle of a low phase is first seen in the next sample, which is
+    # the rising-edge sample, so it counts too. uio_in changes at a rising edge with ext_uio
     # unchanged come from the chip's own pad outputs through tb.v (edge_feedback, reported apart).
     counted_inputs = {i for i, (sig, _, _) in enumerate(sigs) if sig in ("rst_n", "ena", "ui_in")}
     uio_idx = next(i for i, (sig, _, _) in enumerate(sigs) if sig == "uio_in")

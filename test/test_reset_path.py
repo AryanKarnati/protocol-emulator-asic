@@ -13,7 +13,7 @@
 #   MOSI 0, CS_N 1), so the link sees CS_N low only after the release.
 #   chip.md 9.2 and 8.1: PAD_OD and PAD_INV reset to 0. The pads are
 #     uio_out[i] = PAD_OD[i] ? 0 : lvl[i],   uio_oe[i] = oe[i] & ~(PAD_OD[i] & lvl[i]),
-#     lvl[i] = pins_out[i] ^ PAD_INV[i],     oe[i] = pins_oe[i] (pins 0 to 7),
+#     lvl[i] = pins_out[i] ^ PAD_INV[i],     oe[i] = pins_oe[i] ^ PAD_INV[16 + i] (pins 0 to 7, chip.md 9.2),
 #   so with PAD_OE, PAD_OUT, PAD_OD and PAD_INV nonzero the pads show the configured levels, and
 #   with all of them at reset they show 0 (engine.md R0).
 #

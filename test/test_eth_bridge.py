@@ -153,7 +153,8 @@ async def test_eth_bridge_send_back_to_back(dut):
     print(f"eth_bridge: send() {len(plan)} frames decoded; gap minimum {min(gaps)} cycles")
 
 
-@cocotb.test(skip=GATES, timeout_time=600_000_000, timeout_unit="ns")
+# Timeout: about 2x the clean sim time (3.74 ms for four frames); a broken link fails on the asserts.
+@cocotb.test(skip=GATES, timeout_time=8_000_000, timeout_unit="ns")
 async def test_eth_bridge_burst_back_to_back(dut):
     """Four frames back to back through ethernet.burst_send() over the bridge at SCK clk/4."""
     plan = _plan("burst")

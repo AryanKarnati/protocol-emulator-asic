@@ -192,16 +192,23 @@ async def try_in(bus, addr, endp=0):
     return await reply_to(bus, se0)
 
 
-async def control_in(bus, addr, wlength):
+async def control_in(bus, addr, wlength, names=None):
     """IN transactions until a short packet or wlength bytes. NAKs are retried: a NAK means the
-    firmware has not staged the next packet yet."""
+    firmware has not staged the next packet yet. The data stage starts with DATA1 and the toggle
+    flips after each ACKed packet (USB 2.0 8.5.3); each packet's PID is checked against it. names,
+    if given, collects the PIDs in order."""
     got = b""
+    toggle = "DATA1"
     for _ in range(MAX_NAK_RETRIES):
         d, ok, gap = await try_in(bus, addr)
         assert d is not None, "no reply to IN"
         if d["name"] == "NAK":
             continue
         expect(d, ok, gap, d["name"], f"IN to {addr}")
+        assert d["name"] == toggle, f"IN to {addr}: {d['name']}, want {toggle} (data toggle, USB 2.0 8.5.3)"
+        if names is not None:
+            names.append(d["name"])
+        toggle = "DATA0" if toggle == "DATA1" else "DATA1"
         payload = d.get("payload", b"")
         got += payload
         await bus.send(u.packet_with_eop(u.handshake_bits(u.PID_ACK)))
@@ -239,10 +246,14 @@ async def test_usb_dev_in_returns_staged_data(dut):
     await setup_stage(bus, 0, GET_DEVICE)
     await wait_for_device(dut, box, lambda d: d.state == ud.STATE_IN, "STATE_IN after SETUP")
     d, ok, gap = await try_in(bus, 0)
-    assert d is not None and d["name"] in ("DATA0", "DATA1"), f"IN after staging: {d}"
+    assert d is not None and d["name"] == "DATA1", f"IN after staging: {d} (the data stage starts with DATA1)"
     expect(d, ok, gap, d["name"], "IN after staging")
-    want = box["dev"].dev_desc[:8]
-    assert d["payload"] == want, f"IN payload {d['payload'].hex()} != {want.hex()}"
+    got = d["payload"]
+    # The descriptor header from the bytes themselves (USB 2.0 Table 9-8): bLength 0x12,
+    # bDescriptorType 1, bMaxPacketSize0 at offset 7 (8 for low speed).
+    assert got[0] == 0x12 and got[1] == 0x01 and got[7] == 8, f"descriptor header {got[:8].hex()}"
+    want = box["dev"].dev_desc[:8]  # the library's own descriptor, as a second check
+    assert got == want, f"IN payload {got.hex()} != {want.hex()}"
     await bus.send(u.packet_with_eop(u.handshake_bits(u.PID_ACK)))
     await tear_down(box, task)
 
@@ -327,7 +338,12 @@ async def test_usb_dev_enumeration(dut):
     bus, box, task = await bring_up(dut)
     devd, cfgd, _ = ud.descriptors()
     await setup_stage(bus, 0, GET_DEVICE)
-    got = await control_in(bus, 0, 18)
+    names = []
+    got = await control_in(bus, 0, 18, names)
+    # 18 bytes at maxpacket 8: three packets, DATA1 DATA0 DATA1 (USB 2.0 8.5.3)
+    assert names == ["DATA1", "DATA0", "DATA1"], f"data stage PIDs {names}"
+    assert len(got) == 18 and got[0] == 0x12 and got[1] == 0x01 and got[7] == 8, \
+        f"device descriptor header {got[:8].hex()} (bLength 0x12, bDescriptorType 1, bMaxPacketSize0 8)"
     assert got == devd, f"device descriptor {got.hex()} != {devd.hex()}"
     await out_status(bus, 0)
     print(f"usb_dev: device descriptor read ({len(got)} bytes)")

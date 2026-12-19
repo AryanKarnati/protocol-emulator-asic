@@ -56,9 +56,9 @@ The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.p
 - `test_host_bridge.py`: self-test. The pgasm JSON of ws2812 (`programs/ws2812/ws2812.json`,
   name `ws2812`) is loaded through the library; the pixel is checked on pin 13.
 - `test_eth_bridge.py`: the real `ethernet.py` `send()` and `burst_send()` over the bridge at clk/4,
-  four back-to-back frames (82, 84, 85, 88 bytes), decoded from the wire. All three tests are skipped
-  (reason in `SKIP_UNDERRUN`): every mode underruns on the first frame on RTL (TXSTALL, FIFO empty).
-  `min_room=6` does not help.
+  four back-to-back frames (82, 84, 85, 88 bytes), decoded from the wire and checked against the
+  standards. `test_eth_bridge_burst_back_to_back` runs; `send()` and `min_room=6` are skipped
+  (`SKIP_SEND`, `SKIP_ROOM6`), see the paragraph below.
 - `test_proto_usb_dev.py`: the USB device (`programs/usb_dev`) with `usbdev.py` as the firmware
   and the `LsBus` BFM as the host. Checks SETUP ACK timing, NAK, OUT ACK, silence for other
   address, endpoint, bad CRC5 and bad CRC16, keep-alive, and enumeration. All nine pass on RTL
@@ -99,8 +99,10 @@ first sample is the first rising edge seen after the recorder starts, at timesta
 Timestamps are ps from that edge. Values with X or Z are written as 0.
 
 `$comment edge_aligned_inputs=N $end` in the header counts the changes of the test-driven inputs
-`rst_n`, `ena`, `ui_in` and the far-end level `ext_uio` that are seen in a sample where clk is 1,
-excluding t = 0 (one count per signal per sample). A change at a rising-edge timestamp is the case
+`rst_n`, `ena`, `ui_in` and the far-end level `ext_uio` that are first seen in a sample where clk is 1,
+excluding t = 0 (one count per signal per sample). It is an upper bound on the changes at a rising
+edge: a change made in the middle of a low phase is first seen at the next rising-edge sample and
+counts too (the checker's count for `test_uart_rx_115200` was 9, against 27 here). A change at a rising-edge timestamp is the case
 a replay can order differently. `$comment edge_feedback=M $end` counts the `uio_in` changes at a
 rising edge with `ext_uio` unchanged: they come from the chip's own pad outputs through tb.v
 (`uio_in` is `uio_out` where `uio_oe` is 1, ANDed with `ext_uio`), which the chip cannot sample at
