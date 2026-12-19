@@ -195,7 +195,6 @@ Failures go to the owning lane as a test name, a stimulus and the values seen, n
   (`eth_tx_wire`, the committed trace in `programs/eth_udp_tx/eth_udp_tx.trace`).
 - Contract notes: the CRC preset (`LCU_CRC` written before each frame) keeps the preamble out of the
   CRC without a `set lcu` mid-frame. This is a host rule, and [NOTES.md](../programs/eth_udp_tx/NOTES.md) gives the value.
-
 - Unverified: the IEEE 802.3 clause numbers and the 300 ns end pulse are from memory and secondary
   sources; see NOTES.md, "Standards".
 
