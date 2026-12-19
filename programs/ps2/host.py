@@ -11,9 +11,18 @@ Limits (see NOTES.md): the 0xAA that follows 0xFF and the 0xFE for a bad parity 
 
 import os
 
+
+def _here(name):
+    """The file next to this module. MicroPython on the RP2 port has no os.path or __file__: then the
+    plain name is used (the program is run from its own folder there)."""
+    try:
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    except (NameError, AttributeError):
+        return name
+
 import polyglot as pg
 
-PROGRAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ps2.json")
+PROGRAM = _here("ps2.json")
 
 PIN_CLK, PIN_DATA = 6, 7
 CLOCK_CYCLES = 4992  # one CLK period at clkdiv 6 is about 83 us (12 kHz); used to size run_clocks

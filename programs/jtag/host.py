@@ -11,9 +11,18 @@ right aligned in one RX word.
 import json
 import os
 
+
+def _here(name):
+    """The file next to this module. MicroPython on the RP2 port has no os.path or __file__: then the
+    plain name is used (the program is run from its own folder there)."""
+    try:
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    except (NameError, AttributeError):
+        return name
+
 import polyglot as pg
 
-PROGRAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jtag.json")
+PROGRAM = _here("jtag.json")
 
 PIN_TCK, PIN_TMS, PIN_TDI, PIN_TDO = 1, 2, 3, 16
 CLOCK_TICKS = 4  # ticks per TCK clock in jtag.pio
