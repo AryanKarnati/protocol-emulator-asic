@@ -94,7 +94,9 @@ class SwdTarget(object):
             self.pending = (ack, data if ack == OK else None)
         else:  # write
             self.tbits = _lsb(ack, 3)
-            self.sched = ["R"] + ["T"] * 3 + ["H"] * 34
+            # after an OK ACK the host sends the data phase (turnaround, 32 data, parity); after WAIT or
+            # FAULT (ORUNDETECT clear) only the turnaround. Any further bits are parsed as line traffic.
+            self.sched = ["R"] + ["T"] * 3 + (["H"] * 34 if ack == OK else ["H"])
             self.pending = (ack, None)
 
     def _complete(self):
@@ -105,6 +107,9 @@ class SwdTarget(object):
         ack, data = self.pending
         if rnw:
             self.log.append(("read", addr, ack, data))
+            return
+        if ack != OK:  # no data phase after WAIT or FAULT: one turnaround bit, no value
+            self.log.append(("write", addr, ack, None))
             return
         # the first host bit is the turnaround; then 32 data bits LSB first and the parity bit
         if len(self.hbits) < 34:

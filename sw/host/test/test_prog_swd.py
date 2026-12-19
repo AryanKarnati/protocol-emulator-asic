@@ -94,9 +94,34 @@ def test_fault_ack_on_write():
     t, s = _host(tgt)
     try:
         s.read_dpidr()
+        n0 = len(tgt.log)
         tgt.nack = FAULT
         assert s.write(0, 0x4, 0x12345678) == FAULT
         assert tgt.regs[4] == 0  # a FAULT write is not stored
+        # no data phase after FAULT: the target parsed no stray request, and the next write works
+        assert ("write", 4, FAULT, None) in tgt.log
+        assert not [e for e in tgt.log[n0:] if e[0] == "bad-request"], tgt.log[n0:]
+        assert s.write(0, 0x4, 0x0) == OK
+        assert tgt.regs[4] == 0
+    finally:
+        t.close()
+
+
+@needs_pgsim
+def test_wait_write_sends_no_data_phase_and_no_stray_request():
+    """ORUNDETECT clear: after a WAIT ACK on a write the host sends one turnaround and stops. The 33 bits of the
+    old data phase would be parsed by the target as request headers (a bad-request entry in the log)."""
+    tgt = SwdTarget()
+    t, s = _host(tgt)
+    try:
+        s.read_dpidr()
+        n0 = len(tgt.log)  # the line reset and switch leave their own bad-request entries: check only the write
+        tgt.nack = WAIT
+        assert s.write(0, 0x8, 0xCAFEBABE) == WAIT
+        assert ("write", 8, WAIT, None) in tgt.log
+        assert not [e for e in tgt.log[n0:] if e[0] == "bad-request"], tgt.log[n0:]
+        assert tgt.regs.get(8, 0) == 0
+        assert s.read(0, 0x0)[0] == OK  # the next transaction is a clean read
     finally:
         t.close()
 

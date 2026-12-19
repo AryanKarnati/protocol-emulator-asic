@@ -10,9 +10,18 @@ data. ACK values: OK = 0b001, WAIT = 0b010, FAULT = 0b100 (bit 0 first on the wi
 
 import os
 
+
+def _here(name):
+    """The file next to this module. MicroPython on the RP2 port has no os.path or __file__: then the
+    plain name is used (the program is run from its own folder there)."""
+    try:
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    except (NameError, AttributeError):
+        return name
+
 import polyglot as pg
 
-PROGRAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "swd.json")
+PROGRAM = _here("swd.json")
 
 PIN_SWCLK, PIN_SWDIO = 4, 5
 CLOCK_TICKS = 4  # ticks per SWCLK period in swd.pio
@@ -120,12 +129,14 @@ class Swd(object):
         return ack, value
 
     def write(self, apndp, addr, value):
-        """A DP or AP write. Returns the ACK. The data phase is sent whatever the ACK (ADIv5: the
-        target ignores it when the ACK is not OK)."""
+        """A DP or AP write. Returns the ACK. The data phase is sent only after an OK ACK: with ORUNDETECT
+        clear, the host does one turnaround after a WAIT or FAULT and stops (CMSIS-DAP SW_DP.c)."""
         self._request(apndp, 0, addr)
         self._read_phase(1)  # turnaround
         ack = self._read_phase(3) & 0x7
         self._write_phase(1, 0)  # turnaround: the host drives
+        if ack != ACK_OK:  # ORUNDETECT clear: no data phase after WAIT or FAULT (CMSIS-DAP SW_DP.c)
+            return ack
         self._write_phase(32, value)
         self._write_phase(1, data_parity(value))
         return ack

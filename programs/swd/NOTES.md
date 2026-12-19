@@ -78,8 +78,10 @@ Each SWCLK period is 4 ticks (one tick is clkdiv cycles): low for 2 ticks, high 
 - `read(apndp, addr)`: request, turnaround (read 1), ACK (read 3), if OK: data (read 32) and parity (read 1),
   then turnaround (write 1). Non-OK ACK: no data phase; the host turns the bus back. A parity mismatch
   raises `ParityError`.
-- `write(apndp, addr, value)`: request, turnaround, ACK, turnaround (write 1), data (write 32), parity
-  (write 1). The data phase is sent whatever the ACK (ADIv5: the target ignores it unless the ACK is OK).
+- `write(apndp, addr, value)`: request, turnaround, ACK, turnaround (write 1). Only after an OK ACK: data
+  (write 32), parity (write 1). After WAIT or FAULT the host stops after its turnaround: no data phase
+  (CMSIS-DAP SW_DP.c clocks the dummy data phase only when its `data_phase` setting is on, and that setting is
+  what ORUNDETECT selects in ADIv5; see Sources).
 - `read_dpidr()`: line reset, switch, line reset, then DPIDR read.
 - The host disables the SM while it pushes each phase, then enables it, so the target sees no clock
   between words.
@@ -102,8 +104,10 @@ From the closed loop with the target model (`test_prog_swd.py`):
   synchroniser needs more than one tick of half period).
 - 32-bit data and one parity bit; no SWD line-reset error recovery beyond the protocol's own reset.
 - No retry on WAIT: the host reports the ACK, and the caller retries.
-- The write data phase is sent even on a non-OK ACK (as ADIv5 says the target ignores it). The target model
-  implements that rule from memory: check it against IHI 0031 before a write-up.
+- Only the non-OK write case without ORUNDETECT is implemented: the host never clocks a data phase after WAIT
+  or FAULT. The ORUNDETECT-set case (a data phase after WAIT or FAULT, for the sticky-overrun detection) is not
+  implemented. Whether a data phase follows a WAIT or FAULT is from CMSIS-DAP SW_DP.c, not from IHI 0031, which
+  was not reached.
 - The 80% in-phase rule in the period test is a loose check: the gaps are the host's phase margin, not a
   program property.
 
@@ -114,5 +118,10 @@ From the closed loop with the target model (`test_prog_swd.py`):
   not the line reset, the switch value, the request byte or the ACK encodings.
 - So the values in this file are from memory and are NOT verified: the 56-cycle line reset (50 or more is the
   requirement as remembered), the switch 0xE79E, the request bytes 0xA5 (DPIDR read) and 0xA9 (CTRL/STAT write),
-  the ACK encodings 001 OK / 010 WAIT / 100 FAULT, and the write data phase after WAIT or FAULT (the model sends
-  it and the target ignores it; the ORUNDETECT rule is not checked). Check each against IHI 0031 before a write-up.
+  the ACK encodings 001 OK / 010 WAIT / 100 FAULT. The write data phase after WAIT or FAULT is covered in the last
+  bullet below (no data phase, from CMSIS-DAP SW_DP.c). Check each against IHI 0031 before a write-up.
+
+- Non-OK write (round 3): CMSIS-DAP `SW_DP.c` (ARM-software/CMSIS_5, `CMSIS/DAP/Firmware/Source/SW_DP.c`, read
+  this round) clocks the 33-bit dummy data phase after a WAIT or FAULT only when `DAP_Data.swd_conf.data_phase` is
+  set; the file does not mention ORUNDETECT, so the link between that setting and the ADIv5 ORUNDETECT bit is from
+  memory. The host here follows the clear case.
