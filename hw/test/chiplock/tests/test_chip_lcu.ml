@@ -63,7 +63,7 @@ let () =
   if vcd_shipped && n > 0
   then (
     for i = 0 to n - 1 do
-      let seed = 20000 + i in
+      let seed = 30000 + i in
       let c = Chip_gen.generate ~target:cycles ~seed ~imem_depth:64 ~lcu:true ~lcu_segments:true ~num_sms:3 () in
       match Chip_lockstep.run ~cut:true c with
       | Chip_lockstep.Pass _ -> ()
