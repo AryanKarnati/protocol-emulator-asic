@@ -1,5 +1,10 @@
 # Coverage holes, block 6 Flow lane
 
+> Ruling 16 (2026-12-18): the official block 6 figures come from the final corpus in
+> flow/coverage/REPRODUCE.md (cocotb suite on main 1e48200 with COVERAGE_VCD=1, plus Model-A's
+> two final campaigns, N=300, seed bases 30000 and 31000). The lockstep 66, cocotb 139 and
+> campaign 1 to 3 corpora below are superseded and kept as history only.
+
 Corpus: the shipped-config subset of the model lane's VCDs (commit 55993b5): 66 files, 6 chip and 60 pio_block, all with num_sms=3, lcu=true, cut=true, imem_depth=64. All 66 pass the output comparison (replay rc 0) and are merged. Coverage is for the shipped netlist src/polyglot.v only. Skipped as other configs (cannot match this netlist): chip 56 of 62 (num_sms=3 imem 32, 16; num_sms=4, 15; num_sms=3 lcu=false, 15; num_sms=3 lcu=true cut=false, 6; 1 and 2 SMs, 4), pio_block 1187 of 1247 (num_sms=4 lcu=false, 539; num_sms=1 lcu=false, 500; num_sms=4 cut=true, 75; num_sms=1 cut=true, 73).
 
 Exclusions applied: CONST, UNOBS and UNSUP as in exclusions.txt. Points excluded this way are not listed here.
@@ -226,3 +231,26 @@ Replay gate: replay.py exits non-zero when any VCD is rejected (fail closed), an
 Source path: all replays feeding one union must be built from the same source path (src/polyglot.v of the same checkout). Line-point keys include the source path (for example `f/home/aryan/.../src/polyglot.v`), so replays from a different path do not merge.
 
 Run: `coverage_report.sh MERGED.dat FLAT.json OUTDIR [CHIP_LEVEL.dat]`. The optional fourth argument enables the chip-level-sources count.
+
+## Final corpus, cocotb part (ruling 16, main 1e48200), 2026-12-18
+
+Corpus: the cocotb suite on main at 1e48200 with COVERAGE_VCD=1. `TESTS=150 PASS=148 FAIL=0 SKIP=2`; 141 VCDs in test/cov_vcd.
+
+Replay (same REPO for all replays): 141 selected, 141 OK, 141 with outputs checked, 0 failed, 0 rejected, 4,507,518 cycles.
+
+Chip context, hit / live, CONST and UNOBS excluded:
+
+| instance | hit / live | % |
+|---|---|---|
+| sm | 3692 / 4872 | 75.78 |
+| sm_0 | 2387 / 4872 | 48.99 |
+| sm_1 | 1815 / 4872 | 37.25 |
+| sm.lcu | 968 / 1152 | 84.03 |
+| sm_0.lcu | 704 / 1152 | 61.11 |
+| sm_1.lcu | 294 / 1152 | 25.52 |
+
+CONST points hit by chip-level sources: 0 (must be 0). CONST points hit only by pio_block-top stimulus: 0.
+
+The netlist regenerated from chip_context.yss with absolute paths gives the same table as the earlier netlist.
+
+Model-A final campaigns: pending (sections added when the paths are supplied).
