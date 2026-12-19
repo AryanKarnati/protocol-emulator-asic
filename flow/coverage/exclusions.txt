@@ -1,0 +1,84 @@
+# Toggle exclusions for the SM (sm) and LCU (lcu) modules of src/polyglot.v.
+# Format: MODULE SIGNAL BITS CATEGORY REASON   (BITS: N, lo-hi or *; CATEGORY: CONST, UNOBS or UNSUP)
+#   CONST  the contract makes the bit constant. Excluded in "excl. CONST".
+#   UNOBS  stored by the chip, no effect. Excluded only in "excl. CONST+UNOBS", reported separately.
+#   UNSUP  reachable in a configuration the contract calls unsupported. Never excluded.
+# Anything untoggled that is not listed here is a HOLE.
+
+# CONST: tie-off nets (src/polyglot.v: assign gnd = 1'b0, assign vdd = 1'b1)
+sm gnd * CONST tie-off net, constant 0 in every configuration
+sm vdd * CONST tie-off net, constant 1 in every configuration
+lcu gnd * CONST tie-off net, constant 0
+decode gnd * CONST tie-off net, constant 0
+decode vdd * CONST tie-off net, constant 1
+fifo_join gnd * CONST tie-off net, constant 0
+fifo_join vdd * CONST tie-off net, constant 1
+clkdiv_dbg gnd * CONST tie-off net, constant 0
+clkdiv_dbg vdd * CONST tie-off net, constant 1
+lcu vdd * CONST tie-off net, constant 1
+
+# CONST: DBG_CNT fields (engine.md section 3, dbg_cnt row: all bits outside the four fields are 0)
+sm dbg_cnt 6-7 CONST DBG_CNT bit outside ISR count [5:0] (engine.md dbg_cnt row)
+sm dbg_cnt 14-15 CONST DBG_CNT bit outside OSR count [13:8] (engine.md dbg_cnt row)
+sm dbg_cnt 21-23 CONST DBG_CNT bit outside delay [20:16] (engine.md dbg_cnt row)
+sm dbg_cnt 28-31 CONST DBG_CNT bit outside stall reason [27:24] (engine.md dbg_cnt row)
+sm dbg_cnt_0 6-7 CONST same DBG_CNT layout (engine.md dbg_cnt row)
+sm dbg_cnt_0 14-15 CONST same DBG_CNT layout
+sm dbg_cnt_0 21-23 CONST same DBG_CNT layout
+sm dbg_cnt_0 28-31 CONST same DBG_CNT layout
+
+# CONST: EXECCTRL bit 31 is read-only and the engine ignores it on input (chip.md 8.1, engine.md line 58)
+sm execctrl 5-6 CONST EXECCTRL 6:5 are outside the write mask 0x7FFFFF9F, so they read 0 (chip.md 8.1 line 242; hw/LINT.md 17 calls them reserved)
+sm execctrl 31 CONST EXEC_STALLED: read-only (chip.md 8.1), ignored at the engine input (engine.md line 58)
+
+# UNOBS: EXECCTRL bits 23:18. The host writes them (write mask 0x7FFFFF9F, chip.md 8.1 line 242), the chip
+# stores them and reads them back, and they have no effect (chip.md section 2, engine.md section 2,
+# engine.md line 58). Reported separately from the constants.
+sm execctrl 18-23 UNOBS INLINE_OUT_EN and OUT_EN_SEL: stored, read back, no effect (chip.md 8.1 line 242, chip.md 2, engine.md 2)
+
+# CONST: SHIFTCTRL bits 15:0 are outside the write mask 0xFFFF0000 (chip.md 8.1 line 243)
+sm shiftctrl 0-15 CONST outside the SHIFTCTRL write mask 0xFFFF0000 (chip.md 8.1)
+
+# CONST: side-set count (SIDESET_COUNT 0 to 5 including the enable bit, engine.md section 8 table) is at most 6
+sm ss_nbits 3-5 CONST side-set bit count is at most 6 (engine.md 8, sideset_count 0 to 5, plus enable)
+
+# CONST: the SM index is a fixed input per instance
+sm sm_num 0-1 CONST SM index is a fixed input per instance
+
+# CONST: virtual pins 29 to 31 read 0 (lcu.md 4.7)
+sm in_sel_0 29-31 CONST virtual pins 29 to 31 read 0 (lcu.md 4.7)
+sm vpins 5-7 CONST virtual pins 29 to 31 read 0 (lcu.md 4.7)
+lcu vpins 5-7 CONST virtual pins 29 to 31 read 0 (lcu.md 4.7)
+lcu vpins_0 5-7 CONST virtual pins 29 to 31 read 0 (lcu.md 4.7)
+
+# CONST: LCU_RXCFG write mask 0x0FFFFF1F (lcu.md 2): bits 7:5 and 31:28 are never stored; under cut 1
+# (PERIOD 12.4, DESIGN section 10 cut 1, lcu.md 1) PERIOD integer bits above 12 are 0, so bits 27:24 are 0
+lcu rxcfg_q 5-7 CONST outside LCU_RXCFG write mask 0x0FFFFF1F (lcu.md 2)
+lcu rxcfg_q 24-31 CONST cut 1 (bits 27:24) and write mask (lcu.md 2)
+lcu rxcfg_rd 5-7 CONST outside LCU_RXCFG write mask (lcu.md 2)
+lcu rxcfg_rd 24-31 CONST cut 1 (bits 27:24) and write mask (lcu.md 2)
+sm lcu_rxcfg_rd 5-7 CONST outside LCU_RXCFG write mask (lcu.md 2)
+sm lcu_rxcfg_rd 24-31 CONST cut 1 (bits 27:24) and write mask (lcu.md 2)
+
+# CONST under cut 1: P bits 17 to 20 (PERIOD 12.4 keeps P below 2^17, lcu.md 4.6)
+# UNSUP: P bit 16 is reachable with PERIOD below 1.0, which lcu.md 4.6 calls unsupported but defined
+sm lcu_p 17-20 CONST P above bit 16 is unreachable under cut 1 (DESIGN section 10 cut 1, lcu.md 4.6)
+lcu dbg_p 17-20 CONST P above bit 16 is unreachable under cut 1 (DESIGN section 10 cut 1, lcu.md 4.6)
+sm lcu_p 16 UNSUP reachable with PERIOD below 1.0: unsupported but defined (lcu.md 4.6)
+lcu dbg_p 16 UNSUP reachable with PERIOD below 1.0: unsupported but defined (lcu.md 4.6)
+
+# CONST: flags [31:24] are 0 by contract (lcu.md section 3, dbg_lcu_flags row)
+sm lcu_flags 24-31 CONST flags [31:24] are 0 by contract (lcu.md 3)
+lcu dbg_flags 24-31 CONST flags [31:24] are 0 by contract (lcu.md 3)
+
+# CONST under cut 2: no Manchester receiver (DESIGN section 10 cut 2, lcu.md 9 cut 2). armed (flag 20) is
+# Manchester only (lcu.md 4.6). viol (flag 21) is a Manchester-only flag under cut 2, and the netlist ties
+# its register input to gnd (src/polyglot.v: _905 <= gnd). The cut-2 reading is the orchestrator's ruling.
+sm lcu_flags 20 CONST armed is Manchester only; no Manchester receiver under cut 2 (lcu.md 4.6, 9)
+lcu dbg_flags 20 CONST armed is Manchester only; no Manchester receiver under cut 2 (lcu.md 4.6, 9)
+sm lcu_flags 21 CONST viol is Manchester only under cut 2 (lcu.md 4.6, 9; netlist _905 <= gnd)
+lcu dbg_flags 21 CONST viol is Manchester only under cut 2 (lcu.md 4.6, 9; netlist _905 <= gnd)
+
+# CONST: the T counter is Manchester only (lcu.md 3 dbg_t row, 4.6); absent under cut 2
+sm lcu_t 0-16 CONST T counts Manchester edges only; no Manchester receiver under cut 2 (lcu.md 3, 4.6)
+lcu dbg_t 0-16 CONST T counts Manchester edges only; no Manchester receiver under cut 2 (lcu.md 3, 4.6)

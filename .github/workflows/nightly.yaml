@@ -1,16 +1,37 @@
 name: nightly
 
-# The heavy closure and the long lockstep run (block 6). Not run on push or pull request: ocaml.yaml
-# runs the coverage alias on every change, and this job runs the full closure on a schedule.
+# Long lockstep runs (ruling 4 of docs/ai-usage.md, Block 6) and the full coverage closure. The cron
+# runs every night; a run can also be started by hand. Not run on push: ocaml.yaml runs the coverage
+# alias on every change. The seed comes from the run number so each night draws new cases
+# and the seed is printed, so any failure can be replayed with LOCKSTEP_SEED.
+
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: '17 2 * * *'
   workflow_dispatch:
+    inputs:
+      seed:
+        description: 'LOCKSTEP_SEED (blank: derived from the run number)'
+        required: false
+        default: ''
+      budget_s:
+        description: 'LOCKSTEP_BUDGET_S (seconds of lockstep time)'
+        required: false
+        default: '6600'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
 
 jobs:
-  nightly:
+  lockstep:
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    # The lockstep budget is 6600 s and the coverage closure about 15 minutes, so the job limit
+    # leaves room for the build and the report.
+    timeout-minutes: 180
     steps:
       - name: checkout repo
         uses: actions/checkout@v6
@@ -29,23 +50,69 @@ jobs:
             opam install . --deps-only --with-test
           fi
 
-      - name: Coverage closure (full sweeps and the coverage gate)
-        run: opam exec -- dune build @coverage
-
-      # Nightly lockstep against the RTL for one hour. A mismatch prints a reproduce line with the
-      # seed and round (nightly.ml) and fails the job; the VCD files go to the artifact below.
-      - name: Nightly lockstep (one hour)
+      - name: Pick the seed and budget
+        id: params
         shell: bash
         env:
-          LOCKSTEP_SEED: ${{ github.run_id }}
-          LOCKSTEP_BUDGET_S: "3600"
-          LOCKSTEP_VCD_DIR: ${{ github.workspace }}/vcd
-        run: opam exec -- dune exec --root . hw/test/nightly/nightly.exe
+          INPUT_SEED: ${{ inputs.seed }}
+          INPUT_BUDGET: ${{ inputs.budget_s }}
+        run: |
+          set -euo pipefail
+          # Derived from the run number unless a seed was typed in. The date is in the log too.
+          seed="${INPUT_SEED:-$(( GITHUB_RUN_NUMBER * 7919 + 1 ))}"
+          budget="${INPUT_BUDGET:-6600}"
+          case "$budget" in ''|*[!0-9]*) echo "::error::budget must be a whole number of seconds"; exit 1;; esac
+          case "$seed" in ''|*[!0-9]*) echo "::error::seed must be a whole number"; exit 1;; esac
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          echo "budget=$budget" >> "$GITHUB_OUTPUT"
+          echo "::notice title=nightly seed::LOCKSTEP_SEED=$seed budget=${budget}s run=$GITHUB_RUN_NUMBER date=$(date -u +%F)"
 
-      - name: Upload VCD files
+      - name: Build
+        run: opam exec -- dune build --root . -j 4
+
+      - name: Coverage closure (full sweeps and the coverage gate)
+        run: opam exec -- dune build --root . @coverage
+
+      - name: Nightly lockstep
+        id: run
+        shell: bash
+        env:
+          LOCKSTEP_SEED: ${{ steps.params.outputs.seed }}
+          LOCKSTEP_BUDGET_S: ${{ steps.params.outputs.budget }}
+        run: |
+          # The exit status is captured in a file, not used to stop the step: on a failure the log
+          # and nightly.rc must still exist for the annotation step, which fails the job.
+          set +e
+          opam exec -- dune exec --root . --display=quiet hw/test/nightly/nightly.exe > nightly.log 2>&1
+          echo $? > nightly.rc
+          cat nightly.log
+          exit 0
+
+      - name: Annotate the per-suite results
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: lockstep-vcd
-          path: vcd
-          if-no-files-found: ignore
+        shell: bash
+        env:
+          SEED: ${{ steps.params.outputs.seed }}
+        run: |
+          rc="$(cat nightly.rc 2>/dev/null || echo missing)"
+          seed="$SEED"
+          if [ -f nightly.log ]; then
+            # One annotation per line the harness prints (the seed line, the round summary and one
+            # line per suite), so the counts are readable without artifacts or logs. A mismatch
+            # line is an error; "no mismatch" is not.
+            head -200 nightly.log | while IFS= read -r line; do
+              [ -z "$line" ] && continue
+              case "$line" in
+                *"no mismatch"*) echo "::notice title=nightly::${line//$'\r'/}" ;;
+                *[Mm]ismatch*|*FAIL*|*Traceback*) echo "::error title=nightly::${line//$'\r'/}" ;;
+                *) echo "::notice title=nightly::${line//$'\r'/}" ;;
+              esac
+            done
+          fi
+          if [ "$rc" = "0" ]; then
+            echo "::notice title=nightly result::PASS seed=$seed exit=0"
+          else
+            echo "::error title=nightly result::FAIL seed=$seed exit=$rc (rerun with LOCKSTEP_SEED=$seed)"
+            exit 1
+          fi
+
