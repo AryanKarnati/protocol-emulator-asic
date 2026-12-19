@@ -22,8 +22,13 @@ let names =
    12-case run (scratchpad/model-a/profile_run11.log, both configs), rounded down and never 0. A run
    of n cases must reach n times each floor, per SM and per config. *)
 let floors_per_case =
-  [ "tx_pin_changes", 4; "stuff_sent", 1; "rx_bits", 80; "crc_nonzero", 1; "err_rise", 1
-  ; "idle_rise", 1; "se0_rise", 1; "cfg_ok", 1 ]
+  (* Raised to about half the minimum count measured over seed offsets 0, 1000, 2000 and 3000
+     (4 cases per config, both configs): tx_pin_changes min 202 (floor 25 per case, 100 in all),
+     stuff_sent min 118 (14), rx_bits min 24332 (3000), crc_nonzero min 18 (2), err_rise min 21 (2),
+     idle_rise min 172 (21). se0_rise stays at run level 1 (see test_chip_lcu.ml), cfg_ok stays at 1
+     (its minimum is 5 on 4 cases: half of it is 2, below the 1 per case unit). *)
+  [ "tx_pin_changes", 25; "stuff_sent", 14; "rx_bits", 3000; "crc_nonzero", 2; "err_rise", 2
+  ; "idle_rise", 21; "se0_rise", 1; "cfg_ok", 1 ]
 ;;
 
 let index n =
