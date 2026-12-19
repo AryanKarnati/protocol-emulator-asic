@@ -298,7 +298,11 @@ let vpin_lcu () =
   in
   ( "vpin lcu"
   , make ~lcu:true ~cfg:(regs_of Config.reset) ~cycles:160
-      (lcu_events
+      ((* The SMs run the forced instructions only when enabled (Sm_enable), before the first
+          instruction write at cycle 8. Without this the set lcu, the polls and the TX run never
+          execute, and the stream stages nothing (the open cause of vpin.wait_gpio.25 and 28). *)
+       [ 7, Case.Sm_enable 0xF ]
+       @ lcu_events
        @ stream
        @ poll 0 25 (every 16 150)
        @ poll 1 26 (every 17 150)
