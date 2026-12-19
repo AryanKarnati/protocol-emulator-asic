@@ -43,7 +43,7 @@ def _msb(v, n):
     return [(v >> (n - 1 - i)) & 1 for i in range(n)]
 
 
-def body_bits(ident, data, crc_flip=0, flip=()):
+def body_bits(ident, data, crc_flip=0, flip=(), rtr=False, dlc=None):
     """Unstuffed SOF..CRC bits of a standard data frame (Bosch: frame format, arbitration,
     control, data and CRC fields; RTR, IDE and r0 dominant). crc_flip XORs the CRC sequence;
     flip lists body positions whose bit is inverted after the CRC is computed (a corrupted
@@ -52,7 +52,10 @@ def body_bits(ident, data, crc_flip=0, flip=()):
         raise ValueError("identifier is 11 bits")
     if len(data) > 8:
         raise ValueError("at most 8 data bytes")
-    head = [0] + _msb(ident, 11) + [0, 0, 0] + _msb(len(data), 4)
+    if rtr and data:
+        raise ValueError("a remote frame has no data")
+    n = len(data) if dlc is None else dlc  # a remote frame's DLC is the length it requests
+    head = [0] + _msb(ident, 11) + [1 if rtr else 0, 0, 0] + _msb(n, 4)
     for b in data:
         head += _msb(b, 8)
     crc = crc15(head) ^ crc_flip
@@ -102,12 +105,14 @@ class Frame:
     flip: tuple = ()  # body positions inverted after the CRC (corrupted data)
     attempts: int = 1  # transmissions before the frame is dropped with a failure
     attempts_used: int = 0
+    rtr: bool = False  # a remote frame (no data; dlc is the requested length)
+    dlc: int = None  # a remote frame's DLC (default 0)
 
 
 def wire(frame):
     """The bits a transmitter drives for this frame: (bit, field, is_stuff) from SOF to EOF."""
-    body = body_bits(frame.ident, frame.data, frame.crc_flip, frame.flip)
-    w = stuff(body, field_kinds(len(frame.data)))
+    body = body_bits(frame.ident, frame.data, frame.crc_flip, frame.flip, frame.rtr, frame.dlc)
+    w = stuff(body, field_kinds(0 if frame.rtr else len(frame.data)))
     tail = list(TAIL)
     if frame.inject == "stuff":
         j = next((i for i, t in enumerate(w) if t[2]), None)
@@ -236,7 +241,8 @@ class CanNode:
                 self.run, self.run_val = 1, bus
             if len(self.bits) == 19:  # DLC known: data bytes and the 15 CRC bits follow
                 dlc = min(int("".join(map(str, self.bits[15:19])), 2), 8)
-                self.body_end = 19 + 8 * dlc + 15
+                rtr = self.bits[12] == 1
+                self.body_end = 19 + (0 if rtr else 8 * dlc) + 15
             if self._body_done() and self.run != 5:
                 self._enter_tail()
             return
@@ -271,8 +277,11 @@ class CanNode:
         else:
             dlc = min(int("".join(map(str, self.bits[15:19])), 2), 8)
             ident = int("".join(map(str, self.bits[1:12])), 2)
-            data = [int("".join(map(str, self.bits[19 + 8 * i: 27 + 8 * i])), 2) for i in range(dlc)]
-            self.received.append((ident, data))
+            if self.bits[12] == 1:  # a remote frame: no data, the DLC is the requested length
+                self.received.append((ident, "rtr", dlc))
+            else:
+                data = [int("".join(map(str, self.bits[19 + 8 * i: 27 + 8 * i])), 2) for i in range(dlc)]
+                self.received.append((ident, data))
 
     def _error(self, reason):
         """An error: the error flag (6 dominant bits) starts with the next bit."""

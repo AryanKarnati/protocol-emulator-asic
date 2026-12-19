@@ -23,6 +23,13 @@ DPIDR = 0x2BA01477
 OK, WAIT, FAULT = 1, 2, 4  # the ACK values the host reads (LSB first on the wire)
 
 
+def check_phy(phy):
+    """No protocol error and no clock where the chip and the target both drove SWDIO (the target
+    holds its last bit through the turnaround clock: silicon does, see bus_models.SwdPhy)."""
+    assert not phy.errors, phy.errors
+    assert not phy.overlap, f"clocks with both sides driving SWDIO: {phy.overlap}"
+
+
 def swd_test(fn):
     """A test of this module. Under GATES=yes only the name in test.GL_SUBSET runs."""
     return cocotb.test(
@@ -155,7 +162,7 @@ async def test_swd_line_reset_and_switch(dut):
         ack, _, _ = await swd_read(dut, link, 0, 0)
         assert phy.switched, "the target did not see the JTAG-to-SWD switch"
         assert ack == OK, f"DPIDR read after the switch: ACK {ack}"
-        assert phy.errors == [], phy.errors
+        check_phy(phy)
     finally:
         bus.stop = True
 
@@ -194,7 +201,7 @@ async def test_swd_dp_write_then_read_back(dut):
         ack, data, _ = await swd_read(dut, link, 0, 4)
         assert ack == OK and data == value, f"CTRL/STAT read back {data:08x} (ACK {ack})"
         assert phy.log[-2]["parity_ok"] is True, phy.log[-2]
-        assert phy.errors == [], phy.errors
+        check_phy(phy)
     finally:
         bus.stop = True
 
@@ -212,7 +219,7 @@ async def test_swd_wait_ack_has_no_data_phase(dut):
         assert ack == WAIT and data is None and par is None, f"WAIT read: ACK {ack}, data {data}"
         ack, data, _ = await swd_read(dut, link, 0, 0)
         assert ack == OK and data == DPIDR, f"retry: ACK {ack}, data {data}"
-        assert phy.errors == [], phy.errors
+        check_phy(phy)
     finally:
         bus.stop = True
 
@@ -233,6 +240,6 @@ async def test_swd_fault_ack_and_write_not_stored(dut):
         assert phy.ctrl == 0, f"a FAULT write was stored: {phy.ctrl:08x}"
         ack = await swd_write(dut, link, 0, 4, value)
         assert ack == OK and phy.ctrl == value, f"retry: ACK {ack}, CTRL {phy.ctrl:08x}"
-        assert phy.errors == [], phy.errors
+        check_phy(phy)
     finally:
         bus.stop = True

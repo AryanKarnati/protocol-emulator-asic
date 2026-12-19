@@ -40,11 +40,15 @@ def _bit(sig, i):
 
 class JtagBus:
     """The TAP on the pins. Samples TCK, TMS and TDI from the chip's pads (uio_out, the chip drives
-    them), steps the TAP at each TCK rising edge, and drives TDO at each TCK falling edge."""
+    them), steps the TAP at each TCK rising edge, and drives TDO after each TCK falling edge. TDO
+    changes tdo_delay clk cycles after the TAP's new value (the clock-to-out delay plus pad delay);
+    the change is applied at a falling clk edge (ruling 14)."""
 
-    def __init__(self, dut, tap):
+    def __init__(self, dut, tap, tdo_delay=0):
         self.dut = dut
         self.tap = tap
+        self.tdo_delay = tdo_delay
+        self.pending = []  # (clk count when applied, value)
         self.n = 0
         self.prev_tck = 0
         self.rises = []  # clk cycle of each TCK rising edge
@@ -60,8 +64,13 @@ class JtagBus:
                 self.rises.append(self.n)
                 self.tap.tck_rise(_bit(d.uio_out, 2), _bit(d.uio_out, 3))
             if self.prev_tck and not tck:
-                ExtBit(d, "ext_ui", 0).value = self.tap.tdo()
+                self.pending.append((self.n + self.tdo_delay, self.tap.tdo()))
             self.prev_tck = tck
+            while self.pending and self.pending[0][0] <= self.n:
+                _, v = self.pending.pop(0)
+                pad = ExtBit(d, "ext_ui", 0)
+                if pad.value != v:
+                    pad.value = v
 
 
 def tap_words(tms, tdi):
@@ -133,7 +142,7 @@ async def shift_dr(dut, link, value, n):
     return sum(b << k for k, b in enumerate(tdo[3:3 + n]))
 
 
-async def jtag_up(dut, clkdiv=None):
+async def jtag_up(dut, clkdiv=None, tdo_delay=0):
     link = await start(dut)
     await install(link, 0, "jtag", clkdiv=clkdiv)
     # The host sets TCK, TMS and TDI (pins 1 to 3) as outputs at init (programs/jtag/host.py): SET
@@ -141,7 +150,7 @@ async def jtag_up(dut, clkdiv=None):
     await enable(link, 1)
     await force(link, 0, 0xE087)
     tap = bm.JtagTap()
-    bus = JtagBus(dut, tap)
+    bus = JtagBus(dut, tap, tdo_delay=tdo_delay)
     cocotb.start_soon(bus.run())
     await ClockCycles(dut.clk, 200)
     return link, bus
@@ -233,3 +242,22 @@ async def test_jtag_tck_period_at_clkdiv_2_and_12(dut):
         assert min(diffs) == 48 and diffs.count(48) >= 30, f"clkdiv 12 TCK spacing {sorted(set(diffs))}"
     finally:
         bus.stop = True
+
+
+@jtag_test
+async def test_jtag_tdo_clock_to_out_delay_at_default_clock(dut):
+    """The program's default clock (clkdiv 2, TCK 7.5 MHz, half period 4 clk cycles). A TAP whose TDO
+    changes 5 to 25 ns after TCK falls, plus about 10 ns of pad delay (15 to 35 ns), must still be
+    read correctly: 1 clk cycle (17 ns) and 2 cycles (33 ns). IDCODE and a BYPASS shift are exact."""
+    for delay in (1, 2):
+        link, bus = await jtag_up(dut, tdo_delay=delay)
+        try:
+            await tap_reset(dut, link)
+            got = await shift_dr(dut, link, 0, 32)
+            assert got == bm.JtagTap.IDCODE, f"delay {delay}: IDCODE {got:08x}"
+            await shift_ir(dut, link, bm.JtagTap.IR_BYPASS, 4)
+            pat = 0b10110010
+            got = await shift_dr(dut, link, pat, 8)
+            assert got == (pat << 1) & 0xFF, f"delay {delay}: BYPASS {got:08b}"
+        finally:
+            bus.stop = True

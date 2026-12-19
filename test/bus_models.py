@@ -657,6 +657,12 @@ SWD_SWITCH_BITS = 0xE79E  # JTAG-to-SWD, LSB first (ADIv5)
 
 
 class SwdPhy:
+    """The target's bit protocol. Each transaction is a queue of bit slots: ('tgt', tag, bit) the
+    target drives, ('rel', tag, None) nobody drives (the turnaround after a request), ('hold', tag, bit)
+    the target keeps driving its last bit through the turnaround clock and releases at its rising
+    edge (silicon holds the last bit until the turnaround's rising edge), ('host', tag, None) the host
+    drives. overlap counts clocks where the chip drives SWDIO while the target drives it (or holds)."""
+
     def __init__(self, dpidr=0x2BA01477, wait_acks=()):
         self.dpidr = dpidr
         self.ctrl = 0
@@ -666,32 +672,39 @@ class SwdPhy:
         self.ones = 0
         self.armed = False
         self.collecting = None  # the request bits being read, or None
-        self.queue = []  # (who, tag, value) for each bit of the current transaction
+        self.queue = []  # bit slots of the current transaction
         self.wbits = []  # host data bits of a write
         self.wpar = None  # host parity bit of a write
         self.txn = None  # the transaction being run: dict
+        self.nok_mode = False  # after WAIT or FAULT on a write: host bits are line traffic
+        self.nok_bits = 0
         self.log = []  # one dict per transaction: apndp, rnw, addr, ack, data, parity_ok
         self.errors = []
+        self.overlap = []  # slots where the chip and the target both drove SWDIO
 
     def _ack_name(self, ack):
         return {v: k for k, v in SWD_ACK.items()}[ack]
 
     def on_falling(self, oe):
-        """What the target drives for the next bit: 0 or 1, or None (released, or the host's bit)."""
+        """What the target drives for the next bit slot: 0 or 1, or None (released). Called at the
+        SWCLK falling edge; the chip's oe is its SWDIO output enable."""
         if not self.queue:
             return None
         who, tag, value = self.queue[0]
-        if who == "tgt":
+        if who in ("tgt", "hold"):
+            if oe == 1:
+                self.overlap.append(tag)
             return value
         return None
 
     def on_rising(self, oe, bit):
+        """The sample at the SWCLK rising edge: the host's bit when oe is 1, the target's bit when 0."""
         if not self.queue:
             return self._idle(oe, bit)
         who, tag, value = self.queue.pop(0)
         if who == "host" and oe != 1:
             self.errors.append(f"{tag}: the target expected the host to drive, the chip released SWDIO")
-        if who != "host" and oe != 0:
+        if who in ("tgt", "rel") and oe != 0:
             self.errors.append(f"{tag}: the target drives, but the chip is driving SWDIO")
         if tag == "wdata":
             self.wbits.append(bit)
@@ -702,6 +715,14 @@ class SwdPhy:
         return None
 
     def _idle(self, oe, bit):
+        if self.nok_mode:
+            # after WAIT or FAULT with ORUNDETECT clear, the host's clocks are line traffic: a
+            # data phase (32 bits and parity) there is a host error
+            self.nok_bits += 1
+            if self.nok_bits == 33:
+                self.errors.append("host sent a data phase after WAIT or FAULT (ORUNDETECT clear)")
+                self.nok_mode = False
+            return None
         if oe != 1:
             self.errors.append("the chip released SWDIO outside a transaction")
             return None
@@ -746,13 +767,15 @@ class SwdPhy:
             reg = (self.dpidr if addr == 0 else self.ctrl) if apndp == 0 else 0
             self.txn["data"] = reg
             if ack == SWD_ACK["OK"]:
+                par = swd_parity([(reg >> i) & 1 for i in range(32)])
                 q += [("tgt", "data", (reg >> i) & 1) for i in range(32)]
-                q += [("tgt", "par", swd_parity([(reg >> i) & 1 for i in range(32)]))]
-            q += [("host", "turn_host", None)]
+                q += [("tgt", "par", par), ("hold", "turn_hold", par)]
+            else:
+                q += [("hold", "turn_hold", ack_bits[2])]
         else:
-            q += [("host", "turn_host", None)]
-            q += [("host", "wdata", None)] * 32
-            q += [("host", "wpar", None)]
+            q += [("hold", "turn_hold", ack_bits[2])]
+            if ack == SWD_ACK["OK"]:
+                q += [("host", "wdata", None)] * 32 + [("host", "wpar", None)]
         self.queue = q
         self.wbits = []
         self.wpar = None
@@ -765,9 +788,11 @@ class SwdPhy:
             data_bits = self.wbits[:32]
             value = sum(b << i for i, b in enumerate(data_bits))
             t["data"] = value
-            t["parity_ok"] = self.wpar == swd_parity(data_bits)
+            t["parity_ok"] = self.wpar == swd_parity(data_bits) if self.wpar is not None else None
             if t["ack"] == "OK" and t["apndp"] == 0 and t["addr"] == 4:
                 self.ctrl = value
         self.log.append(t)
         self.txn = None
+        if not t["rnw"] and t["ack"] != "OK":
+            self.nok_mode, self.nok_bits = True, 0
         self.armed = True  # the next 1 after the host's bits starts a request
