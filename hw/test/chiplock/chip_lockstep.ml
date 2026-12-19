@@ -41,7 +41,12 @@ let rtl_create ~cut ~lcu ~num_sms ~imem_depth =
    model's reset (chip.md 362): the state after the cycle is the reset state, as if rst_n had been
    low for one cycle (chip.md 10). The record's pads are not stepped into the RTL: the cycle's
    state is the reset state. A clocked rst_n-low cycle here would leave the RTL unreset (the
-   earlier clocked resets did that, which produced the mid-case mismatches). *)
+   earlier clocked resets did that, which produced the mid-case mismatches).
+
+   Accepted scope (block 6 fix round): the RTL reset here is Sim.reset, which does not drive rst_n.
+   Reason: Cyclesim cannot apply an asynchronous reset between edges (engine.md section 5). The rst_n
+   path on the netlist is covered by the cocotb test_reset_path tests (synchroniser depth and pad
+   reset) and by Flow's replays. *)
 let rtl_reset_cycle sim ~ui:_ ~uio:_ =
   Sim.reset sim;
   Sim.cycle_check sim
