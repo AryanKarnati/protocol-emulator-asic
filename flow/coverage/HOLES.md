@@ -253,4 +253,33 @@ CONST points hit by chip-level sources: 0 (must be 0). CONST points hit only by 
 
 The netlist regenerated from chip_context.yss with absolute paths gives the same table as the earlier netlist.
 
-Model-A final campaigns: pending (sections added when the paths are supplied).
+## Final union (ruling 16): cocotb 141 + Model-A final A + final B, 2026-12-19
+
+Model-A final campaigns from b6-model-a df62e41 (frozen binary; CAMPAIGN.md head f17d69a), shipped config, segments on. Seed bases 30000 (A) and 31000 (B), 306 files each. Both replayed from the same checkout as the cocotb corpus (main 1e48200): A 306 OK, 306 outputs checked, 27,445,749 cycles; B 306 OK, 306 outputs checked, 27,519,951 cycles; 0 failed, 0 rejected. Union 753 VCDs.
+
+Chip context, hit / live, CONST and UNOBS excluded (official):
+
+| instance | hit / live | % | CONST | UNOBS | line |
+|---|---|---|---|---|---|
+| sm | 4862 / 4872 | 99.79 | 142 | 60 | 100.00 |
+| sm_0 | 4846 / 4872 | 99.47 | 142 | 60 | 100.00 |
+| sm_1 | 4768 / 4872 | 97.87 | 142 | 60 | 100.00 |
+| sm.lcu | 1150 / 1152 | 99.83 | 86 | 52 | 100.00 |
+| sm_0.lcu | 1140 / 1152 | 98.96 | 86 | 52 | 100.00 |
+| sm_1.lcu | 1152 / 1152 | 100.00 | 86 | 52 | 100.00 |
+
+CONST points hit by chip-level sources: 0 (must be 0). CONST points hit only by pio_block-top stimulus: 0 (the corpus is chip-level only).
+
+Module context (secondary, exclusions.txt), toggle excl CONST+UNOBS: sm 99.47, sm_0 99.18, sm_1 97.58; LCUs 98.46, 97.60, 98.63.
+
+Remaining hole groups (chip context, HOLES lines of cr_final/chip_context.txt):
+- sm: phase, lcu_flags, ss_lvl_val, latch_irqw_next and latch_irqw_q (1 each).
+- sm.lcu: dbg_flags (1 each).
+- sm_0: lcu_flags (4 each), ss_dir_val (3 each), tx_level, execctrl, phase, ss_nbits, latch_irqw (1 each).
+- sm_0.lcu: dbg_flags (4 each), coded_m2, man_first_proc (1 each).
+- sm_1: dir_eff_val and dir_new_val (12 each), dir_eff_mask and dir_new_mask (9 each), tx_level, execctrl, dir_val, phase (1 each).
+- sm_1.lcu: no hole groups in the chip-context list.
+
+The per-instance target is 95%. Every instance is above it on the chip-context measure. The per-instance groups above are the remaining work.
+
+Source-path rule: this union is built from one checkout (main 1e48200, src/polyglot.v), as required by ruling 16 and the line-point keys.

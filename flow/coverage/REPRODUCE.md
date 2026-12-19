@@ -57,9 +57,84 @@ cp -r "$SCR/main/test/cov_vcd" "$SCR/cocotb"
 
 ## 3. Model-A campaigns (final corpus)
 
-PENDING. Two of N=300 from the fixed head, seed bases 30000 and 31000, per `hw/test/CAMPAIGN.md`.
-The exact generation and copy commands are filled in when the coordinator supplies the campaign
-paths. Each campaign directory is replayed with the same `REPO` as the cocotb corpus.
+Source: `hw/test/CAMPAIGN.md` on branch b6-model-a (head f17d69a; the frozen test binary is built at
+df62e41). Read it with `git show b6-model-a:hw/test/CAMPAIGN.md`. The campaigns are chip-level
+lockstep recordings with the shipped configuration (3 SMs, 64 IMEM words, cuts 1 and 2, LCU segments
+on). Both campaigns use the same binary; only the seed base differs.
+
+Build the test binary (capped, from the model-A checkout at df62e41):
+
+```
+capped.sh 1500M /home/aryan/.local/bin/opam exec --switch=polyglot -- dune build --root . -j 4
+```
+
+Copy the built `test_chip_lcu.exe` into `$SCR/model-a/bin/` before the runs, so later rebuilds do not
+change it. Then (one run at a time, each capped at 1500 MB):
+
+```
+# Campaign A, seeds 30000 to 30299
+LOCKSTEP_VCD_DIR=$SCR/vcd_final_a LOCKSTEP_VCD_SHIPPED=1 LOCKSTEP_VCD_CASES=300 \
+  LOCKSTEP_VCD_SEED_BASE=30000 capped.sh 1500M $SCR/model-a/bin/test_chip_lcu.exe
+
+# Campaign B, seeds 31000 to 31299
+LOCKSTEP_VCD_DIR=$SCR/vcd_final_b LOCKSTEP_VCD_SHIPPED=1 LOCKSTEP_VCD_CASES=300 \
+  LOCKSTEP_VCD_SEED_BASE=31000 capped.sh 1500M $SCR/model-a/bin/test_chip_lcu.exe
+```
+
+Expected at head f17d69a (binary df62e41): exit 0, 306 files each. Campaign A 648 MB, wall about
+5707 s; campaign B 652 MB, wall about 5735 s. Regeneration check (seeds 30000 and 30001, both
+configs) is byte-identical to `vcd_final_a` (`cmp`).
+
+Replay both with the same REPO as the cocotb corpus. Reuse the binaries built in section 5 so the
+source path and build are the same (`--skip-build`):
+
+```
+cd "$SCR/main"
+for X in a b; do
+  mkdir -p "$SCR/work_final_$X" && cp "$SCR/work_cocotb/replay_polyglot" "$SCR/work_cocotb/replay_pio_block" "$SCR/work_final_$X/"
+  python3 flow/coverage/replay.py --vcd-dir "$SCR/vcd_final_$X" --work "$SCR/work_final_$X" --skip-build
+done
+```
+
+Verified at 1e48200 with the same tools: campaign A 306 selected, 306 OK, 306 with outputs checked,
+0 failed, 0 rejected, 27,445,749 cycles. Campaign B 306 selected, 306 OK, 306 with outputs checked,
+0 failed, 0 rejected, 27,519,951 cycles.
+
+## 3a. Union and the final table
+
+```
+verilator_coverage --write "$SCR/union/merged.dat" \
+  "$SCR/work_cocotb/merged_polyglot.dat" "$SCR/work_final_a/merged_polyglot.dat" "$SCR/work_final_b/merged_polyglot.dat"
+bash flow/coverage/coverage_report.sh "$SCR/union/merged.dat" "$SCR/flat.json" "$SCR/cr_final" "$SCR/union/merged.dat"
+```
+
+The union is cocotb (141) plus Model-A final A and B. All three are chip-level, so no rename is
+applied. The fourth argument is the chip-level merge, which here is the union itself; the check
+then reports the chip-level CONST hits (must be 0).
+
+Expected at 1e48200 (union of 141 + 306 + 306 = 753 VCDs), chip context, hit / live, CONST and
+UNOBS excluded:
+
+| instance | hit / live | % | CONST | UNOBS | line |
+|---|---|---|---|---|---|
+| sm | 4862 / 4872 | 99.79 | 142 | 60 | 100.00 |
+| sm_0 | 4846 / 4872 | 99.47 | 142 | 60 | 100.00 |
+| sm_1 | 4768 / 4872 | 97.87 | 142 | 60 | 100.00 |
+| sm.lcu | 1150 / 1152 | 99.83 | 86 | 52 | 100.00 |
+| sm_0.lcu | 1140 / 1152 | 98.96 | 86 | 52 | 100.00 |
+| sm_1.lcu | 1152 / 1152 | 100.00 | 86 | 52 | 100.00 |
+
+CONST points hit by chip-level sources: 0 (must be 0). CONST points hit only by pio_block-top
+stimulus: 0. Line coverage comes from the module-context table (`module_context.txt`).
+
+The module-context secondary table (exclusions.txt) gives 99.47 / 99.18 / 97.58 for the SMs and
+98.46 / 97.60 / 98.63 for the LCUs. It is kept beside the primary figures, as in ruling 15.
+
+Remaining hole groups (uncovered, not CONST or UNOBS) are in `cr_final/chip_context.txt`, lines
+starting `HOLES`. In short: sm has phase, lcu_flags, ss_lvl_val, latch_irqw; sm_0 has lcu_flags
+(4 each), ss_dir_val (3), tx_level, execctrl, phase, ss_nbits, latch_irqw; sm_1 has dir_eff_val and
+dir_new_val (12 each), dir_eff_mask and dir_new_mask (9 each), tx_level, execctrl, dir_val, phase;
+sm.lcu has dbg_flags; sm_0.lcu has dbg_flags (4 each), coded_m2, man_first_proc.
 
 ## 4. Netlist for the chip-context classifier
 
@@ -139,7 +214,7 @@ Cocotb-only result at 1e48200 (chip context, hit / live, excl CONST+UNOBS):
 | sm_1.lcu | 294 / 1152 | 25.52 |
 
 The cocotb suite alone does not reach the per-instance target. The union with Model-A campaigns
-is the official figure once section 3 is filled in.
+(section 3a) is the official figure.
 
 ## Notes
 
