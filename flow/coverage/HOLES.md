@@ -188,3 +188,18 @@ Replay: 306 selected, 306 OK, 0 failed, 0 rejected, outputs checked in all 306, 
 | sm_1.lcu | 86 | 52 | 92.80 | 94.88 | 85.97 | 92.11 |
 
 Line is 100% throughout. Remaining LCU holes: sm_0.lcu dm 0->1 x31 and 1->0 x31 (no change); sm.lcu dm 1->0 x19 and 0->1 x18; sm_1.lcu dm 1->0 x30 and 0->1 x29.
+
+## Campaign 3 (directed TX_DIFF and LCU IN segments, b6-model-a 089901c), 2026-12-18
+
+Replay: 306 selected, 306 OK, 0 failed, 0 rejected, outputs checked in all 306, 27,266,004 cycles. Union: lockstep 66 + cocotb 139 + campaigns 1, 2 and 3.
+
+| instance | CONST | UNOBS | toggle excl CONST+UNOBS (7126aef) | with campaign 3 | raw | excl CONST |
+|---|---|---|---|---|---|---|
+| sm | 142 | 60 | 99.82 | 99.92 | 96.37 | 99.15 |
+| sm_0 | 142 | 60 | 98.36 | 98.89 | 95.31 | 98.05 |
+| sm_1 | 142 | 60 | 99.26 | 99.38 | 95.78 | 98.54 |
+| sm.lcu | 86 | 52 | 96.79 | 100.00 | 90.54 | 97.01 |
+| sm_0.lcu | 86 | 52 | 94.62 | 100.00 | 90.54 | 97.01 |
+| sm_1.lcu | 86 | 52 | 94.88 | 100.00 | 90.54 | 97.01 |
+
+Line is 100% throughout. No hole groups remain in any LCU instance; the LCU dm holes are closed by the directed LCU IN segments. The per-SM instances have no holes beyond the phase, lvl and dir groups of earlier runs.
