@@ -203,3 +203,26 @@ Replay: 306 selected, 306 OK, 0 failed, 0 rejected, outputs checked in all 306, 
 | sm_1.lcu | 86 | 52 | 94.88 | 100.00 | 90.54 | 97.01 |
 
 Line is 100% throughout. No hole groups remain in any LCU instance; the LCU dm holes are closed by the directed LCU IN segments. The per-SM instances have no holes beyond the phase, lvl and dir groups of earlier runs.
+
+## Chip-level-only versus union (campaign 3 union, 2026-12-18)
+
+Toggle figures are hit over live points, with CONST and UNOBS excluded (chip context). The union is lockstep 66 (renamed) plus cocotb 139 plus campaigns 1, 2 and 3. The chip-level-only set is the same runs without the 66 lockstep pio_block-top files and without any pio_block-top-only stimulus, merged from the chip-level .dat files (work_ls chip, work_c139, work_camp, work_camp2, work_camp3; no rename applied).
+
+| instance | union (hit / live) | chip-level only (hit / live) |
+|---|---|---|
+| sm | 99.92 (4868 / 4872) | 99.67 (4856 / 4872) |
+| sm_0 | 98.89 (4818 / 4872) | 98.03 (4776 / 4872) |
+| sm_1 | 99.38 (4842 / 4872) | 99.34 (4840 / 4872) |
+| sm.lcu | 100.00 (1152 / 1152) | 99.83 (1150 / 1152) |
+| sm_0.lcu | 100.00 (1152 / 1152) | 100.00 (1152 / 1152) |
+| sm_1.lcu | 100.00 (1152 / 1152) | 100.00 (1152 / 1152) |
+
+The gap between the two columns is the pio_block-top-only stimulus. The two sm.lcu points missed by the chip-level set are closed only by pio_block-top runs.
+
+CONST split (chip_context.py): "CONST points hit by chip-level sources" must be 0. It is computed with `--chip-dat CHIP_LEVEL.dat`. "CONST points hit only by pio_block-top stimulus" is informational: 263 on the full union. These are toggles of inputs the chip ties off, which only the pio_block-top runs drive. They are not a failure.
+
+Replay gate: replay.py exits non-zero when any VCD is rejected (fail closed), and it writes `REJECTED n` to replay_summary.txt. A nightly job must check for either.
+
+Source path: all replays feeding one union must be built from the same source path (src/polyglot.v of the same checkout). Line-point keys include the source path (for example `f/home/aryan/.../src/polyglot.v`), so replays from a different path do not merge.
+
+Run: `coverage_report.sh MERGED.dat FLAT.json OUTDIR [CHIP_LEVEL.dat]`. The optional fourth argument enables the chip-level-sources count.

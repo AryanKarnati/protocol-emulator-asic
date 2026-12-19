@@ -436,7 +436,11 @@ def main():
         print(f'{m}: replayed {len(groups[m])} VCDs, {cycles_total[m]} cycles')
     print(f'skipped {len(skipped)} VCDs (signal set matches no model)')
     print(f'failed {len(failed)} VCDs' + (': ' + ', '.join(failed) if failed else ''))
-    sys.exit(1 if failed else 0)
+    if rejected:
+        print(f'REJECTED {len(rejected)} VCDs (fail closed; exit non-zero)')
+        with open(os.path.join(work, 'replay_summary.txt'), 'a') as f:
+            f.write(f'REJECTED {len(rejected)}\n')
+    sys.exit(1 if (failed or rejected) else 0)
 
 
 if __name__ == '__main__':

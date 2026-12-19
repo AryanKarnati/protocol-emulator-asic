@@ -199,6 +199,7 @@ def main():
     ap.add_argument('--examples', type=int, default=5)
     ap.add_argument('--groups', type=int, default=15)
     ap.add_argument('--json-out')
+    ap.add_argument('--chip-dat', help='merged .dat of chip-level (polyglot top) stimulus only')
     a = ap.parse_args()
     flat = json.load(open(a.flat))
     m, cells, driver, ports = build(flat)
@@ -292,7 +293,25 @@ def main():
     for hier in sorted(stats):
         s = stats[hier]
         print(hier, dict(s))
-    print('CONST points with a nonzero count (must be 0):', sum(1 for (mod, hier, sig, bit, d), c in toggles.items() if c > 0 and prefix_for(hier) is not None and prefix_for(hier) + sig in netnames and bit < len(netnames[prefix_for(hier) + sig]) and netnames[prefix_for(hier) + sig][bit] in ('0', '1', 'x')))
+    def const_literal(key):
+        hier, sig, bit = key[1], key[2], key[3]
+        pre = prefix_for(hier)
+        if pre is None or pre + sig not in netnames or bit >= len(netnames[pre + sig]):
+            return False
+        return netnames[pre + sig][bit] in ('0', '1', 'x')
+    # chip-level sources: must be 0. pio_block-top-only hits are informational.
+    if a.chip_dat:
+        chip_toggles, _ = cov_report.load(a.chip_dat)
+        chip_keys = {k[1:]: c for k, c in chip_toggles.items()}
+        n_chip = sum(1 for k, c in chip_toggles.items() if c > 0 and const_literal(k))
+        print('CONST points hit by chip-level sources (must be 0):', n_chip)
+    else:
+        chip_keys = None
+        print('CONST points hit by chip-level sources: not computed (no --chip-dat)')
+    n_pio_only = sum(1 for k, c in toggles.items()
+                     if c > 0 and const_literal(k)
+                     and (chip_keys is None or chip_keys.get(k[1:], 0) == 0))
+    print('CONST points hit only by pio_block-top stimulus (informational, not a failure):', n_pio_only)
     if a.json_out:
         json.dump({h: dict(stats[h]) for h in stats}, open(a.json_out, 'w'), indent=1)
     for hier in sorted(examples):
