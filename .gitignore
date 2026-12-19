@@ -12,6 +12,7 @@ test/proto_vcd/
 test/proto_expect/
 test/proto_results/
 test/proto-results.xml
+test/cov_vcd/
 test/__pycache__/
 test/results.xml
 test/gate_level_netlist.v

@@ -26,6 +26,106 @@ Without sigrok-cli the decode is skipped with a message. Set `REQUIRE_SIGROK=1` 
 
 The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.py` (one test per family). `GATES=yes make` runs those, and the `GL_SUBSET` of `test.py`.
 
+## Block 6 checks: USB low speed and 10BASE-T (tests lane B, phase 1)
+
+- `usb_ls.py` is a USB low-speed host bus-functional model with no simulator dependency: the
+  encoder (sync, PID, NRZI, bit stuffing from the sync on, EOP, CRC5 for tokens, CRC16 for data)
+  and a decoder that runs the reverse steps. Written from USB 2.0 chapters 7 and 8, checked against
+  the spec text (orchestrator/specs/usb_20.txt): the section numbers in the module header are the
+  ones the text gives. The response window is 2 to 6.5 bit times (7.1.18.1) and the device timeout
+  window is 16 to 18 bit times (7.1.19.1), both in `test_proto_usb_host.py`.
+- `test_proto_usb_host.py` drives D+ and D- through the pad vector (the pull-up on D- is
+  modelled, so an undriven bus idles at J). It decodes the chip's `lcu_usb_tx` packets with
+  the decoder, sends DATA packets to `lcu_usb_rx` and checks the CRC residue and the EOP word,
+  and times out a token with no device. Three of these are decoded by sigrok-cli
+  (`usb_signalling`, `usb_packet`) in `make proto-sigrok`.
+- `eth10.py` is a 10BASE-T receiver model with no simulator dependency: Manchester decode with
+  the IEEE 802.3 polarity (1 is low then high, as Wikipedia states the 802.3 convention;
+  the standard was not available, so no subclause is cited and the numbers are unverified), SFD search, FCS by `zlib.crc32`, Ethernet II, IPv4 header
+  checksum, UDP, and link-pulse and idle measurements.
+- `test_proto_eth.py` checks the model with a synthetic UDP broadcast frame and a bad FCS, and
+  decodes the frame `programs/lcu_manch_tx` sends on pin 11 (1 Mbit/s here: no 10 Mbit/s
+  transmitter exists yet). The pin is single-ended, so TD- is taken as its complement.
+
+## Host bridge and USB device tests (block 6, phase 2)
+
+- `host_bridge.py` runs the real host library (`sw/host/polyglot.py`, `usbdev.py`) unmodified
+  against the chip's SPI link. `LinkTransport.xfer` runs one SPI frame on test.py's `Link`; the
+  library runs in a cocotb bridge thread (`run_on_host`). In cocotb 2.0.1 `bridge` and `resume`
+  are not top-level exports, so they are imported from `cocotb._bridge`.
+- `test_host_bridge.py`: self-test. The pgasm JSON of ws2812 (`programs/ws2812/ws2812.json`,
+  name `ws2812`) is loaded through the library; the pixel is checked on pin 13.
+- `test_eth_bridge.py`: the real `ethernet.py` `send()` and `burst_send()` over the bridge at clk/4,
+  four back-to-back frames (82, 84, 85, 88 bytes), decoded from the wire and checked against the
+  standards. `test_eth_bridge_burst_back_to_back` runs; `send()` and `min_room=6` are skipped
+  (`SKIP_SEND`, `SKIP_ROOM6`), see the paragraph below.
+- `test_proto_usb_dev.py`: the USB device (`programs/usb_dev`) with `usbdev.py` as the firmware
+  and the `LsBus` BFM as the host. Checks SETUP ACK timing, NAK, OUT ACK, silence for other
+  address, endpoint, bad CRC5 and bad CRC16, keep-alive, and enumeration. All nine pass on RTL
+  (the SETUP split across two `read_packets` passes is fixed on main).
+- `test_reset_path.py`: the rst_n path (chip.md 6.1, 6.6, 9.2, 10). PAD_OD and PAD_INV at reset
+  on the cycle rst_n falls and after release; the release edge with CS_N low: a dropped rise
+  (slot 2) and a counted rise (slot 3), each followed by a SCRATCH write frame.
+- `test_eth_diff.py` with `eth_diff_host.py` and `eth_diff_serve.py`: the Ethernet link
+  differential (step 4). The same host code (`micro`: one transaction of each kind; `burst`:
+  `burst_send` of two 82-byte frames) runs on the RTL through the bridge and on
+  `pgsim chip-serve` through `SimTransport` (`sck_half` 2, `cs_setup` 2, `cs_gap` 2). The RTL
+  side prints `ETH_DIFF_RTL`, the chip-serve side (`eth_diff_serve.py PGSIM_CLI micro|burst`)
+  prints `ETH_DIFF_SERVE`. Clock units differ (rising edges vs chip-serve cycles).
+  `test_eth_bridge.py`: the same host code on the wire, through `fast_link.py`. `FastLink` drives
+  the pins with exact timing (cs_setup + 8 * bytes * 2 * sck_half + cs_gap); the cocotbext master
+  of test.py adds a full SCK period before and after each byte, which made bursts underrun. The
+  default `burst_send` test passes (four frames decoded). `send()` and `min_room=6` stay skipped
+  (`SKIP_SEND`, `SKIP_ROOM6`): both TXSTALL on frame 0 on the RTL and on chip-serve, with the same
+  transactions and FLEVEL values, so the limit is in the host library's round sizes, not the chip.
+- `fast_link.py`: the link master for the bridge runs, at the chip-serve timing model. cs_setup
+  must be at least 3 (chip.md section 6, H-CS), cs_gap at least 2.
+
+## COVERAGE_VCD (block 6 ruling 3)
+
+```sh
+make COVERAGE_VCD=1
+```
+
+Each chip test (every test that calls `test.start`) writes `test/cov_vcd/<test>.vcd`. Signals:
+
+- inputs, unchanged identifiers: `clk`, `rst_n`, `ena`, `ui_in`, `uio_in` of `tt_um_aryankarnati_polyglot`;
+- outputs, with an `out_` prefix so they stay apart: `out_uo_out`, `out_uio_out`, `out_uio_oe`.
+
+Sampling: one sample per edge of `clk` (both rising and falling), taken in the cocotb `ReadOnly`
+phase of that simulation time step, after the edge and after the testbench's writes of that step.
+So inputs and outputs in one sample are the values the chip sees and drives at that edge. The
+first sample is the first rising edge seen after the recorder starts, at timestamp 0 (clk = 1).
+Timestamps are ps from that edge. Values with X or Z are written as 0.
+
+`$comment edge_aligned_inputs=N $end` in the header counts the changes of the test-driven inputs
+`rst_n`, `ena`, `ui_in` and the far-end level `ext_uio` that are first seen in a sample where clk is 1,
+excluding t = 0 (one count per signal per sample). It is an upper bound on the changes at a rising
+edge: a change made in the middle of a low phase is first seen at the next rising-edge sample and
+counts too (the checker's count for `test_uart_rx_115200` was 9, against 27 here). A change at a rising-edge timestamp is the case
+a replay can order differently. `$comment edge_feedback=M $end` counts the `uio_in` changes at a
+rising edge with `ext_uio` unchanged: they come from the chip's own pad outputs through tb.v
+(`uio_in` is `uio_out` where `uio_oe` is 1, ANDed with `ext_uio`), which the chip cannot sample at
+that edge, and they are reported apart.
+
+Accepted edge-aligned writes: an edge-aligned test-driven write (rst_n, ena, ui_in, ext_uio) is
+accepted when the recording's Verilator replay matches its outputs, since Verilator schedules
+independently and agreement shows the ordering did not change behaviour. At 88cd5fa, 65 of the 139
+recordings have `edge_aligned_inputs` > 0. Moving the remaining BFMs (the Link master, ExtBit and
+the far ends) to one falling-edge writer is backlog, not a block 6 gate.
+
+Determinism: a plain-SPI test (`test_id_hwcfg`, no bridge) records byte-identical files on two runs.
+A test that drives the library through the host bridge (`host_bridge.py`) does not: the bridge
+thread sends each SPI frame to the simulator in real time, so a frame can start one cycle later
+on one run (the input `ui_in` SPI lines move by a sample; observed in
+`test_host_bridge_ws2812_runs_through_library`). Such files are not byte-reproducible and should
+not be used as a golden replay.
+
+The VCD is written by `cov_vcd.py`, not by the simulator. The Flow & proofs lane replays the files
+in Verilator for toggle coverage. Off by default; without the variable nothing is recorded and the
+runs are unchanged. Tests that never start the chip (the encoder and the synthetic receiver checks)
+record nothing. The files are git-ignored.
+
 ## Setup
 
 Install the Python packages:
