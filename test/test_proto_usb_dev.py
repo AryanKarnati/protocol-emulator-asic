@@ -44,7 +44,6 @@ from test_proto_usb_host import (
     first_k_after,
     response_within_bound,
     sample_symbols,
-    usb_checks_host,
 )
 from pathlib import Path
 
@@ -225,6 +224,27 @@ async def out_status(bus, addr):
     expect(d, ok, gap, "ACK", f"OUT status to {addr}, DATA1")
 
 
+def usb_checks_setup_transaction(payload):
+    """The sigrok expectation for a SETUP transaction on the host side of the device: the SETUP
+    token, the DATA0 with the setup bytes, and the device's ACK handshake (USB 2.0 8.5.3). The
+    decode is not filtered: three packets, three syncs, three PIDs, then the DATA0's data bytes."""
+    stack = "usb_signalling:signalling=low-speed:dp=probe_usb_dp:dm=probe_usb_dm"
+    opts = "signalling=low-speed"
+    sync = "SYNC: 00000001"
+    return [
+        {"decoder": "usb_packet", "options": opts, "stack": stack,
+         "annotation": "sync-ok", "expect": [sync, sync, sync]},
+        {"decoder": "usb_packet", "options": opts, "stack": stack,
+         "annotation": "sync-err", "expect": []},
+        {"decoder": "usb_packet", "options": opts, "stack": stack,
+         "annotation": "pid", "expect": ["PID: SETUP", "PID: DATA0", "PID: ACK"]},
+        {"decoder": "usb_packet", "options": opts, "stack": stack,
+         "annotation": "data", "expect": [f"Databyte: {b:02X}" for b in payload]},
+        {"decoder": "usb_packet", "options": opts, "stack": stack,
+         "annotation": "crc16-err", "expect": []},
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
@@ -236,7 +256,7 @@ async def test_usb_dev_setup_data0_acked(dut):
     await setup_stage(bus, 0, GET_DEVICE)
     await wait_for_device(dut, box, lambda d: d.state == ud.STATE_IN, "STATE_IN after SETUP")
     await tear_down(box, task)
-    record_sigrok("test_usb_dev_setup_data0_acked", usb_checks_host(u.PID_DATA0, GET_DEVICE))
+    record_sigrok("test_usb_dev_setup_data0_acked", usb_checks_setup_transaction(GET_DEVICE))
 
 
 @usb_dev_test
