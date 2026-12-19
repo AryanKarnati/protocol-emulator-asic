@@ -1,0 +1,140 @@
+"""programs/swd: ARM SWD host against the independent target model (swd_target.py).
+
+The chip is stepped one cycle at a time. The target samples SWDIO on each SWCLK rising edge and drives
+its bits after each falling edge (the open-drain pin: it pulls SWDIO low for a 0 and releases for a 1).
+Checks: the line reset and the JTAG-to-SWD switch, the DPIDR read, write and read-back, ACK WAIT and
+FAULT handling, the request parity and the data parity, and the SWCLK period.
+"""
+
+import pytest
+
+from progtest import host_module, make_chip, needs_pgsim
+from swd_target import FAULT, OK, WAIT, SwdTarget
+
+SWD = host_module("swd")
+SWCLK_BIT, SWDIO_BIT = 4, 5
+
+
+def _stepper(t, tgt, log):
+    """run_clocks(cycles): steps the chip cycle by cycle, edges go to the target model."""
+    state = {"clk": 0, "n": 0}
+
+    def run_clocks(cycles):
+        for _ in range(int(cycles)):
+            t.run(1)
+            state["n"] += 1
+            _uo, uio_out, uio_oe = t.pads()
+            clk = (uio_out >> SWCLK_BIT) & 1
+            chip_drv = (uio_oe >> SWDIO_BIT) & 1
+            bit = (uio_out >> SWDIO_BIT) & 1
+            if clk != state["clk"]:
+                if clk == 0:  # falling edge: the target drives the next bit (or releases)
+                    drive = tgt.falling()
+                    log.append(("fall", drive))
+                    level = 0xFF if drive != 0 else 0xFF & ~(1 << SWDIO_BIT)
+                    t.ext(0, level)
+                else:  # rising edge: the chip's bit is sampled
+                    log.append(("rise", state["n"]))
+                    tgt.rising(chip_drv, bit)
+                state["clk"] = clk
+    return run_clocks
+
+
+def _host(tgt, clkdiv=2.0):
+    t, chip = make_chip(num_sms=3, imem_depth=64)
+    log = []
+    s = SWD.Swd(chip, clkdiv=clkdiv, run_clocks=_stepper(t, tgt, log))
+    return t, s
+
+
+@needs_pgsim
+def test_read_dpidr_after_line_reset_and_switch():
+    tgt = SwdTarget()
+    t, s = _host(tgt)
+    try:
+        ack, value = s.read_dpidr()
+        assert ack == OK and value == tgt.idcode
+        assert tgt.swd is True
+    finally:
+        t.close()
+
+
+@needs_pgsim
+def test_write_then_read_back_ctrl_stat():
+    tgt = SwdTarget()
+    t, s = _host(tgt)
+    try:
+        s.read_dpidr()
+        assert s.write(0, 0x4, 0x50000000) == OK  # CTRL/STAT: CSYSPWRUPREQ | CDBGPWRUPREQ
+        ack, value = s.read(0, 0x4)
+        assert ack == OK and value == 0x50000000
+        assert [e for e in tgt.log if e[0] == "write"][-1][1:] == (4, OK, 0x50000000)
+    finally:
+        t.close()
+
+
+@needs_pgsim
+def test_wait_ack_is_reported_and_no_data_phase():
+    tgt = SwdTarget()
+    t, s = _host(tgt)
+    try:
+        s.read_dpidr()
+        tgt.nack = WAIT
+        ack, value = s.read(0, 0x0)
+        assert ack == WAIT and value is None
+        ack, value = s.read(0, 0x0)  # the next transaction succeeds
+        assert ack == OK and value == tgt.idcode
+    finally:
+        t.close()
+
+
+@needs_pgsim
+def test_fault_ack_on_write():
+    tgt = SwdTarget()
+    t, s = _host(tgt)
+    try:
+        s.read_dpidr()
+        tgt.nack = FAULT
+        assert s.write(0, 0x4, 0x12345678) == FAULT
+        assert tgt.regs[4] == 0  # a FAULT write is not stored
+    finally:
+        t.close()
+
+
+@needs_pgsim
+def test_read_data_parity_error_is_detected():
+    tgt = SwdTarget(bad_read_parity=True)
+    t, s = _host(tgt)
+    try:
+        with pytest.raises(SWD.ParityError):
+            s.read_dpidr()
+    finally:
+        t.close()
+
+
+@needs_pgsim
+@pytest.mark.parametrize("clkdiv", [2.0, 12.0])
+def test_swclk_period_is_four_ticks_times_clkdiv(clkdiv):
+    tgt = SwdTarget()
+    t, chip = make_chip(num_sms=3, imem_depth=64)
+    log = []
+    s = SWD.Swd(chip, clkdiv=clkdiv, run_clocks=_stepper(t, tgt, log))
+    try:
+        s.read_dpidr()
+        rises = [c for kind, c in log if kind == "rise"]
+        periods = [b - a for a, b in zip(rises, rises[1:])]
+        # SWCLK: 4 ticks per period, one tick is clkdiv sysclk cycles. Between phases the chip waits for
+        # the next header, so the gaps are longer: the in-phase periods are the shortest and most common.
+        assert len(rises) >= 40
+        in_phase = [p for p in periods if p == 4 * clkdiv]
+        assert min(periods) == 4 * clkdiv
+        assert len(in_phase) >= 0.8 * len(periods), sorted(set(periods))
+    finally:
+        t.close()
+
+
+def test_request_byte_matches_adiv5_examples():
+    # DPIDR read: APnDP 0, RnW 1, A 0x0: parity over bits 1..4 (0,1,0,0) is 1 -> 0xA5
+    assert SWD.request_byte(0, 1, 0x0) == 0xA5
+    # CTRL/STAT write: APnDP 0, RnW 0, A 0x4: bits (0,0,1,0) parity 1 -> 0xA9
+    assert SWD.request_byte(0, 0, 0x4) == 0xA9

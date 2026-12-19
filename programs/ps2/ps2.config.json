@@ -1,0 +1,7 @@
+{
+  "clkdiv": "0x00030000",
+  "pinctrl": "0x041380C7",
+  "shiftctrl": "0x000C0000",
+  "execctrl": "0x0001A000",
+  "entry": 0
+}

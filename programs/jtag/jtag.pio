@@ -1,0 +1,23 @@
+; jtag: an IEEE 1149.1 TAP controller (the host side), own program. One state machine, 8 words.
+; Each transfer is one header word (clocks - 1, clocks at most 32) then 2 data words per 32 clocks:
+; each clock takes one TMS bit (bit 2j) and one TDI bit (bit 2j+1) from the OSR, pulled 16 clocks
+; at a time. TDO is sampled on the rising TCK edge into the ISR (right shift: the first bit ends
+; at bit 32 - n), and one word is pushed at the end of the transfer.
+; A clock is 4 ticks: TCK low for 2 (set TMS and TDI, the TAP samples them on the rise), high for 2
+; (TDO sampled). TCK = 60 MHz / (4 x clkdiv). clkdiv >= 2 (the sample needs half a period of 4
+; cycles, see JTAG notes).
+; Pins: TCK = side-set pin 1 (uio[1]), TMS = pin 2 (uio[2]), TDI = pin 3 (uio[3]) (OUT base 2,
+; count 2), TDO = pin 16 (ui_in[0], IN base 16). The host sets the directions of pins 1 to 3.
+.program jtag
+.side_set 1
+
+.wrap_target
+xfer:    pull block side 0          ; header: clocks - 1
+         out x, 32 side 0           ; X = clocks - 1; OSR count = 32, so the first clock pulls
+         mov isr, null side 0       ; clear the TDO accumulator
+clk:     pull ifempty side 0        ; a new word every 16 clocks
+         out pins, 2 side 0         ; TMS (pin 2), TDI (pin 3) set while TCK is low
+         in pins, 1 side 1          ; TCK rises: sample TDO (pin 16)
+         jmp x-- clk side 1         ; repeat while clocks remain (TCK high)
+         push block side 0          ; TDO bits, right aligned by the host; TCK falls
+.wrap

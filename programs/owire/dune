@@ -1,0 +1,54 @@
+; Checks for owire (see NOTES.md). `dune test --root .` runs them.
+
+; 1. pgasm assembles owire.pio to the committed owire.json.
+(rule
+ (target owire.actual.json)
+ (deps owire.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} owire.pio))))
+
+(rule
+ (alias runtest)
+ (deps owire.json owire.actual.json)
+ (action
+  (diff owire.json owire.actual.json)))
+
+; 2. The committed pgasm JSON equals the JSON the official pioasm 2.3.1 wrote.
+(rule
+ (alias runtest)
+ (deps owire.json owire.pioasm.json)
+ (action
+  (diff owire.pioasm.json owire.json)))
+
+; 3. pgsim, with the fixed configuration, the TX words of NOTES.md and the bus held high (pull-up).
+(rule
+ (target owire.actual.trace)
+ (deps owire.json owire.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{exe:../../sw/pgsim/cli/pgsim_cli.exe}
+    --program
+    owire.json
+    --config
+    owire.config.json
+    --tx
+    0x7
+    --tx
+    0x2
+    --tx
+    0xb
+    --pins
+    0:0xffffffff
+    --cycles
+    13000
+    --trace))))
+
+(rule
+ (alias runtest)
+ (deps owire.trace owire.actual.trace)
+ (action
+  (diff owire.trace owire.actual.trace)))

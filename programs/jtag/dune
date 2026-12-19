@@ -1,0 +1,55 @@
+; Checks for jtag (see NOTES.md). `dune test --root .` runs them.
+
+; 1. pgasm assembles jtag.pio to the committed jtag.json.
+(rule
+ (target jtag.actual.json)
+ (deps jtag.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} jtag.pio))))
+
+(rule
+ (alias runtest)
+ (deps jtag.json jtag.actual.json)
+ (action
+  (diff jtag.json jtag.actual.json)))
+
+; 2. The committed pgasm JSON equals the JSON the official pioasm 2.3.1 wrote.
+(rule
+ (alias runtest)
+ (deps jtag.json jtag.pioasm.json)
+ (action
+  (diff jtag.pioasm.json jtag.json)))
+
+; 3. pgsim, with the fixed configuration, the pin directions of NOTES.md (set pindirs, 7 with
+;    SET base 1), the TX words (a 6-clock TMS sequence) and TDO held low.
+(rule
+ (target jtag.actual.trace)
+ (deps jtag.json jtag.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{exe:../../sw/pgsim/cli/pgsim_cli.exe}
+    --program
+    jtag.json
+    --config
+    jtag.config.json
+    --init-instr
+    e087
+    --tx
+    0x5
+    --tx
+    0x155
+    --pins
+    0:0
+    --cycles
+    120
+    --trace))))
+
+(rule
+ (alias runtest)
+ (deps jtag.trace jtag.actual.trace)
+ (action
+  (diff jtag.trace jtag.actual.trace)))

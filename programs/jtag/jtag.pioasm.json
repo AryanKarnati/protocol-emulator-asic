@@ -1,0 +1,42 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "jtag",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 7,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": {"size": 1, "optional": false, "pindirs": false},
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "80A0", "instruction": "pull   block           side 0"},
+				{"hex": "6020", "instruction": "out    x, 32           side 0"},
+				{"hex": "A0C3", "instruction": "mov    isr, null       side 0"},
+				{"hex": "80E0", "instruction": "pull   ifempty block   side 0"},
+				{"hex": "6002", "instruction": "out    pins, 2         side 0"},
+				{"hex": "5001", "instruction": "in     pins, 1         side 1"},
+				{"hex": "1043", "instruction": "jmp    x--, 3          side 1"},
+				{"hex": "8020", "instruction": "push   block           side 0"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}
