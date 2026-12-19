@@ -39,7 +39,7 @@ The default seed base (30000) is set in `test_chip_lcu.ml`; `LOCKSTEP_VCD_SEED_B
 
 ## Results
 
-Recorded below when the runs finish (exit code, wall time, file count, total size).
+Exit code, wall time, file count and total size of each run:
 
 - Campaign A (seed base 30000): exit 0, 306 files, 648 MB, wall 5707 s.
 - Campaign B (seed base 31000): exit 0, 306 files, 652 MB, wall 5735 s.
@@ -49,4 +49,5 @@ Recorded below when the runs finish (exit code, wall time, file count, total siz
 
 Seeds 30000 and 30001 are regenerated with `LOCKSTEP_VCD_CASES=2 LOCKSTEP_VCD_SEED_BASE=30000` into
 a separate directory and compared byte-for-byte with the `vcd_final_a` files of the same case
-digest (`cmp`). Result: pending.
+digest (`cmp`). Result: the regeneration run wrote 8 files (seeds 30000 and 30001, both configs),
+all byte-identical to the `vcd_final_a` files (`cmp`).
