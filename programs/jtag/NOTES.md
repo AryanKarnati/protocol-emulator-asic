@@ -35,10 +35,15 @@ memory and must be checked against 1149.1 before a write-up cites them.
 | TDO | 16 | `ui_in[0]` | IN base 16, count 1. Input. |
 
 The host sets the directions of pins 1 to 3 at init (`set_pindirs_with_mask(0b1110, 0b1110)`, which
-is `set pindirs, 7` with SET base 1 and count 3). These are push-pull outputs. Pins 1 to 3 collide
-with `i2c_target` (pins 2 and 3, `uio[2:3]`) and with `i2c` (pins 0 and 1). `ui_in[0]` (pin 16) is
-also the `spi_target` SCK. No collision with `owire` (0), `dmx512` (8, 9), `swd` (4, 5) or `ps2` (6, 7)
-as planned below.
+is `set pindirs, 7` with SET base 1 and count 3). These are push-pull outputs; pin 16 stays an input.
+
+Collisions (from the pinctrl fields of each program's config, and the NOTES of the programs without one):
+
+- pins 1, 2: `i2c` (side-set on pins 1 and 2, set and out on pin 0);
+- pins 2, 3, 4: `i2c_target` (set and out on pin 2, side-set on pins 3 and 4);
+- pin 16: `spi` (MISO, IN base 16), `logic_analyser` (pins 16 to 19), `spi_target` (ui_in 16 to 18).
+
+No collision with `owire` (pin 0), `dmx512` (8, 9), `swd` (4, 5) or `ps2` (6, 7) at the pin level.
 
 ## Register configuration (`jtag.config.json`)
 
