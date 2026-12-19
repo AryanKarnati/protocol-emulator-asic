@@ -209,3 +209,29 @@ ACKed our DATA, IRQ 4 = a NAK was sent. The firmware re-stages a DATA packet tha
 it ACKs a SETUP or OUT (the level is then below 4: NAK). SET_ADDRESS is applied on the ACK of its status stage, or 1 ms after the ZLP left (9.2.6.3). Replies start 116 to 139 cycles after the host EOP (bound 80 to 260, USB 2.0
 7.1.18.1). Documented limits: a SETUP token without data swallows the next retry; a SETUP whose last
 two bytes equal the CRC16 of the first six hangs. A data packet whose payload begins 00 00 is cut after two bytes by SM1 and looks like a zero-length packet (same mechanism as the 0xE439 case, no supported request hits it: USB 2.0 Table 9-3 and 9-4). The firmware carries RX words across passes (PC check, 2 ms age limit). Tests: `sw/host/test/test_usbdev.py`.
+
+## 11. CAN 2.0A bus node (Tier 2)
+
+`programs/can_node` (can_tx on SM0 and can_ack on SM2, page 0, 24 + 6 of 32 words; can_rx on SM1,
+page 1, 32 of 32; 62 of 64 words in all) and `sw/host/can.py`: a classical CAN node, base frames,
+11-bit identifiers, DLC 0 to 8, at 500 kbit/s and 125 kbit/s (the same programs; SM clkdiv 1 or 4,
+LCU PERIOD 1920 x div). Programs and host code only, no chip change. Details, FIFO formats and
+the limits are in `programs/can_node/NOTES.md`.
+
+- **Arbitration.** SM0 sends the frame bit by bit (the LCU stuffs) and reads the bus at 75 percent
+  of each bit. A sent-recessive, read-dominant bit in the arbitration field is a lost arbitration:
+  the node releases the bus and SM1 receives the winner's frame; any other mismatch is a bit error.
+  A frame starts only on an idle bus: 11 recessive bits after the CRC delimiter's ACK slot, i.e.
+  ACK delimiter, EOF and the 3-bit intermission (Interframe space; ISO 11898-1 bus integration).
+- **ACK.** SM1 raises IRQ 5 for a good frame that is not ours (TXING, pin 9, is low); SM2 drives
+  pin 11 dominant for exactly one bit in the ACK slot. For our own frame the host reads the ACK slot
+  in the own-frame stream: recessive is an ACK error.
+- **Pins.** TX 11 (uo_out[3]), RX 20 (ui_in[4]), TXING 9. IRQ 4 = go (host, `REG_IRQ_FORCE`),
+  IRQ 5 = acknowledge, IRQ 6 = bus idle. Pin 11 is dominant from reset until SM0 starts (board
+  hazard, see NOTES).
+- **No error flags, no extended frames, no error counters going passive or bus off.** Receive errors
+  (stuff, CRC, form) are detected and reported to the host, and the frame is not acknowledged.
+- **Timing.** The receiver samples at 50 percent and resynchronises on every edge (unlimited SJW);
+  the transmitter compares at 75 percent. Instruction count: 24 + 6 + 32.
+- **Tests.** `sw/host/test/test_can_node.py` against `can_model.py`, an independent second node on a
+  wired-AND bus (own CRC, stuffing, arbitration, ACK).
