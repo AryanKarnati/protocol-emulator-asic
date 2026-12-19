@@ -1,0 +1,51 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "dmx512",
+			"pioVersion": 0,
+			"wrapTarget": 2,
+			"wrap": 16,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "E083", "instruction": "set    pindirs, 3"},
+				{"hex": "E003", "instruction": "set    pins, 3"},
+				{"hex": "80A0", "instruction": "pull   block"},
+				{"hex": "6020", "instruction": "out    x, 32"},
+				{"hex": "E002", "instruction": "set    pins, 2"},
+				{"hex": "E04A", "instruction": "set    y, 10"},
+				{"hex": "1F86", "instruction": "jmp    y--, 6                 [31]"},
+				{"hex": "FF03", "instruction": "set    pins, 3                [31]"},
+				{"hex": "80A0", "instruction": "pull   block"},
+				{"hex": "EE02", "instruction": "set    pins, 2                [14]"},
+				{"hex": "E047", "instruction": "set    y, 7"},
+				{"hex": "6E01", "instruction": "out    pins, 1                [14]"},
+				{"hex": "008B", "instruction": "jmp    y--, 11"},
+				{"hex": "EE03", "instruction": "set    pins, 3                [14]"},
+				{"hex": "80E0", "instruction": "pull   ifempty block"},
+				{"hex": "EE03", "instruction": "set    pins, 3                [14]"},
+				{"hex": "0049", "instruction": "jmp    x--, 9"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

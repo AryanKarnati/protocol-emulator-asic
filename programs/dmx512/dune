@@ -1,0 +1,51 @@
+; Checks for dmx512 (see NOTES.md). `dune test --root .` runs them.
+
+; 1. pgasm assembles dmx512.pio to the committed dmx512.json.
+(rule
+ (target dmx512.actual.json)
+ (deps dmx512.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} dmx512.pio))))
+
+(rule
+ (alias runtest)
+ (deps dmx512.json dmx512.actual.json)
+ (action
+  (diff dmx512.json dmx512.actual.json)))
+
+; 2. The committed pgasm JSON equals the JSON the official pioasm 2.3.1 wrote.
+(rule
+ (alias runtest)
+ (deps dmx512.json dmx512.pioasm.json)
+ (action
+  (diff dmx512.pioasm.json dmx512.json)))
+
+; 3. pgsim, with the fixed configuration and the TX words of NOTES.md (a packet of the start code and
+;    the channels 0x55 and 0xAA: count 2, then 0x00AA5500).
+(rule
+ (target dmx512.actual.trace)
+ (deps dmx512.json dmx512.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{exe:../../sw/pgsim/cli/pgsim_cli.exe}
+    --program
+    dmx512.json
+    --config
+    dmx512.config.json
+    --tx
+    0x2
+    --tx
+    0xAA5500
+    --cycles
+    14000
+    --trace))))
+
+(rule
+ (alias runtest)
+ (deps dmx512.trace dmx512.actual.trace)
+ (action
+  (diff dmx512.trace dmx512.actual.trace)))
