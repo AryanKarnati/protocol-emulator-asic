@@ -138,18 +138,25 @@ let program_g ~lcu len : int list G.t = G.list_with_length (prog_word_g ~len ~lc
 
 (* The clock divider, weighted to the cases that matter: exactly 1.0, small and large
    integer parts, and INT = 0 (65536). INT = 0 with FRAC <> 0 is outside the contract. *)
-let clkdiv_g : (int * int) G.t =
-  weighted
+(* Set to false by the LCU mutant test (test_lcu_mutants.ml) before it generates: the mutant
+   sweep was tuned on the narrow draw, and a slow clock gives the LCU too few stuff events for it.
+   The chip campaigns and the default run keep the full 16-bit INT (campaigns 1 to 3 depend on it). *)
+let clkdiv_wide = ref true
+
+let clkdiv_g () : (int * int) G.t =
+  let narrow =
     [ 0.35, ret (1, 0)
     ; 0.15, G.map (int_g 0 255) ~f:(fun f -> 1, f)
     ; 0.2, G.map (G.both (int_g 2 6) (int_g 0 255)) ~f:(fun (i, f) -> i, (if f < 128 then 0 else f))
     ; 0.1, G.map (G.both (int_g 7 255) (int_g 0 255)) ~f:(fun (i, f) -> i, (if f < 128 then 0 else f))
     ; 0.05, ret (0, 0)
     ; 0.05, G.map (int_g 0 255) ~f:(fun f -> 0, (if f = 0 then 0 else 0))
-    ; (* the full 16-bit INT (SM_CLKDIV, engine.md 3): INT 0 is 65536 and needs FRAC 0 (the
-         contract), so FRAC is zeroed there *)
-      0.1, G.map (G.both (int_g 0 65535) (int_g 0 255)) ~f:(fun (i, f) -> i, (if i = 0 then 0 else f))
     ]
+  in
+  (* the full 16-bit INT (SM_CLKDIV, engine.md 3): INT 0 is 65536 and needs FRAC 0 (the contract),
+     so FRAC is zeroed there *)
+  let wide = [ 0.1, G.map (G.both (int_g 0 65535) (int_g 0 255)) ~f:(fun (i, f) -> i, (if i = 0 then 0 else f)) ] in
+  weighted (if !clkdiv_wide then narrow @ wide else narrow)
 ;;
 
 (* Thresholds: boundary values often, the whole range otherwise. Register 0 means 32. *)
@@ -163,7 +170,7 @@ let pin_base_g = weighted [ 0.5, int_g 0 14; 0.5, int_g 0 31 ]
 let sm_cfg_g ~len ~fjoin : Case.sm_cfg G.t =
   let ( let* ) x f = bind x f in
   let ( let+ ) x f = G.map x ~f in
-  let* clkint, clkfrac = clkdiv_g in
+  let* clkint, clkfrac = clkdiv_g () in
   let* side_en = bool_g in
   let* side_pindir = bool_g in
   let* jmp_pin = int_g 0 31 in
