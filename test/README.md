@@ -23,6 +23,7 @@ Each test checks the chip on its own pins in Python first (the bytes, the bit ti
 Two decodes are stimulus checks, not chip checks. `test_uart_rx_115200` decodes the far end's own `UartSource` waveform on pin 19 (rx-data), and `test_spi_target_mode0_1mhz` decodes the far end's MOSI from its `SpiMaster` (mosi-data, pin 17). They confirm the far end's waveform and the decoder, and they say nothing about the chip beyond what the Python assertions in the same tests check. The other decodes read the chip's own pins.
 
 Without sigrok-cli the decode is skipped with a message. Set `REQUIRE_SIGROK=1` to make a missing sigrok-cli an error (CI does). `SIGROK_CLI` names a binary, and otherwise `sigrok-cli` on `PATH` or `~/.local/sigrok/sigrok-cli` is used. CI installs it with `apt-get install sigrok-cli`.
+Without root: `apt-get download` the Ubuntu 24.04 `sigrok-cli` and `libsigrok*`/`libsigrokdecode*` debs, `dpkg -x` each into `~/.local/sigrok`, and put a wrapper that sets `LD_LIBRARY_PATH` to `~/.local/sigrok/usr/lib/x86_64-linux-gnu` and `SIGROKDECODE_DIR` to `~/.local/sigrok/usr/share/libsigrokdecode/decoders` on `PATH` (as `~/.local/polyglot-bin/sigrok-cli` does).
 
 The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.py` (one test per family). `GATES=yes make` runs those, and the `GL_SUBSET` of `test.py`.
 
