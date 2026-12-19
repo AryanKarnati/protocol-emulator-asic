@@ -49,6 +49,9 @@ let cmd_triage args =
     total := !total + Array.length c.Chip_case.cycles;
     match Chip_lockstep.run c with
     | Chip_lockstep.Pass _ -> incr passed
+    | Chip_lockstep.Fail f when List.mem "--no-shrink" args ->
+      incr failed;
+      Printf.printf "case %d (seed %d): %s\n" i ((seed * 1_000_003) + i) (Chip_lockstep.describe f)
     | Chip_lockstep.Fail f ->
       incr failed;
       let shrunk, sf, steps = Chip_lockstep.shrink c f in
@@ -65,6 +68,26 @@ let cmd_triage args =
     (float_of_int count /. secs)
     (float_of_int !total /. secs);
   if !failed = 0 then 0 else 1
+;;
+
+(* unwritten --count N --seed S --sms K --imem-depth D [--cycles C]: how many generated cases fetch
+   a never-written IMEM word (the model alone). Exit 1 when any case does. *)
+let cmd_unwritten args =
+  let count = int_flag args "--count" 100 in
+  let seed = int_flag args "--seed" 1 in
+  let sms = int_flag args "--sms" 4 in
+  let imem_depth = int_flag args "--imem-depth" 64 in
+  let cycles = int_flag args "--cycles" 4000 in
+  let hits = ref 0 and cycles_hit = ref 0 in
+  for i = 0 to count - 1 do
+    let c = Chip_gen.generate ~programs:(programs ()) ~target:cycles ~seed:((seed * 1_000_003) + i) ~imem_depth ~num_sms:sms () in
+    let n = Chip_lockstep.unwritten_cycles c in
+    if n > 0 then incr hits;
+    cycles_hit := !cycles_hit + n
+  done;
+  Printf.printf "unwritten IMEM fetch: %d of %d cases (%d cycles) at %d SMs, IMEM %d (seed %d)\n" !hits count
+    !cycles_hit sms imem_depth seed;
+  if !hits = 0 then 0 else 1
 ;;
 
 let cmd_replay args file =
@@ -131,6 +154,8 @@ let cmd_trace args file =
         if o.Chip.bus.Chip.write then Printf.printf "WRITE at %d addr %04x data %08x\n" k o.Chip.bus.Chip.addr o.Chip.bus.Chip.wdata;
         if k >= from && k <= upto then (let (f, r) = Chip.frame_state m in Printf.printf "FS %d ui=%02x open=%b rises=%d\n" k y.ui f r);
         if (o.Chip.bus.Chip.read || o.Chip.bus.Chip.commit) && k >= from && k <= upto then Printf.printf "BUS at %d read=%b commit=%b addr %04x\n" k o.Chip.bus.Chip.read o.Chip.bus.Chip.commit o.Chip.bus.Chip.addr;
+        if k >= from && k <= upto && Sys.getenv_opt "TRACE_FSTAT" <> None then
+          Printf.printf "FSTAT %d model=%08x\n" k (Pgsim.fstat (Chip.pio m));
         if k >= from && k <= upto then
           Printf.printf "%5d ui=%02x uio=%02x uo=%02x uio_out=%02x uio_oe=%02x\n" k y.ui y.uio o.Chip.uo_out
             o.Chip.uio_out o.Chip.uio_oe))
@@ -221,6 +246,19 @@ let cmd_rxstats args =
 ;;
 
 (* directed [--sms K] [--imem-depth D]: the directed chip cases (Chip_gen.Directed) against the RTL. *)
+(* directed-json NAME FILE: write a directed case (3 SMs, IMEM 32 unless --sms or --imem-depth)
+   to FILE, for chip_cli trace. *)
+let cmd_directed_json args name file =
+  let sms = int_flag args "--sms" 3 in
+  let imem_depth = int_flag args "--imem-depth" 32 in
+  match List.assoc_opt name Chip_gen.Directed.all with
+  | None -> Printf.printf "no directed case %s\n" name; 1
+  | Some mk ->
+    Chip_case.write_file file (mk ~num_sms:sms ~imem_depth);
+    Printf.printf "wrote %s\n" file;
+    0
+;;
+
 let cmd_directed args =
   let sms = int_flag args "--sms" 3 in
   let imem_depth = int_flag args "--imem-depth" 32 in
@@ -242,7 +280,9 @@ let cmd_gen args =
   let sms = int_flag args "--sms" 4 in
   let imem_depth = int_flag args "--imem-depth" 64 in
   let out = flag args "--out" "chip_case.json" in
-  Chip_case.write_file out (Chip_gen.generate ~seed ~imem_depth ~num_sms:sms ());
+  let target = int_flag args "--target" 4000 in
+  let lcu = List.mem "--lcu" args in
+  Chip_case.write_file out (Chip_gen.generate ~target ~lcu ~seed ~imem_depth ~num_sms:sms ());
   Printf.printf "wrote %s\n" out;
   0
 ;;
@@ -254,6 +294,7 @@ let () =
   let code =
     match argv with
     | _ :: "triage" :: args -> cmd_triage args
+    | _ :: "unwritten" :: args -> cmd_unwritten args
     | _ :: "replay" :: file :: args -> cmd_replay args file
     | _ :: "shrink" :: file :: args -> cmd_shrink args file
     | _ :: "corpus" :: args -> cmd_corpus args
@@ -262,6 +303,7 @@ let () =
     | _ :: "coverage" :: args -> cmd_coverage args
     | _ :: "rxstats" :: args -> cmd_rxstats args
     | _ :: "directed" :: args -> cmd_directed args
+    | _ :: "directed-json" :: name :: file :: args -> cmd_directed_json args name file
     | _ :: "trace" :: file :: args -> cmd_trace args file
     | _ ->
       prerr_endline "usage: chip_cli (triage|replay FILE|shrink FILE|corpus|gen) [options]";

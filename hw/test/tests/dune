@@ -8,3 +8,16 @@
  (name test_lcu_mutants)
  (modules test_lcu_mutants)
  (libraries polyglot_lockstep polyglot_pgsim polyglot_mutant_duts))
+
+; The functional coverage gate (PLAN block 6): pgsim's side of the pio_block and chip lockstep
+; cases, every required bin of hw/test/coverage.ml hit. It runs the full sweeps, so it is the
+; @coverage alias only (CI step in .github/workflows/ocaml.yaml, and the nightly), not dune test.
+(executable
+ (name test_coverage)
+ (modules test_coverage)
+ (libraries polyglot_lockstep polyglot_pgsim polyglot_chiplock))
+
+(rule
+ (alias coverage)
+ (deps (source_tree ../../../sw/pgasm/test/corpus))
+ (action (run %{exe:test_coverage.exe})))

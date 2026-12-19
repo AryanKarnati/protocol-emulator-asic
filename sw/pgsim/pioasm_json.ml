@@ -6,6 +6,7 @@ type program =
   ; wrap_target : int
   ; wrap : int
   ; sideset : (int * bool * bool) option (* size, optional (enable bit), pindirs *)
+  ; mov_status : (bool * int) option (* movStatus: (STATUS_SEL is RX, STATUS_N) *)
   }
 
 let parse_program (j : Yojson.Safe.t) : program =
@@ -24,11 +25,25 @@ let parse_program (j : Yojson.Safe.t) : program =
         , s |> member "optional" |> to_bool
         , s |> member "pindirs" |> to_bool )
   in
+  (* pioasm's movStatus (the RP2040 MOV STATUS fields, as polyglot.py reads them). *)
+  let mov_status =
+    match j |> member "movStatus" with
+    | `Null -> None
+    | m ->
+      let rx =
+        match m |> member "type" |> to_string with
+        | "STATUS_TX_LESSTHAN" -> false
+        | "STATUS_RX_LESSTHAN" -> true
+        | kind -> failwith (Printf.sprintf "movStatus %s is not an RP2040 MOV STATUS" kind)
+      in
+      Some (rx, m |> member "n" |> to_int)
+  in
   { name
   ; words
   ; wrap_target = j |> member "wrapTarget" |> to_int
   ; wrap = j |> member "wrap" |> to_int
   ; sideset
+  ; mov_status
   }
 ;;
 
@@ -56,6 +71,11 @@ let load ?which path : program =
    has no OUT, SET or IN pins, so those keep the base configuration. *)
 let apply_to_config (p : program) (base : Pgsim.Config.t) : Pgsim.Config.t =
   let c = { base with Pgsim.Config.wrap_top = p.wrap; wrap_bottom = p.wrap_target } in
+  let c =
+    match p.mov_status with
+    | None -> c
+    | Some (rx, n) -> { c with Pgsim.Config.status_rx = rx; status_n = n }
+  in
   match p.sideset with
   | None -> c
   | Some (size, optional, pindirs) ->

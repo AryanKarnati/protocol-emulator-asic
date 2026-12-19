@@ -30,7 +30,7 @@ let run ~cut (case : Case.t) =
     then Polyglot_rtl_dut.Rtl_dut.create_lcu ~num_sms
     else Polyglot_rtl_dut.Rtl_dut.create ~num_sms
   in
-  Lockstep.run ~reference ~dut case
+  Lockstep.run ~build:(Printf.sprintf "cut=%b" cut) ~reference ~dut case
 ;;
 
 let failures = ref 0
@@ -77,6 +77,11 @@ let config_run ~name ~cut ~required =
   check "directed restart with set lcu CLR (ruling 18)" (Gen.directed_restart_set ~imm:16);
   check "directed restart with set lcu CLR and enables (ruling 18)" (Gen.directed_restart_set ~imm:31);
   check "directed restart with coded OUT (ruling 18)" (Gen.directed_restart_out ());
+  (* The coverage sweep with the LCU (sweep.ml): every LCU word, and the LCU stall and virtual pin
+     cases. The LCU-off sweep runs in test_rtl. *)
+  List.iter
+    (fun (n, c) -> check ("sweep " ^ n) c)
+    (List.filter (fun (_, c) -> c.Case.lcu) (Sweep.for_run ()));
   List.iter
     (fun sms ->
       let only =

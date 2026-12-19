@@ -8,3 +8,14 @@
  (name test_rtl_lcu)
  (modules test_rtl_lcu)
  (libraries polyglot_lockstep polyglot_pgsim polyglot_rtl_dut))
+
+; The full sweeps against the RTL (sweep.ml, LOCKSTEP_SWEEP=full): the @coverage alias. dune test
+; runs the quick sweeps.
+(rule
+ (alias coverage)
+ (deps (source_tree ../../../../sw/pgasm/test/corpus))
+ (action (setenv LOCKSTEP_SWEEP full (run %{exe:test_rtl.exe}))))
+
+(rule
+ (alias coverage)
+ (action (setenv LOCKSTEP_SWEEP full (run %{exe:test_rtl_lcu.exe}))))

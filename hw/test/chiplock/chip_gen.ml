@@ -57,13 +57,15 @@ let dbg_offsets = [ 0x00; 0x04; 0x08; 0x0C; 0x10; 0x14; 0x18; 0x2C; 0x30; 0x34; 
    written and read through the host link (+0x1C to +0x28 of each SM block), and the programs are
    LCU programs from Gen.generate_lcu_one. *)
 let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu = false)
-    ?(lcu_profile = false) ?(cut = false) ~seed ~num_sms () : Chip_case.t * probe list =
+    ?(lcu_profile = false) ?(cut = false) ?(lcu_segments = false) ~seed ~num_sms () : Chip_case.t * probe list =
   let st = st_of seed in
   let rint n = Random.State.int st n in
   (* A uniform 32-bit value (Random.State.int takes bounds below 2^30). *)
   let r32 () = (rint 0x10000 lsl 16) lor rint 0x10000 in
   let chance p = Random.State.float st 1.0 < p in
   let buf = ref [] in
+  (* Mid-frame resets are injected by [frame] unless this is off (see clean_write). *)
+  let rst_allowed = ref true in
   let len () = List.length !buf in
   let probes = ref [] in
   let probe sm kind = probes := { at = len (); sm; kind } :: !probes in
@@ -75,6 +77,12 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
   let rst_cycles n =
     for _ = 1 to n do
       emit ~csn:1 ~mosi:0 ~sck:0 ~rst:true
+    done
+  in
+  (* CS_N high, SCK and MOSI low, out of reset: the idle cycles H-RST asks for after a reset. *)
+  let idle n =
+    for _ = 1 to n do
+      emit ~csn:1 ~mosi:0 ~sck:0 ~rst:false
     done
   in
   (* One frame of [bits] (MSB first). SCK high and low phases are [hi] and [lo] cycles, equal in most
@@ -91,9 +99,13 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       let sck = if breach = Sck_rise_at_start && k = 1 then 1 else 0 in
       emit ~csn:0 ~mosi:first ~sck ~rst:false
     done;
+    (* A reset in the frame (rare): the frame is cut after [cut] bits, then reset with CS_N high
+       and four idle CS_N-high cycles (H-RST, chip.md 6.6). *)
+    let n0 = Array.length bits in
+    let abort = !rst_allowed && chance (0.0003 *. float_of_int n0) in
+    let cut = if abort then rint (max 1 n0) else n0 in
     Array.iteri
       (fun j b ->
-        if chance 0.0003 then rst_cycles (1 + rint 2);
         (* High phase: the rise is in the first cycle. *)
         for c = 0 to hi - 1 do
           let mosi = if breach = Mosi_at_rise && j = n / 2 && c = 0 then 1 - b else b in
@@ -105,7 +117,11 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
         for _ = 1 to lo do
           emit ~csn:0 ~mosi:next ~sck:0 ~rst:false
         done)
-      bits;
+      (Array.sub bits 0 cut);
+    if abort
+    then (
+      rst_cycles (1 + rint 2);
+      idle 4);
     (* Gap: CS_N high. SCK is high in the first gap cycle for the END breach, and random in the
        gap for the SCK-in-gap breach. *)
     for k = 1 to gap do
@@ -151,6 +167,14 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
   in
   let write_op addr data =
     write_words ~breach:(breach_g ()) ~fixed:(chance 0.3) addr [ legal addr data ]
+  in
+  (* An IMEM image word written without a protocol breach: a breached frame drops the write, and
+     the word would stay undefined (chip.md 10). Breaches stay in the run's own traffic. *)
+  let clean_write addr data =
+    (* No mid-frame reset: a reset drops the frame, and IMEM keeps its old word (chip.md 10). *)
+    rst_allowed := false;
+    write_words ~fixed:(chance 0.3) addr [ legal addr data ];
+    rst_allowed := true
   in
   (* A read of [n] words from [addr], with [cut] bits removed from the end (a frame that ends
      before a commit, chip.md 6.4). *)
@@ -224,7 +248,12 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       then Polyglot_lockstep.Gen.generate_lcu_one ~seed:seed' (rint 1000)
       else Polyglot_lockstep.Gen.generate_raw ~seed:seed' (rint 1000)
     in
-    Array.iteri (fun k w -> if w <> 0 then write_op (0x100 + (4 * k)) w) c.Polyglot_lockstep.Case.imem;
+    (* Every IMEM word the chip can fetch is written, zeros included: a word never written is not
+       defined on silicon (chip.md 10), and a wrap or jump can reach any word of the depth. *)
+    for k = 0 to imem_depth - 1 do
+      let w = if k < Array.length c.Polyglot_lockstep.Case.imem then c.Polyglot_lockstep.Case.imem.(k) else 0 in
+      clean_write (0x100 + (4 * k)) w
+    done;
     for sm = 0 to num_sms - 1 do
       let s = c.Polyglot_lockstep.Case.initial.(sm) in
       let base = 0x200 + (0x40 * sm) in
@@ -386,11 +415,15 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
   in
   (* Prefix: a legal program most of the time, an IMEM image otherwise, configurations and
      enables, as a host sets up a run. *)
+  (* The run starts from reset (the lockstep resets first), so four idle CS_N-high cycles follow
+     it before the first frame (H-RST). *)
+  idle 4;
   if chance 0.7
   then load_program (rint 1_000_000)
   else (
-    for k = 0 to rint 8 do
-      write_op (0x100 + (4 * k)) (r32 ())
+    (* Every word of the depth, so the image defines every address an SM can fetch. *)
+    for k = 0 to imem_depth - 1 do
+      clean_write (0x100 + (4 * k)) (r32 ())
     done;
     for sm = 0 to num_sms - 1 do
       if chance 0.7
@@ -499,7 +532,9 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     let ins = Isa.encode in
     (* CLR with the enables first, so the CRC is at its init value at the start of each frame
        and holds the frame's bits for the rest of the loop (where the host reads it). *)
-    let enables = 13 lor if stuff_on then 2 else 0 in
+    (* STUFF_EN is on in the shared loop: its set lcu is re-issued every iteration, so the
+       guaranteed segments that need stuffing could not hold it otherwise. *)
+    let enables = 13 lor 2 in
     (* The shared loop (22 words). Every SM runs it, so every SM is TX and RX at once, and the
        TX line carries LCU state: the decoded RX bits (block A), the LCU virtual pins through
        IN_BASE 24 (block B, ERR, IDLE, SE0, STUFF_DUE, the RX level), the CRC (block C) and a run
@@ -534,7 +569,11 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
        ; ins (Isa.Jmp { delay_side = 0; cond = Always; addr = 1 })
       |]
     in
-    Array.iteri (fun k w -> write_op (0x100 + (4 * k)) w) prog;
+    Array.iteri (fun k w -> clean_write (0x100 + (4 * k)) w) prog;
+    (* The rest of the depth is defined too (zeros), see load_program. *)
+    for k = Array.length prog to imem_depth - 1 do
+      clean_write (0x100 + (4 * k)) 0
+    done;
     (* The random prefix may have halted SMs (DBG_CTRL) or left an SM on IMEM page 1 (SMn_EXT, see
        above), where the profile's program is not. Clear both, and the enables, before the setup. *)
     write_op 0x060 0;
@@ -552,28 +591,34 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     write_op 0x008 ((1 lsl num_sms) - 1);
     (* RX: one frame per SM in a window. The bits are random, with a run of 6 or 7 equal bits in
        about a third of the frames (stuffing and stuffing-error material). *)
-    let rx_window () =
+    let rx_window ?(run_p = 0.35) ?enc () =
       let rng = Random.State.make [| seed; len (); 0x5C |] in
       let evs = Array.make num_sms (1, []) in
       let wlen = ref 0 in
       for sm = 0 to num_sms - 1 do
         let n = 4 + rint 6 in
+        (* enc (code, stuff_n) overrides the SM's own coding for an explicit segment (stuff_same 0) *)
+        let code, sn, ss =
+          match enc with
+          | Some (c, k) -> (c, k, 0)
+          | None -> (stim_code rx_code.(sm), (if stuff_on then stuff_n.(sm) else 0), same.(sm))
+        in
         let bits = Array.init n (fun _ -> rint 2) in
-        if chance 0.35
+        if chance run_p
         then (
           let s = rint (max 1 (n - 7)) and v = rint 2 in
           for k = 0 to 5 + rint 2 do
             if s + k < n then bits.(s + k) <- v
           done);
         let idle, segs =
-          Polyglot_lockstep.Gen.lcu_frame_encode ~code:(stim_code rx_code.(sm)) ~nrzi_ones:nrzi.(sm)
-            ~manch_inv:inv.(sm) ~stuff_n:(if stuff_on then stuff_n.(sm) else 0) ~stuff_same:same.(sm)
+          Polyglot_lockstep.Gen.lcu_frame_encode ~code ~nrzi_ones:nrzi.(sm)
+            ~manch_inv:inv.(sm) ~stuff_n:sn ~stuff_same:ss
           (Array.to_list bits)
         in
         (* Manchester violations (full config, RX_CODE 2): in a third of the frames one bit has no
            mid-bit transition *)
         let segs =
-          if (not cut) && rx_code.(sm) = 2 && chance 0.33
+          if (not cut) && code = 2 && chance 0.33
           then (
             let k = rint (max 1 (List.length segs)) in
             List.mapi (fun i sub -> match sub with [ a; _ ] when i = k -> [ a; a ] | _ -> sub) segs)
@@ -581,7 +626,7 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
         in
         let e =
           Polyglot_lockstep.Gen.lcu_frame_events ~pin:sm ~per16:per16.(sm) ~start:1
-            ~code:(stim_code rx_code.(sm)) ~jit_p:0.1 ~rng (idle, segs)
+            ~code ~jit_p:0.1 ~rng (idle, segs)
         in
         evs.(sm) <- (idle, e);
         List.iter (fun (t, _) -> wlen := max !wlen (t + 1)) e;
@@ -624,11 +669,110 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     in
     let target_len = 16000 in
     let start = len () in
+    (* Explicit LCU configuration per guaranteed segment (lcu.md 2 and 4). Each segment writes
+       LCU_CFG, LCU_RXCFG (a short PERIOD on RX_PIN 16 + sm, the pin the frames drive) and the
+       enables by a forced set lcu (imm5 bit 0 CRC_EN, 1 STUFF_EN, 2 TXCODE_EN, 3 RX_EN, 4 CLR). *)
+    let seg_cfg sm ~tx_code ~rx_code ~stuff_n ~se0 ~idle_bits ~stuff_en ~txcode_en =
+      let b = base sm in
+      per16.(sm) <- 16 * (24 + rint 16);
+      write_op (b + 0x1C)
+        (Polyglot_lockstep.Gen.lcu_cfg_word ~tx_code ~nrzi_ones:nrzi.(sm) ~manch_inv:0 ~tx_diff:0
+           ~stuff_n ~stuff_same:0 ~rx_code ~se0 ~crc_dir:1 ~crc_w:w_of.(sm) ~refl:0 ~init_ones:1
+           ~resync:0 ~idle_bits);
+      write_op (b + 0x24) ((per16.(sm) lsl 8) lor (16 + sm));
+      write_op (b + 0x10)
+        (ins
+           (Isa.Set
+              { delay_side = 0; dest = Set_lcu
+              ; data = 16 lor 1 lor (if stuff_en then 2 else 0) lor (if txcode_en then 4 else 0) lor 8
+              }))
+    in
+    let seg_all ~tx_code ~rx_code ~stuff_n ~se0 ~idle_bits ~stuff_en ~txcode_en =
+      for sm = 0 to num_sms - 1 do
+        seg_cfg sm ~tx_code ~rx_code ~stuff_n ~se0 ~idle_bits ~stuff_en ~txcode_en
+      done
+    in
+    (* Pin levels on the host-driven pins 16 to 20 (ext_ui bits 0 to 4), held for n cycles. *)
+    let set_pins levels n =
+      for _ = 1 to n do
+        List.iter
+          (fun (bit, l) -> ext_ui := (!ext_ui land lnot (1 lsl bit)) lor (l lsl bit))
+          levels;
+        emit ~csn:1 ~mosi:0 ~sck:0 ~rst:false
+      done
+    in
     let crc_probe sm =
       let b = base sm in
       probe sm (Crc_read { addr = b + 0x28; init = hw sm ((1 lsl w_of.(sm)) - 1) });
       read_op ~fixed:false (b + 0x28) 1
     in
+    let forced sm w = write_op (base sm + 0x10) w in
+    let forced_osr sm ~ones =
+      forced sm (mov_osr Isa.Ms_null (if ones then Isa.Op_invert else Isa.Op_none))
+    in
+    let forced_out sm n =
+      for _ = 1 to n do
+        forced sm out1
+      done
+    in
+    (* rx_bits: 16 RX windows, NRZ with STUFF_N 3, frames stuffed the same way (no error). *)
+    seg_all ~tx_code:0 ~rx_code:0 ~stuff_n:3 ~se0:0 ~idle_bits:0 ~stuff_en:true ~txcode_en:true;
+    for _ = 1 to 16 do
+      rx_window ~enc:(0, 3) ()
+    done;
+    for _ = 1 to 6 do
+      for sm = 0 to num_sms - 1 do
+        crc_probe sm
+      done
+    done;
+    (* err_rise (lcu.md 4.6 step 1): STUFF_N 3, frames sent unstuffed, so each run of 6 or 7 equal
+       bits has a wrong stuff bit on the fourth. 12 windows, a run in every frame. *)
+    seg_all ~tx_code:0 ~rx_code:0 ~stuff_n:3 ~se0:0 ~idle_bits:0 ~stuff_en:true ~txcode_en:true;
+    for _ = 1 to 12 do
+      rx_window ~run_p:1.0 ~enc:(0, 0) ()
+    done;
+    (* stuff_sent (lcu.md 4.4, 4.5): NRZ with TXCODE_EN and STUFF_EN, STUFF_N 1, forced OUT of
+       all-zero and all-one OSR (16 bits each, 4 rounds per SM). *)
+    seg_all ~tx_code:0 ~rx_code:0 ~stuff_n:1 ~se0:0 ~idle_bits:0 ~stuff_en:true ~txcode_en:true;
+    for sm = 0 to num_sms - 1 do
+      for _ = 1 to 4 do
+        forced_osr sm ~ones:false;
+        forced_out sm 16;
+        forced_osr sm ~ones:true;
+        forced_out sm 16
+      done
+    done;
+    (* tx_pin_changes: NRZI with TXCODE_EN, zero bits from OSR, so each coded OUT toggles the
+       SM's own OUT pin (lcu.md 4.4). 40 bits per SM. *)
+    seg_all ~tx_code:1 ~rx_code:0 ~stuff_n:0 ~se0:0 ~idle_bits:0 ~stuff_en:false ~txcode_en:true;
+    for sm = 0 to num_sms - 1 do
+      forced_osr sm ~ones:false;
+      forced_out sm 40
+    done;
+    (* se0_rise (lcu.md 4.7 row 24): RX_SE0_EN, RX_PIN = 16 + sm; both pins low, release the upper
+       one, repeat. Six rises per SM. *)
+    for sm = 0 to num_sms - 1 do
+      seg_cfg sm ~tx_code:0 ~rx_code:0 ~stuff_n:0 ~se0:1 ~idle_bits:0 ~stuff_en:true ~txcode_en:true;
+      let p = per16.(sm) / 16 in
+      for _ = 1 to 6 do
+        set_pins [ sm, 0; sm + 1, 0 ] (2 * p);
+        set_pins [ sm + 1, 1 ] p
+      done
+    done;
+    (* idle_rise (lcu.md 4.7 row 27): IDLE_BITS 0, RX_EN; the pin is held for four bit periods
+       and toggled, ten times per SM. *)
+    for sm = 0 to num_sms - 1 do
+      seg_cfg sm ~tx_code:0 ~rx_code:0 ~stuff_n:0 ~se0:0 ~idle_bits:0 ~stuff_en:true ~txcode_en:true;
+      let p = per16.(sm) / 16 in
+      for k = 1 to 10 do
+        set_pins [ sm, k land 1 ] (4 * p)
+      done
+    done;
+    for _ = 1 to 4 do
+      for sm = 0 to num_sms - 1 do
+        write_words ~fixed:false (0x040 + (4 * sm)) (List.init 4 (fun _ -> r32 ()))
+      done
+    done;
     (* Per-iteration traffic of the roles: a TX SM gets one FIFO word and a CRC read each
        iteration, so the FIFO stays fed and the CRC is read while bits are going out; an RX SM
        gets a frame window (half the time) and a CRC read. *)
@@ -734,7 +878,9 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       ext_ui := rint 32;
       ext_uio := rint 256)
     else if r < 72 && chance 0.2
-    then rst_cycles (1 + rint 2)
+    then (
+      rst_cycles (1 + rint 2);
+      idle 4)
     else if r < 74
     then pin14_op ()
     else if r < 76
@@ -746,12 +892,60 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     else status_poll ()
   done
   end;
+  (* Campaign segments (lcu.md 4.3, 4.4), when lcu_segments is set. Each SM gets a TX_DIFF segment
+     (coded OUT with TX_DIFF = 1 at OUT_BASE (7 seed + 11 sm) mod 32, NRZ or NRZI by seed, mixed data)
+     and an LCU IN segment (IN from the LCU with bit count 15 to 32 after a receive window has staged
+     mixed bits, IN_SHIFTDIR by seed). Each segment writes its own LCU config first. *)
+  if lcu_segments
+  then (
+    let sbase sm = 0x200 + (0x40 * sm) in
+    let ins = Isa.encode in
+    let out1 = ins (Isa.Out { delay_side = 0; dest = Isa.Out_pins; bit_count = 1 }) in
+    let mov_null_osr inv =
+      ins
+        (Isa.Mov
+           { delay_side = 0; dest = Isa.Mov_osr; op = (if inv then Isa.Op_invert else Isa.Op_none)
+           ; source = Isa.Ms_null })
+    in
+    let set_lcu data = ins (Isa.Set { delay_side = 0; dest = Isa.Set_lcu; data }) in
+    let cfg sm ~tx_code ~rx_code ~tx_diff ~crc_dir =
+      clean_write (sbase sm + 0x1C)
+        (Polyglot_lockstep.Gen.lcu_cfg_word ~tx_code ~nrzi_ones:0 ~manch_inv:0 ~tx_diff ~stuff_n:0
+           ~stuff_same:0 ~rx_code ~se0:0 ~crc_dir ~crc_w:8 ~refl:0 ~init_ones:1 ~resync:0 ~idle_bits:0)
+    in
+    for sm = 0 to num_sms - 1 do
+      let b = sbase sm in
+      (* TX_DIFF: OUT_COUNT 1 at OUT_BASE, coded OUT with TXCODE_EN and TX_DIFF, mixed OSR bits *)
+      let out_base = ((seed * 7) + (11 * sm)) mod 32 in
+      cfg sm ~tx_code:(if seed land 1 = 1 then 1 else 0) ~rx_code:0 ~tx_diff:1 ~crc_dir:1;
+      clean_write (b + 0x14) ((1 lsl 20) lor out_base);
+      clean_write (b + 0x10) (set_lcu (16 lor 4 lor 8));
+      for k = 0 to 15 do
+        clean_write (b + 0x10) (mov_null_osr (k land 1 = 1));
+        clean_write (b + 0x10) out1
+      done;
+      (* LCU IN: stage 48 mixed bits on the SM's RX pin (16 + sm, bit sm of ext_ui), 32 cycles each *)
+      let n = 15 + ((seed + sm) mod 18) in
+      let dir = (seed / 2) land 1 = 1 in
+      cfg sm ~tx_code:0 ~rx_code:0 ~tx_diff:0 ~crc_dir:1;
+      clean_write (b + 0x24) (((16 * 32) lsl 8) lor (16 + sm));
+      clean_write (b + 0x10) (set_lcu (8 lor 16));
+      clean_write (b + 8) (if dir then 0x000C_0000 else 0x0008_0000);
+      for _ = 1 to 48 do
+        let l = rint 2 in
+        for _ = 1 to 32 do
+          ext_ui := (!ext_ui land lnot (1 lsl sm)) lor (l lsl sm);
+          emit ~csn:1 ~mosi:0 ~sck:0 ~rst:false
+        done
+      done;
+      clean_write (b + 0x10) (ins (Isa.In { delay_side = 0; source = In_lcu; bit_count = n }))
+    done);
   let cycles = Array.of_list (List.rev !buf) in
   ({ num_sms; imem_depth; lcu; cycles }, List.rev !probes)
 
 (* The case of [generate_full] without its probes. *)
-let generate ?target ?programs ?imem_depth ?lcu ?lcu_profile ?cut ~seed ~num_sms () : Chip_case.t =
-  fst (generate_full ?target ?programs ?imem_depth ?lcu ?lcu_profile ?cut ~seed ~num_sms ())
+let generate ?target ?programs ?imem_depth ?lcu ?lcu_profile ?cut ?lcu_segments ~seed ~num_sms () : Chip_case.t =
+  fst (generate_full ?target ?programs ?imem_depth ?lcu ?lcu_profile ?cut ?lcu_segments ~seed ~num_sms ())
 
 (* The corpus through the host link (chip.md 11): each program is loaded as a host loads it, with
    IMEM writes, the SM configuration and the enable. It then runs for [cycles] cycles with CS_N
@@ -782,8 +976,8 @@ let corpus ?(cycles = 3000) ?(imem_depth = 64) ~num_sms (c : Polyglot_lockstep.C
   let read addr n =
     frame (Array.concat [ [| 1; 0; 0; 0; 0; 0; 0; 0 |]; addr_bits addr; Array.make 8 0; Array.make (32 * n) 0 ])
   in
-  for k = 0 to Array.length c.Polyglot_lockstep.Case.imem - 1 do
-    write (0x100 + (4 * k)) c.Polyglot_lockstep.Case.imem.(k)
+  for k = 0 to imem_depth - 1 do
+    write (0x100 + (4 * k)) (if k < Array.length c.Polyglot_lockstep.Case.imem then c.Polyglot_lockstep.Case.imem.(k) else 0)
   done;
   for sm = 0 to num_sms - 1 do
     let s = c.Polyglot_lockstep.Case.initial.(sm) in
@@ -1033,8 +1227,15 @@ module Directed = struct
   ;;
 
   let idle b n = for _ = 1 to n do emit b ~csn:1 ~mosi:0 ~sck:0 done
+  (* Every directed case starts after reset with four idle CS_N-high cycles (H-RST), then writes
+     every IMEM word of the depth (zeros included), so no SM fetches an undefined word. *)
   let finish b ~num_sms ~imem_depth : Chip_case.t =
-    { num_sms; imem_depth; lcu = false; cycles = Array.of_list (List.rev b.buf) }
+    let pre = { buf = []; ext_ui = 0; ext_uio = 0 } in
+    idle pre 4;
+    for k = 0 to imem_depth - 1 do
+      write pre (0x100 + (4 * k)) 0
+    done;
+    { num_sms; imem_depth; lcu = false; cycles = Array.of_list (List.rev pre.buf @ List.rev b.buf) }
   ;;
 
   let start () = { buf = []; ext_ui = 0; ext_uio = 0 }
@@ -1257,8 +1458,72 @@ module Directed = struct
     finish b ~num_sms ~imem_depth
   ;;
 
+  (* Reset with CS_N low (chip.md 6.6: a frame in progress at reset is defined by 6.1 and 6.2). A
+     write frame is cut by two rst_n-low cycles with CS_N low and SCK/MOSI in the frame; the bits
+     go on after the release, and a second write follows the frame's gap. Both the model and the
+     RTL reset in the reset cycles, so the frame continuation must agree. *)
+  let reset_in_frame ~num_sms ~imem_depth : Chip_case.t =
+    let b = start () in
+    let emit_rst b ~csn ~mosi ~sck =
+      b.buf <- { ui = (csn lsl 7) lor (mosi lsl 6) lor (sck lsl 5); uio = 0; rst = true } :: b.buf
+    in
+    let bits = Array.concat [ Array.make 8 0; addr_bits 0x204; word_bits 0x0C40_0000 ] in
+    let n = Array.length bits in
+    for _ = 1 to 4 do emit b ~csn:0 ~mosi:bits.(0) ~sck:0 done;
+    Array.iteri
+      (fun j bit ->
+        if j = 12
+        then
+          for _ = 1 to 2 do
+            emit_rst b ~csn:0 ~mosi:1 ~sck:1
+          done;
+        for _ = 1 to 3 do emit b ~csn:0 ~mosi:bit ~sck:1 done;
+        let next = if j + 1 < n then bits.(j + 1) else 0 in
+        for _ = 1 to 3 do emit b ~csn:0 ~mosi:next ~sck:0 done)
+      bits;
+    for _ = 1 to 4 do emit b ~csn:1 ~mosi:0 ~sck:0 done;
+    write b 0x204 0x0C40_0000;
+    idle b 8;
+    read b 0x204;
+    finish b ~num_sms ~imem_depth
+  ;;
+
+  (* FJOIN with no reset after it (engine.md 111): SM0 joins its RX FIFO (FJOIN_RX), so its TX
+     FIFO has capacity 0 and reads full and empty; SM1 joins its TX FIFO (FJOIN_TX), so its RX
+     FIFO has capacity 0. Both stay for 120 cycles; FSTAT is read over the bus at the end. The
+     lockstep compares dbg_fstat every cycle, so the capacity-0 status is compared on every SM. *)
+  let fjoin_capacity ~num_sms ~imem_depth : Chip_case.t =
+    let b = start () in
+    write b 0x208 0x800C0000;
+    if num_sms >= 2 then write b 0x248 0x400C0000;
+    idle b 120;
+    (* Capacity-0 attempts (engine.md 3, the coverage bins fifo.cap0): a forced PULL on SM0, whose
+       TX FIFO has capacity 0 (FJOIN_RX), and a forced PUSH on SM1, whose RX FIFO has capacity 0
+       (FJOIN_TX). Both are non-blocking, so they do not stall the case. *)
+    write b 0x210 (Isa.encode (Isa.Pull { delay_side = 0; if_empty = false; block = false }));
+    if num_sms >= 2
+    then write b 0x250 (Isa.encode (Isa.Push { delay_side = 0; if_full = false; block = false }));
+    read b 0x00C;
+    idle b 8;
+    finish b ~num_sms ~imem_depth
+  ;;
+
+  (* SET with SET_BASE 0 and SET_COUNT 0 (coverage bin cfg.setrange.base0.count0): SM0's PINCTRL
+     is zero (engine.md 3, chip.md 8.1), then a forced SET PINS, 1. The write has no pin effect, but
+     the attempt is in the bin. *)
+  let setrange_zero ~num_sms ~imem_depth : Chip_case.t =
+    let b = start () in
+    write b 0x214 0;
+    write b 0x210 (Isa.encode (Isa.Set { delay_side = 0; dest = Set_pins; data = 1 }));
+    idle b 8;
+    finish b ~num_sms ~imem_depth
+  ;;
+
   let all =
-    [ "pad_inv_all_bits", pad_inv_all_bits
+    [ "fjoin_capacity", fjoin_capacity
+    ; "setrange_zero", setrange_zero
+    ; "reset_in_frame", reset_in_frame
+    ; "pad_inv_all_bits", pad_inv_all_bits
     ; "halt_with_forced_wait", halt_with_forced_wait
     ; "bus_wrap_burst", bus_wrap_burst
     ; "hostirq_en_bits", hostirq_en_bits

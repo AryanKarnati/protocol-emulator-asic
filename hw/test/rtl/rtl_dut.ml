@@ -28,16 +28,35 @@ let note name = if not (Hashtbl.mem missing name) then Hashtbl.add missing name 
 (* Ports the circuit lacked, sorted. *)
 let missing_ports () = Hashtbl.fold (fun k () acc -> k :: acc) missing [] |> List.sort compare
 
-let create_gen ~cut ~lcu ~num_sms : Dut.port_dut =
+let circuit_of ~cut ~lcu ~num_sms =
   (* The shipped config (ruling 19): cut 1 (PERIOD 12.4) and cut 2 (no Manchester receiver) on
      every SM. *)
-  let circuit =
-    if cut
-    then
-      Polyglot_hw.Pio_block.circuit_with_cut ~lcu:true ~lcu_period_bits:16 ~lcu_manch_rx:false
-        ~lcu_sms:num_sms ~num_sms ~imem_depth:64
-    else Polyglot_hw.Pio_block.circuit_with_lcu ~lcu ~num_sms ~imem_depth:64
-  in
+  if cut
+  then
+    Polyglot_hw.Pio_block.circuit_with_cut ~lcu:true ~lcu_period_bits:16 ~lcu_manch_rx:false
+      ~lcu_sms:num_sms ~num_sms ~imem_depth:64
+  else Polyglot_hw.Pio_block.circuit_with_lcu ~lcu ~num_sms ~imem_depth:64
+;;
+
+(* The input ports of the circuit, as (name, width), sorted: the VCD export checks its port list
+   against these (vcd_export.ml). The clock is not an input port in Cyclesim. *)
+let input_ports ~cut ~lcu ~num_sms =
+  let sim = Sim.create (circuit_of ~cut ~lcu ~num_sms) in
+  Sim.in_ports sim
+  |> List.map (fun (n, r) -> n, Hardcaml.Bits.width !r)
+  |> List.sort compare
+
+(* The output ports of the circuit, as (name, width), sorted: the VCD export's outputs are checked
+   against these (vcd_export.ml pio_out_ports). *)
+let output_ports ~cut ~lcu ~num_sms =
+  let sim = Sim.create (circuit_of ~cut ~lcu ~num_sms) in
+  Sim.out_ports sim
+  |> List.map (fun (n, r) -> n, Hardcaml.Bits.width !r)
+  |> List.sort compare
+;;
+
+let create_gen ~cut ~lcu ~num_sms : Dut.port_dut =
+  let circuit = circuit_of ~cut ~lcu ~num_sms in
   let sim = Sim.create circuit in
   let reset () =
     Sim.reset sim;

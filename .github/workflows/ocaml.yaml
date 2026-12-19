@@ -31,6 +31,11 @@ jobs:
       - name: Test
         run: opam exec -- dune test
 
+      # The heavy closure (block 6): the full RTL and pgsim sweeps and the functional coverage gate
+      # (hw/test/coverage.ml). A failed gate or mismatch fails the job.
+      - name: Coverage closure
+        run: opam exec -- dune build @coverage
+
       - name: Check generated Verilog is up to date
         shell: bash
         run: |

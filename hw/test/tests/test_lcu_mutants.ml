@@ -6,6 +6,12 @@
    from seed 901, the others are caught within 60. The reference must pass the first cases. *)
 open Polyglot_lockstep
 
+(* The LCU model mutants test the LCU, not the clock divider. The mutant sweep was tuned on the
+   narrow CLKDIV draw (INT up to 255); the full 16-bit INT makes the cases slow, and a slow clock
+   gives the LCU too few stuff events to catch lcu_stuff_due_half within the budget. So this test
+   keeps the narrow draw. The chip campaigns keep the full range (Gen.clkdiv_wide). *)
+let () = Gen.clkdiv_wide := false
+
 let budget =
   match Sys.getenv_opt "MUTANT_BUDGET" with
   | Some s -> int_of_string s

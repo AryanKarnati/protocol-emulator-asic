@@ -121,3 +121,15 @@
   eth_udp_tx.actual.trace)
  (action
   (diff ../../../programs/eth_udp_tx/eth_udp_tx.trace eth_udp_tx.actual.trace)))
+
+; movStatus reaches the configuration (Pioasm_json.apply_to_config): the STATUS_SEL and STATUS_N of
+; `.mov_status txfifo < 1` (eth_udp_tx's form) and the RX form.
+(executable
+ (name test_pioasm_json)
+ (modules test_pioasm_json)
+ (libraries polyglot_pgsim yojson))
+
+(rule
+ (alias runtest)
+ (action
+  (run ./test_pioasm_json.exe)))

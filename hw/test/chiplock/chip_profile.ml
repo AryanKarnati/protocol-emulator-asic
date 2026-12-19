@@ -18,12 +18,34 @@ let names =
   [| "tx_pin_changes"; "stuff_sent"; "rx_bits"; "crc_reads"; "crc_nonzero"; "cfg_reads"; "cfg_ok"
    ; "err_rise"; "idle_rise"; "se0_rise" |]
 
+(* The gate is a minimum-traffic check, not a per-source sensitivity check: it guarantees each SM
+   gets at least the floor of each counter. The floors are about half the minimum measured over
+   seed offsets 0, 1000, 2000 and 3000. err_rise and rx_bits have several sources (forced runs,
+   unforced random frames, stuffing segments), so no single source is isolated. The directed
+   windows are a backstop: the floors hold if the random distribution changes.
+
+   Sensitivity plants (PROFILE_SEED_OFFSET=0, each built and then reverted, results informative):
+   - plant A, error forcing off (rx_window run forcing off, 12 err windows removed): err_rise
+     unchanged, still green. Forced runs are not the only source of err_rise.
+   - plant B, all rx_window calls disabled: gate red only on idle_rise sm0 (63 < 84, full) and sm0
+     (65 < 84, shipped). rx_bits unchanged.
+   - global plant, every LCU_CFG write suppressed (LCUs stay at reset config): red on stuff_sent
+     sm0 31 < 56 (full), err_rise sm0 7 < 8 (full), stuff_sent sm0 31 < 56 and sm2 28 < 56
+     (shipped), idle_rise sm1 67 < 84 and sm2 46 < 84 (shipped). tx_pin_changes, rx_bits,
+     crc_nonzero, cfg_ok stay above floor (margin 1.75x to 3x), so the gate detects the loss of
+     the LCU config on some floors, not all. *)
+
 (* Floors of the gate, per SM and per case: about half the lowest SM's per-case average over the
    12-case run (scratchpad/model-a/profile_run11.log, both configs), rounded down and never 0. A run
    of n cases must reach n times each floor, per SM and per config. *)
 let floors_per_case =
-  [ "tx_pin_changes", 4; "stuff_sent", 1; "rx_bits", 80; "crc_nonzero", 1; "err_rise", 1
-  ; "idle_rise", 1; "se0_rise", 1; "cfg_ok", 1 ]
+  (* Raised to about half the minimum count measured over seed offsets 0, 1000, 2000 and 3000
+     (4 cases per config, both configs): tx_pin_changes min 202 (floor 25 per case, 100 in all),
+     stuff_sent min 118 (14), rx_bits min 24332 (3000), crc_nonzero min 18 (2), err_rise min 21 (2),
+     idle_rise min 172 (21). se0_rise stays at run level 1 (see test_chip_lcu.ml), cfg_ok stays at 1
+     (its minimum is 5 on 4 cases: half of it is 2, below the 1 per case unit). *)
+  [ "tx_pin_changes", 25; "stuff_sent", 14; "rx_bits", 3000; "crc_nonzero", 2; "err_rise", 2
+  ; "idle_rise", 21; "se0_rise", 1; "cfg_ok", 1 ]
 ;;
 
 let index n =
@@ -109,7 +131,9 @@ let replay ~num_sms ~cut (acc : counts) (c : Chip_case.t) (probes : Gen.probe li
 
 (* One profile case: the case, its probes, and the replayed counts. *)
 let case ~num_sms ~cut ~seed : Chip_case.t * Gen.probe list =
-  Gen.generate_full ~lcu:true ~lcu_profile:true ~cut ~imem_depth:64 ~seed ~num_sms ()
+  (* 12,000 cycles of traffic: at 4,000 the rx_bits and err_rise floors missed on SM 2 for
+     some seeds (chip_profile floors are per case, not per seed). *)
+  Gen.generate_full ~target:12000 ~lcu:true ~lcu_profile:true ~cut ~imem_depth:64 ~seed ~num_sms ()
 ;;
 
 (* A printable table of the counts. *)

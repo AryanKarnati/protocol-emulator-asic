@@ -301,6 +301,7 @@ type sm =
 type t =
   { sms : sm array
   ; imem : int array (* 64 words, two pages of 32 (engine.md 9) *)
+  ; imem_seen : bool array (* a word written since creation: IMEM is not reset (chip.md 10) *)
   ; mutable cycle : int
   ; mutable irq : int (* 8 flags, datasheet 3.2.6 *)
   ; mutable pin_level : int (* output level register, 32 bits *)
@@ -363,7 +364,8 @@ let cov_names =
    ; "rx_bits_code0"; "rx_bits_code1"; "rx_bits_code2"; "rx_bits_code3"
    ; "stuff_sent"; "stuff_removed"; "stuff_error"; "overrun"; "violation"; "idle_rise"; "se0_rise"
    ; "in_lcu_1_8"; "in_lcu_9_16"; "in_lcu_17_31"; "in_lcu_32"; "in_lcu_autopush"; "clr"
-   ; "dbg_sel_7"; "dbg_sel_8"; "dbg_sel_9"; "dbg_sel_10" |]
+   ; "dbg_sel_7"; "dbg_sel_8"; "dbg_sel_9"; "dbg_sel_10"
+   ; "autopush"; "autopull"; "crc_step" |]
 ;;
 
 let cov = Array.make (Array.length cov_names) 0
@@ -374,6 +376,9 @@ let cov_cur = ref 0
 let cov_incr i =
   cov.(i) <- cov.(i) + 1;
   cov_sm.(!cov_cur).(i) <- cov_sm.(!cov_cur).(i) + 1
+let cov_mark = Array.make_matrix 4 (Array.length cov_names) 0
+let reset_attempt_marks () =
+  Array.iteri (fun i row -> Array.blit cov_sm.(i) 0 row 0 (Array.length row)) cov_mark
 let cov_prev_idle = Array.make 4 0
 let cov_prev_se0 = Array.make 4 0
 
@@ -421,6 +426,7 @@ let create ?(lcu = false) ?(virtual_pins = true) ?(lcu_cut1 = false) ?(lcu_cut2 
   in
   { sms
   ; imem = Array.make 64 0
+  ; imem_seen = Array.make 64 false
   ; cycle = 0
   ; irq = 0
   ; pin_level = 0
@@ -558,6 +564,7 @@ let rev_low n x =
 
 (* One CRC step with data bit [d] (lcu.md 5). *)
 let crc_step lc d =
+  cov_incr 27;
   let win = lc_window lc in
   if lc_crc_reflect lc = 1
   then (
@@ -960,6 +967,7 @@ let body sm ins ~src ~synced ~irq_snap ~(bodyw : pinw) ~(setw : int ref) ~(clrw 
          if c.autopush && new_count >= thr_push
          then (
            if source = In_lcu then cov_incr 19;
+           cov_incr 25;
            Fifo.push sm.rx isr';
            sm.isr <- 0;
            sm.isr_count <- 0)
@@ -992,6 +1000,7 @@ let body sm ins ~src ~synced ~irq_snap ~(bodyw : pinw) ~(setw : int ref) ~(clrw 
         (match Fifo.pop sm.tx with
          | Some w ->
            sm.osr <- w;
+           cov_incr 26;
            sm.osr_count <- 0
          | None -> ());
         Stalled Stall_autopull))
@@ -1027,6 +1036,7 @@ let body sm ins ~src ~synced ~irq_snap ~(bodyw : pinw) ~(setw : int ref) ~(clrw 
         (match Fifo.pop sm.tx with
          | Some w ->
            sm.osr <- w;
+           cov_incr 26;
            sm.osr_count <- 0
          | None -> ()))
       else (
@@ -1193,6 +1203,33 @@ let lcu_word = function
   | _ -> false
 ;;
 
+(* Functional coverage (hw/test/coverage.ml): one record per instruction attempt, with the
+   configuration and LCU enables from before the cycle. [attempt_observer] is None outside
+   coverage runs, so the model is the same for every other caller. *)
+type attempt =
+  { at_sm : int
+  ; at_src : src
+  ; at_word : int
+  ; at_ins : Isa.t (** [Isa.Illegal] when the word does not run (reserved, or LCU with lcu off) *)
+  ; at_cfg : Config.t
+  ; at_lcu_on : bool
+  ; at_lcfg : int
+  ; at_en : int
+  ; at_rxcfg : int
+  ; at_cut1 : bool
+  ; at_cut2 : bool
+  ; at_side : int option
+  ; at_delay : int
+  ; at_stall : stall option (** [None]: the attempt completed *)
+  ; at_jump : bool
+  ; at_stuff : bool
+  ; at_fx : int (** bit k set when [cov_names.(k)] moved during this attempt (coverage only) *)
+  ; at_poly : int (** LCU_POLY before the attempt *)
+  ; at_pc : int (** the PC before the attempt *)
+  }
+
+let attempt_observer : (attempt -> unit) option ref = ref None
+
 (* Execute [word] once. [src] decides PC, delay and latch handling. Returns true if the
    instruction is an OUT. *)
 let attempt sm ~src ~word ~synced ~irq_snap ~bodyw ~sidew ~setw ~clrw =
@@ -1214,8 +1251,47 @@ let attempt sm ~src ~word ~synced ~irq_snap ~bodyw ~sidew ~setw ~clrw =
   let ins_body = if legal then ins else Isa.Illegal word in
   (* A stuff-bit OUT counts as a non-OUT tick for R5 (lcu.md 4.4, ruling 3). *)
   sm.lc.stuff_out <- false;
+  let lcfg0 = sm.lc.lcfg and en0 = sm.lc.en and rxcfg0 = sm.lc.rxcfg and poly0 = sm.lc.poly in
+  let pc0 = sm.pc in
+  let observing = Option.is_some !attempt_observer in
   let outcome = body sm ins_body ~src ~synced ~irq_snap ~bodyw ~setw ~clrw in
+  (* Coverage only: the event counters (cov_names) that moved on this SM since its previous
+     attempt, marked as seen. *)
+  let fx =
+    if observing
+    then (
+      let row = cov_sm.(sm.index) and mark = cov_mark.(sm.index) in
+      let m = ref 0 in
+      Array.iteri (fun i v -> if v > mark.(i) then m := !m lor (1 lsl i)) row;
+      Array.blit row 0 mark 0 (Array.length row);
+      !m)
+    else 0
+  in
   let is_out = (match ins with Isa.Out _ -> true | _ -> false) && not sm.lc.stuff_out in
+  (match !attempt_observer with
+   | None -> ()
+   | Some f ->
+     f
+       { at_sm = sm.index
+       ; at_src = src
+       ; at_word = word
+       ; at_ins = ins_body
+       ; at_cfg = c
+       ; at_lcu_on = sm.lcu_on
+       ; at_lcfg = lcfg0
+       ; at_en = en0
+       ; at_rxcfg = rxcfg0
+       ; at_cut1 = sm.lc.cut1
+       ; at_cut2 = sm.lc.cut2
+       ; at_side = side
+       ; at_delay = delay
+       ; at_stall = (match outcome with Stalled r -> Some r | Done _ -> None)
+       ; at_jump = (match outcome with Done { jump = Some _; _ } -> true | _ -> false)
+       ; at_stuff = sm.lc.stuff_out
+       ; at_fx = fx
+       ; at_poly = poly0
+       ; at_pc = pc0
+       });
   (* Side-set is applied on the first attempt, even if the instruction stalls
      (datasheet 3.2.4 note, 3.5.1). It is written after the body, so it wins on a pin. *)
   (match side with
@@ -1253,7 +1329,8 @@ let attempt sm ~src ~word ~synced ~irq_snap ~bodyw ~sidew ~setw ~clrw =
       | _ -> ());
      (match src, jump with
       | Imem, Some a -> sm.pc <- a
-      | Imem, None -> sm.pc <- wrap_next c sm.pc
+      | Imem, None ->
+        sm.pc <- wrap_next c sm.pc
       | (Exec | Host), Some a ->
         (* F6: a latched instruction that writes the PC abandons the IMEM instruction in
            progress: its side-set flag, IRQ wait and IMEM stall reason are cleared. *)
@@ -1643,7 +1720,11 @@ let step_ex ?(host = []) t =
   for i = 0 to 3 do
     if bit !clk_restart i = 1 then t.sms.(i).acc <- 0
   done;
-  List.iter (fun (addr, data) -> t.imem.(addr) <- data) (List.rev !imem);
+  List.iter
+    (fun (addr, data) ->
+      t.imem.(addr) <- data;
+      t.imem_seen.(addr) <- true)
+    (List.rev !imem);
   (* F7: a write to the address equal to an SM's PC abandons that SM's IMEM instruction: its
      side-set flag, IRQ wait and IMEM stall reason are cleared. The value does not matter,
      and the delay counter is untouched. This overrides the SM's own attempt of this cycle. *)
@@ -1791,7 +1872,18 @@ let flush_fifos t mask =
     t.sms
 ;;
 
-let write_imem t addr data = t.imem.(addr land 63) <- data land 0xFFFF
+let write_imem t addr data = t.imem.(addr land 63) <- data land 0xFFFF; t.imem_seen.(addr land 63) <- true
+
+let imem_written t addr = t.imem_seen.(addr land 63)
+
+let unwritten_fetches t =
+  List.filter_map
+    (fun i ->
+      let sm = t.sms.(i) in
+      let a = fetch_addr sm land 63 in
+      if sm.enabled && not t.imem_seen.(a) then Some (i, a) else None)
+    [ 0; 1; 2; 3 ]
+;;
 
 (* SMn_EXT.PAGE (bit 0 of EXT) for SM [i]. A level: it applies to the fetch of the next step
    (engine.md 9). *)

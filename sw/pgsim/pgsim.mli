@@ -162,6 +162,7 @@ type sm =
 type t =
   { sms : sm array
   ; imem : int array (** 64 words: two pages of 32 (engine.md 9) *)
+  ; imem_seen : bool array (** a word written since creation (IMEM is not reset, chip.md 10) *)
   ; mutable cycle : int
   ; mutable irq : int
   ; mutable pin_level : int
@@ -295,6 +296,14 @@ val flush_fifos : t -> int -> unit
 (** Write one IMEM word, at address 0 to 63. *)
 val write_imem : t -> int -> int -> unit
 
+(** Whether IMEM word [addr] (0 to 63) has been written since {!create}. IMEM is not reset
+    (chip.md 10), so a reset does not clear it. *)
+val imem_written : t -> int -> bool
+
+(** The enabled SMs whose fetch address {PAGE, PC} names a word never written: (SM, address).
+    Checked before each cycle by the chip lockstep (a word the chip does not guarantee). *)
+val unwritten_fetches : t -> (int * int) list
+
 (** SMn_EXT.PAGE of SM [i] (bit 0 of the level). It applies from the next {!step} and
     {!debug}, because the fetch address is {PAGE, PC} (engine.md 9). *)
 val set_page : t -> int -> int -> unit
@@ -362,3 +371,43 @@ val debug : t -> int -> debug
 val stall_code : stall -> int
 
 val stall_name : stall -> string
+
+(** The source of an instruction attempt: IMEM fetch, an EXEC latch, or a host (INSTR) write. *)
+type src =
+  | Imem
+  | Exec
+  | Host
+
+(** One instruction attempt, for the functional coverage of hw/test/coverage.ml. Fields are
+    read before the cycle's updates: [at_lcfg], [at_rxcfg] and [at_en] are the LCU configuration
+    (LCU_CFG, LCU_RXCFG) and enables, [at_stall] is the outcome, [at_jump] tells a PC write, [at_stuff] a stuff-bit OUT. *)
+type attempt =
+  { at_sm : int
+  ; at_src : src
+  ; at_word : int
+  ; at_ins : Isa.t
+  ; at_cfg : Config.t
+  ; at_lcu_on : bool
+  ; at_lcfg : int
+  ; at_en : int
+  ; at_rxcfg : int
+  ; at_cut1 : bool
+  ; at_cut2 : bool
+  ; at_side : int option
+  ; at_delay : int
+  ; at_stall : stall option
+  ; at_jump : bool
+  ; at_stuff : bool
+  ; at_fx : int
+        (** bit k set when [cov_names.(k)] moved on this SM since its previous attempt
+            (coverage only; see [reset_attempt_marks]) *)
+  ; at_poly : int (** LCU_POLY before the attempt *)
+  ; at_pc : int (** the PC before the attempt *)
+  }
+
+(** Called for every instruction attempt when set (None by default). *)
+val attempt_observer : (attempt -> unit) option ref
+
+(** Set every SM's [at_fx] baseline to the current counters, so the next attempt of each SM
+    counts only the events after this call (coverage collection calls it per case). *)
+val reset_attempt_marks : unit -> unit
