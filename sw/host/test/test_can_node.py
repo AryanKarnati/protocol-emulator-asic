@@ -34,7 +34,7 @@ class Jammer(object):
 
 
 class World(object):
-    def __init__(self, bitrate=500000, rate=1.0, ack=True, sample=0.75):
+    def __init__(self, bitrate=500000, rate=1.0, ack=True, sample=0.75, delay=0):
         self.bit = 60000000 // bitrate
         self.t = pg.SimTransport(pgsim=PGSIM, lcu=True)
         self.chip = pg.Chip(self.t)
@@ -47,7 +47,7 @@ class World(object):
         )
         self.node.start()
         self.model = cm.Node(bit=self.bit, rate=rate, ack=ack, sample=sample)
-        self.bus = cm.CanBus(self.t, [self.model])
+        self.bus = cm.CanBus(self.t, [self.model], delay=delay)
         # the chip's pad is dominant from reset until SM0 runs; the model integrates 11 bits
         assert self.bus.run_until(lambda: self.model.mode == "idle", 40 * self.bit + 60000)
         self.bus.run(3 * self.bit)  # the chip's own bus integration (12 bit times) is done
@@ -79,11 +79,11 @@ class World(object):
         self.run_bits(nbits)
         self.node.poll()
         self.bus.sync()
-        if r.status == "whole":
+        if r.whole and r.status == can.SendResult.PENDING:
             self.run_bits(4)
             self.node.poll()
             self.bus.sync()
-        assert r.status not in (can.SendResult.PENDING, "whole"), r.status
+        assert r.status != can.SendResult.PENDING, r.status
         return r
 
     def chip_wave(self, start, nbits):
@@ -145,7 +145,7 @@ def test_frame_builders_agree():
     for _ in range(300):
         n = rng.randint(0, 8)
         data = bytes(rng.randrange(256) for _ in range(n))
-        ident = rng.randrange(0x800)
+        ident = rng.randrange(0x7F0)
         rtr = rng.random() < 0.2
         if rtr:
             data = b""
@@ -162,7 +162,7 @@ def wire_dlc(wire):
 def test_worst_case_stuffing_matches():
     # all-zero and all-one patterns are the longest runs
     for data in (b"\x00" * 8, b"\xff" * 8, b"\x55" * 8):
-        for ident in (0, 0x7FF, 0x555):
+        for ident in (0, 0x7EF, 0x555):
             wire = cm.wire_frame(ident, data)
             assert [b for _, b, _ in wire] == can.stuff(can.frame_bits(ident, data))
 
@@ -173,7 +173,7 @@ def test_worst_case_stuffing_matches():
 FRAMES = [
     (0x123, b"\x11\x22"),
     (0x000, b""),
-    (0x7FF, b"\xff" * 8),
+    (0x7EF, b"\xff" * 8),
     (0x555, b"\xaa\x55\xaa"),
     (0x2AB, b"\x00\x00\x00\x00\x00\x00\x00\x00"),
     (0x0F0, b"\x01"),
@@ -426,12 +426,12 @@ def test_125k_arbitration_loss():
 def test_receives_from_a_node_with_a_different_clock(rate):
     w = World(rate=rate)
     try:
-        for ident, data in ((0x7F0, b"\x00\xff\x00\xff"), (0x055, b"\x80" * 8)):
+        for ident, data in ((0x7E0, b"\x00\xff\x00\xff"), (0x055, b"\x80" * 8)):
             w.model.send(ident, data)
             w.settle(200)
         assert [r[1] for r in w.model.results] == ["acked", "acked"]
         fr = w.node.take()
-        assert [(f.ident, f.ok) for f in fr] == [(0x7F0, True), (0x055, True)]
+        assert [(f.ident, f.ok) for f in fr] == [(0x7E0, True), (0x055, True)]
     finally:
         w.close()
 
@@ -444,10 +444,10 @@ def test_bit_error_outside_arbitration():
         jam = Jammer()
         w.bus.nodes.append(jam)
         data = b"\xff\xff"
-        wire = cm.wire_frame(0x7F0, data)
+        wire = cm.wire_frame(0x7E0, data)
         k = next(i for i, (f, b, s) in enumerate(wire) if f == "data" and b == 1 and i > 30)
         mark(w)
-        w.send(0x7F0, data)
+        w.send(0x7E0, data)
         w.bus.run_until(lambda: any(l == 0 and c > w.start_cycle for c, l in w.bus.chip_edges), 20000)
         sof = chip_sof(w)
         # drive dominant for the bit slot k (through the sample point)
@@ -460,3 +460,145 @@ def test_bit_error_outside_arbitration():
         assert r.slot == k
     finally:
         w.close()
+
+
+# conformance fixes ----------------------------------------------------------------------------------
+
+
+def test_builder_rejects_forbidden_identifiers():
+    # Part A 3.1.1: the seven most significant identifier bits must not all be recessive
+    for ident in (0x7F0, 0x7FF):
+        with pytest.raises(ValueError):
+            can.frame_bits(ident, b"")
+    can.frame_bits(0x7EF, b"")
+    with pytest.raises(ValueError):
+        can.frame_bits(0x100, b"\x00" * 9)
+    with pytest.raises(ValueError):
+        can.frame_bits(0x100, rtr=True, dlc=9)
+
+
+def test_second_send_while_pending_is_refused(w500):
+    w = w500
+    w.send(0x100, b"\x01")
+    with pytest.raises(RuntimeError):
+        w.node.send(0x101, b"")
+    r = w.wait_result()
+    assert r.status == can.SendResult.SENT
+    w.send(0x101, b"")  # allowed once the result is final
+    assert w.wait_result().status == can.SendResult.SENT
+
+
+def test_no_blind_start():
+    """A node that starts while the chip waits to send must not be corrupted: the chip cancels its
+    start when the bus goes dominant at any point of the wait, receives that frame, and sends its
+    own after it. The model starts `off` cycles after the host's go, from the go itself to the end
+    of the wait (the chip's SOF is about 430 cycles after the go on an idle bus)."""
+    w = World()
+    try:
+        offs = sorted(set(list(range(0, 400, 7)) + list(range(400, 420, 2))))
+        for off in offs:
+            w.node.take()
+            n0 = len(w.model.results)
+            r0 = len(w.model.received)
+            w.send(0x200, b"\x11")
+            res = w.node.sent[0]
+            w.model.send(0x100, b"\x5a\xa5", start="at", at=w.bus.cycle + off, label=("m", off))
+            w.run_bits(150)
+            w.poll()
+            tries = 0
+            while res.status == can.SendResult.LOST and tries < 2:  # a simultaneous start: the model wins
+                w.send(0x200, b"\x11")
+                res = w.node.sent[0]
+                w.run_bits(80)
+                w.poll()
+                tries += 1
+            assert res.status == can.SendResult.SENT, (off, res.status, w.model.events[-3:])
+            got = [(f.ident, f.data) for f in w.model.received[r0:] if not f.own]
+            assert got[-1] == (0x200, b"\x11") and all(f.crc_ok for f in w.model.received[r0:]), (off, got)
+            assert w.model.results[n0:] == [(("m", off), "acked")], (off, w.model.results[n0:])
+            # the model's frame reached the chip intact (it ACKed it: the model saw the dominant slot)
+            own = [f for f in w.node.frames if f.ident == 0x100]
+            w.node.frames = []
+            assert all(f.ok and f.data == b"\x5a\xa5" for f in own), off
+    finally:
+        w.close()
+
+
+def test_rx_overrun_is_reported():
+    """Six frames and no poll: SM1 stalls on its full FIFO (FDEBUG RXSTALL, bit 1) and the host sees
+    ST_OVERRUN on a frame it reads afterwards. Frames are lost: that is what the flag says."""
+    w = World()
+    try:
+        for i in range(6):
+            w.model.send(0x100 + i, b"\x01\x02")
+        w.run_bits(6 * 85 + 60)
+        w.bus.sync()
+        stall = w.chip._reg_read(pg.REG_FDEBUG) & (1 << can.SM_RX)
+        assert stall, "the FIFO did not fill"
+        w.node.poll()
+        fr = w.node.take()
+        assert any(f.status & can.ST_OVERRUN for f in fr), fr
+        assert len([f for f in fr if f.ident in range(0x100, 0x106)]) < 6
+        assert not (w.chip._reg_read(pg.REG_FDEBUG) & (1 << can.SM_RX))
+    finally:
+        w.close()
+
+
+@pytest.mark.parametrize("delay", [30, 36])
+def test_compare_point_is_75_percent(delay):
+    """Pin the compare at tick 90. The model sees the chip's pad `delay` cycles late and its drive
+    reaches the chip `delay` cycles late, so a dominant bit the model drives for the chip's bit
+    arrives about 2 x delay (60 to 72) cycles into the slot, plus the input synchroniser (3) and the
+    2 cycle chunk. A compare at tick 90 sees it; one at 64 sees the old recessive bit and the chip
+    would carry on sending: its frame and the model's would be corrupted, no LOST. 75 percent of 120
+    is 90: the margin is 90 - (2 x delay + about 6) = 24 and 12 cycles."""
+    w = World(delay=delay)
+    try:
+        w.model.send(0x100, b"\x55\x66", start="sof")  # lower identifier: wins at the chip's id bit 3
+        w.send(0x101, b"\xaa")
+        r = w.wait_result()
+        assert r.status == can.SendResult.LOST, (r.status, r.slot, w.model.events)
+        # the chip drove nothing dominant after the bit it lost, up to the CRC delimiter. (Its own
+        # receiver sees edges 2 x delay late, so the winner's frame is not asserted here, nor its ACK.)
+        wire = cm.wire_frame(0x100, b"\x55\x66")
+        sof = w.model.sof_times[0] - delay  # the chip's SOF: the model sees it delay cycles late
+        late = [c for c, l in w.bus.chip_edges if l == 0 and sof + (r.slot + 1.5) * w.bit < c < sof + (len(wire) - 0.5) * w.bit]
+        assert late == [], late
+    finally:
+        w.close()
+
+
+def test_frame_spacing_is_eof_plus_intermission(w500):
+    """From the end of the ACK delimiter to the next SOF: EOF (7) and the intermission (3), ten
+    bit times (Part A 3.1.5, interframe spacing). A cut of one bit would give 9, a longer wait 11."""
+    w = w500
+    w.send(0x101, b"\x03")  # the chip waits to send; the model starts first and the chip follows it
+    w.model.send(0x100, b"\x01\x02", start="at", at=w.bus.cycle + 100)
+    w.run_bits(150)
+    w.poll()
+    assert w.node.sent[0].status == can.SendResult.SENT
+    sof_a = w.model.sof_times[0]
+    wire = cm.wire_frame(0x100, b"\x01\x02")
+    end_ack_delim = sof_a + (len(wire) + 2) * w.bit
+    chip_sofs = [c for c, l in w.bus.chip_edges if l == 0 and c > end_ack_delim - w.bit]
+    gap = chip_sofs[0] - end_ack_delim
+    # the chip starts 16 cycles (0.13 bit) late: the 420 tick wait follows the sample at mid-bit and
+    # SM1's token and the wait loop add a few ticks. A wait cut by a bit would give 9.1 bit times.
+    assert 0 <= gap - 10 * w.bit <= 24, gap / w.bit
+
+
+def test_stop_releases_pin_11_during_an_ack_pulse(w500):
+    w = w500
+    w.model.send(0x2A5, b"\xf0")
+    assert w.bus.run_until(lambda: len(w.model.sof_times) > 0, 4000)
+    wire = cm.wire_frame(0x2A5, b"\xf0")
+    t_ack = w.model.sof_times[0] + len(wire) * w.bit
+    w.bus.run_until(lambda: w.bus.cycle >= t_ack + 40 and w.bus.chip == 0, (len(wire) + 6) * w.bit)
+    assert w.bus.chip == 0
+    w.bus.sync()
+    w.node.stop()
+    w.bus.sync()
+    w.bus.run(8)
+    assert w.bus.chip == 1
+    w.bus.run(2 * w.bit)
+    assert w.bus.chip == 1
