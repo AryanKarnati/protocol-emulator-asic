@@ -1,0 +1,42 @@
+; ps2: an IBM PS/2 keyboard device, clock and bit engine (own program). One state machine, 27 of 32 words.
+; The device generates CLK at 12.0 kHz (clkdiv 3, 20 MHz ticks: 832 ticks = 41.6 us per half period) and
+; drives DATA. Both pins are open drain: a pindir of 1 drives the pin low, 0 releases it (the pull-up
+; brings it high). CLK = pin 6 (SET base 6, count 1); DATA = pin 7 (OUT and IN base 7).
+; Transmit (device to host): a mode word (0), then one frame word whose bit i is the pindir of frame bit i
+; (frame bit 0 = start 0, bits 1-8 = data LSB first, bit 9 = odd parity, bit 10 = stop 1; the word holds the
+; inverse, so a 0 bit is driven low). DATA changes while CLK is high; the host samples on CLK falling edges.
+; Receive (host to device): a mode word (1), then an ACK pattern word (bit i = pindir for clock i+1; bit 11 = 1
+; drives DATA low for the 12th clock). The device samples DATA on each CLK rising edge; the 12 sampled bits
+; are pushed (the first at bit 20 after 12 shifts, so the host takes RX >> 20). DATA is released after the
+; push (the pattern's bits 12-31 are 0).
+.program ps2
+
+.wrap_target
+    pull block                   ; 0  mode word
+    out x, 1                     ; 1  X = mode bit (1 = receive)
+    jmp !x txs                   ; 2  transmit when 0
+    pull block                   ; 3  receive: the ACK pattern word
+    set x, 11                    ; 4  12 clocks
+rb: set pindirs, 1               ; 5  CLK low
+    out pindirs, 1               ; 6  DATA for this clock (the ACK on the 12th)
+    set y, 24 [31]               ; 7  CLK low, 41.6 us
+rl: jmp y-- rl [31]              ; 8
+    set pindirs, 0               ; 9  CLK rising edge
+    in pins, 1                   ; 10 sample DATA
+    set y, 24 [31]               ; 11 CLK high, 41.6 us
+rh: jmp y-- rh [31]              ; 12
+    jmp x-- rb                   ; 13
+    push block                   ; 14 the 12 sampled bits
+    out pindirs, 1               ; 15 release DATA
+    jmp 0                        ; 16
+txs: pull block                  ; 17 the frame word
+    set x, 10                    ; 18 11 bits
+tb: set pindirs, 0               ; 19 CLK high
+    out pindirs, 1               ; 20 DATA set while CLK is high
+    set y, 24 [31]               ; 21 CLK high, 41.6 us
+th: jmp y-- th [31]              ; 22
+    set pindirs, 1               ; 23 CLK low
+    set y, 24 [31]               ; 24 CLK low, 41.6 us
+tl: jmp y-- tl [31]              ; 25
+    jmp x-- tb                   ; 26
+.wrap
