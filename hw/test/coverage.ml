@@ -598,19 +598,10 @@ let required_total () = List.fold_left (fun n (_, l) -> n + List.length l) 0 req
    case yet. The gate prints every waived bin on every run, with whether it is still missing, and
    does not fail on it. Each reason says what is open. These are the block 6 fix round's open items. *)
 let waived : (string * string * string) list =
-  [ ( "stall"
-    , "stall.lcu.exec"
-    , "reachable; directed case not yet built: the EXEC IN LCU stall needs the staging to fill. The \
-       sweep's exec_stall lcu case never releases (no RX stream); the vpin_lcu RX stream did not \
-       reach BITRDY in pgsim, cause not yet found (lcu.md 4.6 and 4.3)." )
-  ; ( "vpin"
+  [ ( "vpin"
     , "vpin.wait_gpio.25"
-    , "reachable; directed case not yet built: BITRDY = staging count >= 1 (lcu.md 4.7). Same open \
-       cause as stall.lcu.exec: the vpin_lcu RX stream never stages a bit in pgsim." )
-  ; ( "vpin"
-    , "vpin.wait_gpio.28"
-    , "reachable; directed case not yet built: STUFF_DUE needs TXCODE_EN and a coded OUT run that \
-       makes the stuff bit due (lcu.md 4.4, 4.7). The vpin_lcu TX run sets TX_EN but the poll on SM 3 \
-       does not resolve in pgsim yet." )
+    , "reachable (BITRDY = staging count >= 1, lcu.md 4.7). The vpin_lcu SM0 WAIT is now a single \
+       forced instruction at cycle 12 (engine.md H7), but it is not yet seen to stall then complete. \
+       The same RX setup stages bits in the exec_lcu_fill case (stall.lcu.exec hit). Open." )
   ]
 ;;

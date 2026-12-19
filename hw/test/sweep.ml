@@ -290,12 +290,18 @@ let vpin_lcu () =
   let stream = List.mapi (fun i bit -> 16 + (4 * i), Case.Ext_pins bit) bits in
   let mov_ones = enc (Isa.Mov { delay_side = 0; dest = Mov_osr; op = Op_invert; source = Ms_null }) in
   let out1 = enc (Isa.Out { delay_side = 0; dest = Out_pins; bit_count = 1 }) in
-  (* The port takes one write per cycle (Case.normalise), so each SM has its own cycles: SM s
-     writes at cycles that are s mod 4. *)
+  (* Each forced instruction is written once, before its event, and never again while it stalls
+     (engine.md H7: an INSTR write replaces a latched or stalled instruction). SM 3 sends a run of
+     four 1s (STUFF_N 5, so no stuff bit is due), then WAITs on gpio 28 once; at cycle 100 the host
+     lowers STUFF_N to 4 (LCU_CFG bits [7:5]), so the run of 4 is due (block 5 ruling 12) and the
+     WAIT completes. *)
   let tx_run =
     [ 39, Case.Instr_write (3, mov_ones) ]
-    @ List.init 6 (fun i -> 43 + (4 * i), Case.Instr_write (3, out1))
+    @ List.init 4 (fun i -> 43 + (4 * i), Case.Instr_write (3, out1))
   in
+  let tx_lcfg4 = 4 lsl 5 in
+  let stuff_due_wait = [ 59, Case.Instr_write (3, enc (Isa.Wait { delay_side = 0; polarity = true; source = Wsrc_gpio 28 })) ] in
+  let stuff_due_release = [ 100, Case.Lcu_write (3, 0, tx_lcfg4) ] in
   ( "vpin lcu"
   , make ~lcu:true ~cfg:(regs_of Config.reset) ~cycles:160
       ((* The SMs run the forced instructions only when enabled (Sm_enable), before the first
@@ -304,12 +310,12 @@ let vpin_lcu () =
        [ 7, Case.Sm_enable 0xF ]
        @ lcu_events
        @ stream
-       @ poll 0 25 (every 16 150)
+       @ [ 12, Case.Instr_write (0, enc (Isa.Wait { delay_side = 0; polarity = true; source = Wsrc_gpio 25 })) ]
        @ poll 1 26 (every 17 150)
        @ poll 2 27 (every 18 150)
-       @ poll 3 28 (every 19 35)
        @ tx_run
-       @ poll 3 28 (every 67 150)) )
+       @ stuff_due_wait
+       @ stuff_due_release) )
 ;;
 
 let status () =
@@ -330,7 +336,30 @@ let outrange31 () =
       ] )
 ;;
 
-let directed () = exec_stalls () @ vpins () @ [ vpin_lcu (); status (); outrange31 () ]
+(* An EXEC-latched IN LCU, 8 on SM 2 that stalls with the staging short of 8 (stall reason lcu,
+   lcu.md 4.3) and completes once the RX stream has staged 8 bits. SM 2 runs a SET LCU (RX_EN and
+   STUFF_EN) first, from the TX FIFO through OUT EXEC, then the IN; each forced instruction is
+   written once, before it runs, and none is written while the IN stalls (engine.md H7). *)
+let exec_lcu_fill () =
+  let set_lcu en = enc (Isa.Set { delay_side = 0; dest = Set_lcu; data = en }) in
+  let in_lcu8 = enc (Isa.In { delay_side = 0; source = In_lcu; bit_count = 8 }) in
+  let stream = List.mapi (fun i bit -> 40 + (4 * i), Case.Ext_pins bit) (List.init 16 (fun i -> i land 1)) in
+  ( "exec stall lcu fill"
+  , make ~lcu:true ~cfg:(regs_of Config.reset) ~cycles:120
+      ([ 0, Case.Lcu_write (2, 2, 64 lsl 8)
+       ; 1, Case.Lcu_write (2, 0, 5 lsl 5)
+       ; 2, Case.Sm_enable 4
+       ; 3, Case.Tx_push (2, set_lcu (8 + 2))
+       ; 4, Case.Instr_write (2, pull_block)
+       ; 8, Case.Instr_write (2, out_exec16)
+       ; 12, Case.Tx_push (2, in_lcu8)
+       ; 13, Case.Instr_write (2, pull_block)
+       ; 17, Case.Instr_write (2, out_exec16)
+       ]
+       @ stream) )
+;;
+
+let directed () = exec_stalls () @ vpins () @ [ vpin_lcu (); exec_lcu_fill (); status (); outrange31 () ]
 
 (* The full set (coverage alias): every exhaustive chunk of 16384 words at each LCU setting, the
    varied cases over all 65536 words at each LCU setting, and the directed cases. *)
