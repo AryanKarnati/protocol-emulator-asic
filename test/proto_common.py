@@ -257,7 +257,9 @@ async def start(dut, **kwargs):
     """Reset the chip (test.start), then clear the state a previous test may have left in the
     testbench: the far-end drive regs and their selects (tb.v spit_*, spic_*) and the ext_ui and
     ext_uio shadows. Every protocol test starts here."""
+    dut.can_tx_clr.value = 1  # clear the CAN TX latch (tb.v can_tx_seen) for this test
     link = await _chip_start(dut, **kwargs)
+    dut.can_tx_clr.value = 0
     for name in ("spit_en", "spit_sck", "spit_mosi", "spit_cs_n", "spic_en", "spic_miso"):
         getattr(dut, name).value = 0
     dut.spit_cs_n.value = 1  # idle high; the spi_target tests drive it

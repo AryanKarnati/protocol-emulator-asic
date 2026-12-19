@@ -214,16 +214,20 @@ class DmxCheck(SigrokCase):
             self.decode_check(w, w.t, {"dmx": "probe_dmx"},
                               {"decoder": "dmx512", "options": "dmx=probe_dmx", "annotation": ann, "expect": want})
 
-    @unittest.expectedFailure
-    def test_sigrok_slot_values_match_the_model(self):
-        # Known open question: on this traffic (which the receiver above reads correctly)
-        # sigrok's dmx512 decoder reports each data slot one bit late (0x55 as 0xAA, 0xA5 as
-        # 0xD2). Expected to fail until the decoder's sampling is understood.
+    def test_slot_values_by_uart_decode(self):
+        # The data slots are checked with sigrok's uart decoder, not dmx512: the dmx512 decoder
+        # reports each slot one bit late on this traffic (test/README.md, DMX512). uart is run as
+        # 250 kbit/s, 8 data bits, no parity, LSB first, idle high; the stop-bit option is 1 (the
+        # decoder takes 0.0, 0.5, 1.0 or 1.5 and needs only the start-bit edge; 2 stops decode the
+        # same). The model's own receiver must agree with the expected slots too.
         data = [0xA5, 0x5A, 0x01]
         w, slots = bm.dmx_packet_wave(data, 0x00)
+        pk = bm.dmx_receive(w.changes["dmx"], w.t)
+        self.assertEqual(pk[0]["slots"], slots)
         self.decode_check(w, w.t, {"dmx": "probe_dmx"},
-                          {"decoder": "dmx512", "options": "dmx=probe_dmx", "annotation": "data",
-                           "expect": [f"{v} / 0x{v:x}" for v in slots]})
+                          {"decoder": "uart",
+                           "options": "rx=probe_dmx:baudrate=250000:data_bits=8:parity=none:stop_bits=1.0:bit_order=lsb-first",
+                           "annotation": "rx-data", "expect": slots})
 
 
 # ---------------------------------------------------------------------------
@@ -237,7 +241,7 @@ class JtagCheck(SigrokCase):
 
     def test_idcode_read_and_ir_capture(self):
         ops = bm.jtag_read_idcode_ops()
-        # the IR capture (01 in the two LSBs, IEEE 1149.1 7.2.1) and the IDCODE, LSB first
+        # the IR capture (01 in the two LSBs, IEEE 1149.1 Capture-IR) and the IDCODE, LSB first
         ir_bits = self.sampled[5:9]
         self.assertEqual(ir_bits, [1, 0, 0, 0])
         dr = self.sampled[len(ops) - 2 - 32: len(ops) - 2]
@@ -247,7 +251,7 @@ class JtagCheck(SigrokCase):
         self.assertEqual(self.tap.state, "RTI")
 
     def test_state_path_follows_table(self):
-        # five TMS=1 cycles reach Test-Logic-Reset from any state (IEEE 1149.1 6.1)
+        # five TMS=1 cycles reach Test-Logic-Reset from any state (IEEE 1149.1, TAP state diagram)
         for start in bm.TAP_NEXT:
             st = start
             for _ in range(5):
@@ -372,22 +376,29 @@ class Ps2Check(SigrokCase):
                                   {"decoder": "ps2", "options": "clk=probe_clk:data=probe_dat", "annotation": "bit",
                                    "expect": [str(b) for b in want]})
 
-    @unittest.expectedFailure
-    def test_sigrok_back_to_back_frames(self):
-        # Known open question: sigrok's ps2 decoder reads a frame that follows another frame one
-        # bit late (its start bit is taken as the previous frame's flush edge), with any gap. The
-        # model's two frames are right (ps2_frames_from_wave reads both); expected to fail.
+    def test_back_to_back_frames_per_slice(self):
+        # sigrok's ps2 decoder does not read two frames in one run as two frames: on the capture
+        # of two frames it loses the second start bit (test/README.md, PS/2). So each frame is
+        # decoded from its own slice of the capture, cut in the idle gap after its flush pulses.
+        # The model's receiver must read each slice the same way.
         w = bm.Wave({"clk": 1, "dat": 1})
         t = bm.ps2_device_frame(w, 1000 * bm.US, 0x1C)
-        t = bm.ps2_device_frame(w, t + 100 * bm.US, 0xF0)
+        t = bm.ps2_tail_pulse(w, t + 100 * bm.US)
+        t = bm.ps2_tail_pulse(w, t)
+        cut = t + 200 * bm.US  # the idle gap between the slices
+        t = bm.ps2_device_frame(w, cut + 100 * bm.US, 0xF0)
         t = bm.ps2_tail_pulse(w, t + 100 * bm.US)
         t = bm.ps2_tail_pulse(w, t)
         w.end(t + 200 * bm.US)
-        want = [0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1] + [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]
-        self.decode_check(w, None, {"clk": "probe_clk", "dat": "probe_dat"},
-                          {"decoder": "ps2", "options": "clk=probe_clk:data=probe_dat", "annotation": "bit",
-                           "expect": [str(b) for b in want]})
-
+        slices = [(bm.cut_wave(w, 0, cut), 0x1C), (bm.cut_wave(w, cut, w.t), 0xF0)]
+        for sl, byte in slices:
+            with self.subTest(byte=hex(byte)):
+                got = bm.ps2_frames_from_wave(sl.changes["clk"], sl.changes["dat"], sl.t)
+                self.assertEqual(got, [(byte, True, True)])
+                want = [0] + [(byte >> i) & 1 for i in range(8)] + [bm.ps2_odd_parity(byte), 1]
+                self.decode_check(sl, None, {"clk": "probe_clk", "dat": "probe_dat"},
+                                  {"decoder": "ps2", "options": "clk=probe_clk:data=probe_dat", "annotation": "bit",
+                                   "expect": [str(b) for b in want]})
 
 if __name__ == "__main__":
     unittest.main()

@@ -36,6 +36,19 @@ class Wave:
         return self
 
 
+def cut_wave(w, t0, t1):
+    """The part of a Wave in [t0, t1), moved to start at 0. Each channel starts at its level at
+    t0, so a slice cut in an idle gap decodes on its own (the frames in it are the capture's)."""
+    events = sorted(
+        (t, c, v) for c, ch in w.changes.items() for t, v in ch if t0 < t < t1
+    )
+    out = Wave({c: level_at(ch, t0) for c, ch in w.changes.items()})
+    for t, c, v in events:
+        out.at(t - t0)
+        out.set(c, v)
+    return out.end(t1 - t0)
+
+
 def write_vcd(path, wave, end_ps, rename=None, timescale_line="1ps"):
     """A VCD of the channels, with the timescale line sigrok_check.py rescales (1ps). rename maps
     a channel to its VCD name (the tests use probe_<channel>, as the cocotb probes are named)."""
@@ -313,11 +326,11 @@ def dmx_receive(changes, t_end):
 
 
 # ---------------------------------------------------------------------------
-# JTAG (IEEE 1149.1): the TAP controller state machine (Figure 6-1 and Table 6-1 of the
-# standard: the next state is a function of the current state and TMS, sampled at the rising
+# JTAG (IEEE 1149.1, TAP controller; clause numbers not cited, see test/README.md): the TAP
+# controller state machine (the 16-state diagram: the next state is a function of the current state and TMS, sampled at the rising
 # edge of TCK). TDI is sampled at the rising edge; TDO changes at the falling edge. The TAP
-# has an instruction register (IR), a BYPASS register (1 bit, 9.2 of the standard) and an
-# IDCODE register (32 bits, 12.1.1: the LSB is 1). After TEST-LOGIC-RESET the IDCODE is selected
+# has an instruction register (IR), a BYPASS register (1 bit) and an
+# IDCODE register (32 bits, LSB is 1). After TEST-LOGIC-RESET the IDCODE is selected
 # if the device has one.
 # ---------------------------------------------------------------------------
 TAP_NEXT = {
@@ -346,7 +359,7 @@ def tap_next(state, tms):
 
 class JtagTap:
     """A TAP with IDCODE (default instruction after reset), BYPASS (all ones) and a 4-bit IR.
-    The capture value of the IR has its two LSBs 01 (IEEE 1149.1 7.2.1)."""
+    The capture value of the IR has its two LSBs 01 (IEEE 1149.1, Capture-IR)."""
 
     IR_BITS = 4
     IR_IDCODE = 0b0010
@@ -381,7 +394,7 @@ class JtagTap:
         if s == "CDR":
             self.dr_shift = self._dr_value()
             if self.ir != self.IR_IDCODE:
-                self.bypass = 0  # BYPASS captures 0 (IEEE 1149.1 9.2)
+                self.bypass = 0  # BYPASS captures 0 (IEEE 1149.1, BYPASS)
         if s == "TLR":
             self.ir = self.IR_IDCODE
         self.state = tap_next(s, tms)
@@ -461,7 +474,7 @@ def jtag_read_idcode_ops():
 # ---------------------------------------------------------------------------
 SWD_ACK = {"OK": 0b001, "WAIT": 0b010, "FAULT": 0b100}
 SWD_LINE_RESET = [1] * 56
-SWD_JTAG_TO_SWD = [0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1]  # 0xE79E, LSB first (ADIv5 B5.2)
+SWD_JTAG_TO_SWD = [0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1]  # 0xE79E, LSB first (ADIv5, JTAG-to-SWD switch)
 
 
 def swd_parity(bits):
@@ -486,7 +499,7 @@ class SwdTarget:
 
 def swd_request_bits(apndp, rnw, addr):
     """The 8 request bits (start to park), LSB-first fields as ADIv5 defines them."""
-    fields = [apndp, rnw, addr & 1, (addr >> 1) & 1]
+    fields = [apndp, rnw, (addr >> 2) & 1, (addr >> 3) & 1]  # A[2:3] are address bits 2 and 3
     return [1] + fields + [swd_parity(fields)] + [0] + [1]
 
 
@@ -632,3 +645,129 @@ def ps2_frames_from_wave(changes_clk, changes_dat, t_end):
         frames.append((byte, parity_ok, f[10] == 1))
         i += 11
     return frames
+
+
+# ---------------------------------------------------------------------------
+# SWD target, reactive (ADIv5 serial wire, bit level). The test's bus driver calls on_falling(oe)
+# at each SWCLK falling edge and on_rising(oe, bit) at each rising edge, with oe the chip's SWDIO
+# output enable: oe 1 means the host drives the bit, oe 0 the target (or nobody, in a turnaround).
+# The target expects a direction for every bit; a bit in the other direction is recorded in errors.
+# ---------------------------------------------------------------------------
+SWD_SWITCH_BITS = 0xE79E  # JTAG-to-SWD, LSB first (ADIv5)
+
+
+class SwdPhy:
+    def __init__(self, dpidr=0x2BA01477, wait_acks=()):
+        self.dpidr = dpidr
+        self.ctrl = 0
+        self.wait_acks = list(wait_acks)
+        self.switched = False
+        self.window = 0
+        self.ones = 0
+        self.armed = False
+        self.collecting = None  # the request bits being read, or None
+        self.queue = []  # (who, tag, value) for each bit of the current transaction
+        self.wbits = []  # host data bits of a write
+        self.wpar = None  # host parity bit of a write
+        self.txn = None  # the transaction being run: dict
+        self.log = []  # one dict per transaction: apndp, rnw, addr, ack, data, parity_ok
+        self.errors = []
+
+    def _ack_name(self, ack):
+        return {v: k for k, v in SWD_ACK.items()}[ack]
+
+    def on_falling(self, oe):
+        """What the target drives for the next bit: 0 or 1, or None (released, or the host's bit)."""
+        if not self.queue:
+            return None
+        who, tag, value = self.queue[0]
+        if who == "tgt":
+            return value
+        return None
+
+    def on_rising(self, oe, bit):
+        if not self.queue:
+            return self._idle(oe, bit)
+        who, tag, value = self.queue.pop(0)
+        if who == "host" and oe != 1:
+            self.errors.append(f"{tag}: the target expected the host to drive, the chip released SWDIO")
+        if who != "host" and oe != 0:
+            self.errors.append(f"{tag}: the target drives, but the chip is driving SWDIO")
+        if tag == "wdata":
+            self.wbits.append(bit)
+        elif tag == "wpar":
+            self.wpar = bit
+        if not self.queue:
+            self._finish()
+        return None
+
+    def _idle(self, oe, bit):
+        if oe != 1:
+            self.errors.append("the chip released SWDIO outside a transaction")
+            return None
+        self.ones = self.ones + 1 if bit else 0
+        if not self.switched:
+            self.window = (self.window >> 1) | (bit << 15)  # oldest bit at bit 0
+            if self.window == SWD_SWITCH_BITS:
+                self.switched = True
+                self.armed = False
+            return None
+        if self.ones >= 50:  # line reset: the next 1 after the zeros starts a request
+            self.armed = False
+            self.collecting = None
+            return None
+        if self.collecting is not None:
+            self.collecting.append(bit)
+            if len(self.collecting) == 8:
+                req, self.collecting = self.collecting, None
+                self._request(req)
+            return None
+        if bit == 0:
+            self.armed = True
+        elif self.armed:
+            self.armed = False
+            self.collecting = [bit]
+        return None
+
+    def _request(self, req):
+        start, apndp, rnw, a2, a3, par, stop, park = req
+        addr = (a2 << 2) | (a3 << 3)
+        if start != 1 or stop != 0 or park != 1 or (apndp + rnw + a2 + a3 + par) % 2:
+            self.errors.append(f"bad request {req}")
+        if self.wait_acks:
+            ack = SWD_ACK[self.wait_acks.pop(0)]
+        else:
+            ack = SWD_ACK["OK"]
+        ack_bits = [(ack >> i) & 1 for i in range(3)]
+        self.txn = {"apndp": apndp, "rnw": rnw, "addr": addr, "ack": self._ack_name(ack), "data": None,
+                    "parity_ok": None}
+        q = [("rel", "turn", None)] + [("tgt", "ack", b) for b in ack_bits]
+        if rnw:
+            reg = (self.dpidr if addr == 0 else self.ctrl) if apndp == 0 else 0
+            self.txn["data"] = reg
+            if ack == SWD_ACK["OK"]:
+                q += [("tgt", "data", (reg >> i) & 1) for i in range(32)]
+                q += [("tgt", "par", swd_parity([(reg >> i) & 1 for i in range(32)]))]
+            q += [("host", "turn_host", None)]
+        else:
+            q += [("host", "turn_host", None)]
+            q += [("host", "wdata", None)] * 32
+            q += [("host", "wpar", None)]
+        self.queue = q
+        self.wbits = []
+        self.wpar = None
+
+    def _finish(self):
+        t = self.txn
+        if t is None:
+            return
+        if not t["rnw"]:
+            data_bits = self.wbits[:32]
+            value = sum(b << i for i, b in enumerate(data_bits))
+            t["data"] = value
+            t["parity_ok"] = self.wpar == swd_parity(data_bits)
+            if t["ack"] == "OK" and t["apndp"] == 0 and t["addr"] == 4:
+                self.ctrl = value
+        self.log.append(t)
+        self.txn = None
+        self.armed = True  # the next 1 after the host's bits starts a request

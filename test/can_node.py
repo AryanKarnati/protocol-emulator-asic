@@ -4,9 +4,9 @@
 #
 # Written from the standards, not from the chip's programs, pgsim or the RTL. The sources are the
 # Bosch CAN Specification 2.0, Part A (standard frame format, bit stuffing, CRC sequence, ACK,
-# error frames, intermission) and ISO 11898-1 for the same frame format. Section numbers are
-# cited by the Bosch part and topic name: the Bosch text has no numbered clauses for these rules
-# and was not available to this lane offline, so no clause numbers are given.
+# error frames, intermission) and ISO 11898-1 for the same frame format. The citations name the
+# topic only: no clause numbers are given, because the text could not be opened in this lane.
+# test/README.md lists what is unverified.
 #
 # The node is bit-level. Each bit time the caller asks for the node's level (drive()), then
 # gives the wired-AND bus level at the sample point (sample(bus)). Several nodes and the chip's
