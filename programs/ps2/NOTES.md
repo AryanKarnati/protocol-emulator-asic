@@ -1,98 +1,124 @@
-# ps2: IBM PS/2 keyboard device, clock and bit engine (own program)
+# ps2: IBM PS/2 keyboard device, bit engine and command ACK (own program)
 
-Own program, not from pico-examples. One state machine (SM0), 27 of 32 words, page 0. The device
-generates CLK and moves DATA in both directions: it transmits a frame to the host, and it receives a
-host command byte and acknowledges it. The host (`host.py`) chooses the direction with a mode word and
-supplies the frame or the ACK pattern through the TX FIFO.
+Own program, not from pico-examples. One state machine (SM0), 32 of 32 words, page 0. The device generates
+CLK, receives a host command with its ACK, and answers 0xFA. It needs no host software for this: the host
+(the PC) starts a command with a request to send, and the program detects it.
 
-## Standard
+## Standard and sources
 
-IBM PS/2 Technical Reference (keyboard and auxiliary device interface), and the PS/2 interface as
-documented in the public PS/2 references. The points used: the device generates CLK at 10 to 16.7 kHz;
-the device-to-host frame is 11 bits (start 0, 8 data bits LSB first, odd parity, stop 1); the host samples
-DATA on CLK falling edges (DATA changes while CLK is high); the device samples host-to-device data on CLK
-rising edges; the 12th clock is the device's ACK (DATA pulled low). Interface and frame points were checked
-against the public PS/2 interface description (the device side, the frame and the clock rates). The IBM
-Technical Reference clause numbers were not available to this lane and are not cited here.
+- Device side of the PS/2 interface: the device generates CLK at 10 to 16.7 kHz; the frame is 11 bits (start 0,
+  8 data bits LSB first, odd parity, stop 1); the device-to-host frame is sampled by the host on CLK falling
+  edges, with DATA changing while CLK is high; host-to-device bytes are sampled by the device on CLK rising
+  edges; the 12th clock is the device's ACK (DATA low). Source: the public PS/2 interface description (the
+  Wikipedia article "PS/2 port", read with WebFetch). The IBM PS/2 Technical Reference clause numbers were not
+  reached (no access from this lane); the values here are the public-description values.
+- Host inhibit: the host holds CLK low (at least 100 us) to stop a device transmission. Request to send: the
+  host holds CLK low, releases it, and holds DATA low. Source: the same public PS/2 description.
+- Command responses: 0xFA (ACK) to a command. Source for the command set (0xFA, 0xAA, 0xFE): the public PS/2
+  keyboard command description (Wikipedia "PS/2 keyboard"). Not implemented here: see Limits.
 
 ## Files
 
-- `ps2.pio`: the source. `ps2.pioasm.json` is the official pioasm 2.3.1 output; `ps2.json` is pgasm's
-  and equals it.
-- `ps2.config.json`: register values for pgsim (below). `ps2.trace`: pgsim output for a transmit of the
-  frame for 0xFA (mode word 0, frame word 0x0B), 300 cycles.
-- `host.py`: MicroPython host on `sw/host/polyglot.py`: `send_byte(b)`, `receive_byte()`, `frame_bits`,
-  `frame_word`.
+- `ps2.pio`: the source. `ps2.pioasm.json` is the official pioasm 2.3.1 output; `ps2.json` is pgasm's and
+  equals it.
+- `ps2.config.json`: register values for pgsim (below).
+- `host.py`: MicroPython host on `sw/host/polyglot.py`: `Ps2Device`, `command_bits`, `command_byte`, `frame_bits`.
 - `dune`: pgasm, pioasm and trace checks.
-- Tests: `sw/host/test/test_prog_ps2.py` with the host model in `sw/host/test/ps2_host_model.py` (written
-  from the PS/2 interface, not from the program). The chip is stepped one cycle at a time; the open-drain
-  lines are read from `pad_oe`.
+- Tests: `sw/host/test/test_prog_ps2.py` with the host model in `sw/host/test/ps2_host_model.py` (written from
+  the interface, not from the program). The chip is stepped one cycle at a time; the open-drain lines are read
+  from `pad_oe` (a set bit drives the line low), and the host model pulls CLK low through `ext`.
+
+## Side-set repro
+
+The host library applies SIDE_PINDIR from the pioasm JSON (`program_from_pgasm_json` reads `sideset.pindirs`;
+`sm.init` writes EXECCTRL bit 29). The `test_prog_ps2.py` tests drive CLK through `pindirs` with `sm.init` and the
+program JSON alone, and read the device's CLK from `pad_oe`; they pass. An earlier note said `sm.init` did not apply
+SIDE_PINDIR: that was wrong.
+
+Polarity: a side-set value is the pindir. `side 1` drives CLK low (open drain), `side 0` releases it high. The
+earlier side-set version of this program had the values the other way round, and its tests passed only because they
+read the same inverted waveform; this version is checked against the true levels.
 
 ## Pins
 
 | Signal | Chip pin | Pad | Use |
 | --- | --- | --- | --- |
-| CLK | 6 | `uio[6]` | SET base 6, count 1 (`set pindirs`): 1 = driven low, 0 = released. Open drain. |
-| DATA | 7 | `uio[7]` | OUT and IN base 7 (`out pindirs`, `in pins`). Open drain. |
+| CLK | 6 | `uio[6]` | side-set 1 base 6, used as pindirs: side 1 drives CLK low, side 0 releases it. JMP pin (`jmp pin`) and WAIT GPIO 6 read it. |
+| DATA | 7 | `uio[7]` | SET base 7 count 1 (`set pindirs`: the ACK), OUT base 7 (transmit bits), IN base 7 (receive). |
 
-Collisions (from the NOTES of `eth_udp_tx`, which uses uio[4:7]; `usb_dev` uses uio[4:5]):
-
-- pins 6 and 7: `eth_udp_tx` (uio[6:7]) cannot run with `ps2`;
-- pins 4 and 5 (`swd`, `usb_dev`, `lcu_usb_tx`, `eth_udp_tx`) and pins 8 and 9 (`spi`, `usb_dev`, `dmx512`)
-  are next to the PS/2 pins but do not collide with them.
-
-`jtag` (1 to 3, 16) and `owire` (0) do not collide.
+Collisions (from the NOTES of the other programs, since `eth_udp_tx` has no config here): `eth_udp_tx` uses
+`uio[4:7]`, so it cannot run with `ps2`. `usb_dev` uses `uio[4:5]` and `swd` uses pins 4 and 5 (no collision).
+`jtag` (1 to 3, 16), `owire` (0) and `dmx512` (8, 9) do not collide.
 
 ## Register configuration (`ps2.config.json`)
 
 | Register | Value | Fields |
 | --- | --- | --- |
-| CLKDIV | `0x00030000` | 3.0: one tick = 3 cycles (20 MHz); a half period is 832 ticks = 2496 cycles = 41.6 us |
-| PINCTRL | `0x041380C7` | SET count 1 base 6; OUT count 1 base 7; IN base 7; SIDESET count 0 (no side-set) |
+| CLKDIV | `0x00060000` | 6.0: one tick = 6 cycles (10 MHz); a loop pass of 16 ticks is 96 cycles |
+| PINCTRL | `0x241398E7` | SIDESET count 1 base 6; SET count 1 base 7; OUT count 1 base 7; IN base 7 |
 | SHIFTCTRL | `0x000C0000` | OUT right, IN right, thresholds 32, no autopush or autopull |
-| EXECCTRL | `0x0001A000` | wrap 0 to 26 |
+| EXECCTRL | `0x2601F000` | SIDE_PINDIR set; JMP pin 6; wrap 0 to 31 |
 
-## Clock rate
+## Clock and timing
 
-A half period is `set y, 24 [31]` (32 ticks) plus 25 passes of `jmp y-- [31]` (32 ticks each) = 832 ticks.
-At clkdiv 3 that is 41.6 us, so CLK = 1 / (2 x 41.6 us) = 12.0 kHz, inside the 10 to 16.7 kHz range.
-The chip measured period is 4992 cycles (83.2 us).
+- Half period of the device clock: `set y, 24 [15]` plus 25 passes of `jmp y-- [15]` (16 ticks each) = 416
+  ticks = 41.6 us. Period about 83 us, 12.0 kHz (inside 10 to 16.7 kHz).
+- Receive: each of the 11 data clocks has a low half (41.6 us), a rising edge where DATA is sampled (`in pins`),
+  and a high half (41.6 us).
+- ACK: the 12th clock drives DATA low (`set pindirs, 1`) during its low half, then CLK rises and DATA is
+  released together (`set pindirs, 0`, side 0).
+- Before a frame: CLK high for at least 50 us. The hold loop is 32 passes of 32 ticks = 102 us, and it checks
+  `jmp pin` each pass; if CLK goes low during the hold, the device starts the hold again.
+- Transmit: `out pindirs, 1` puts the frame bit on DATA while CLK is high; the high half is `set y, 11 [15]`
+  (12 passes of 32 ticks, about 40 us), then CLK falls for 41.6 us. The host samples on the falling edge.
 
 ## Algorithm
 
-- Mode word (bit 0): 0 = transmit, 1 = receive.
-- Transmit: `set pindirs, 0` (CLK high), `out pindirs, 1` (the frame bit, so DATA changes while CLK is high),
-  a half period high, `set pindirs, 1` (CLK low), a half period low; 11 bits.
-- Receive: the ACK pattern word supplies, bit i, the DATA pindir for clock i + 1 (bit 11 = 1 drives DATA low
-  for the 12th clock). For each of 12 clocks: CLK low, `out pindirs, 1`, half period low; CLK high,
-  `in pins, 1` (sample on the rising edge), half period high. The 12 samples are pushed; DATA is released.
+1. Idle: `wait 0 gpio 6` (host pulls CLK low), `wait 1 gpio 6` (host releases CLK), `wait 0 gpio 7` (DATA low:
+   the start bit, clocks follow).
+2. Receive 11 bits and the ACK (12 clocks). The samples are pushed to the RX FIFO: the first (start) sample is at
+   bit 21 of the pushed word, so the host reads `RX >> 21` for the 11 bits.
+3. Release DATA and wait for CLK high for 102 us (`resp`). Load the frame 0xFA: `set x, 11; mov osr, x` (the
+   word 0x0B: bit i = the pindir of frame bit i, so the 0 bits are driven low).
+4. Transmit 11 bits. If `jmp pin` finds CLK low during a high half (host inhibit), the device releases DATA and
+   jumps back to `resp`: it waits for CLK high, holds 102 us, and sends the whole frame again.
+
+The inhibit check is made in every high half, including the one before the stop bit, so the device aborts
+during any bit (stricter than the requirement, which is before the 11th clock).
 
 ## Host protocol
 
-- `send_byte(b)`: mode 0, then the frame word (bit i = 1 for a frame bit 0, since a 0 bit is driven low).
-  The host samples DATA on each falling edge (11 clocks).
-- `receive_byte()`: mode 1, then the ACK pattern 1 << 11. The result is `RX >> 20` (12 bits: the first sample
-  at bit 0). Returns the data byte and whether the start bit, stop bit and odd parity are correct.
-- Each call disables the SM while it pushes the two words, then enables it. A call takes 11 or 12 clocks.
+- `command_bits(cycles)`: the device runs for `cycles` cycles (a command, its ACK and the 0xFA answer), then the
+  host reads the RX word and returns the 11 sampled bits (start first). The host script has no separate send
+  call: the PC is the host and it starts the command.
+- Each device call disables nothing: the SM runs from `init` (`active(1)`), and the host reads the FIFO. A
+  pgsim or board frame during `sm.active(1)` may advance time before the host starts observing (see
+  `docs/protocols.md` section 11).
 
 ## Timing (checked)
 
-From the closed loop (`test_prog_ps2.py`):
+From the closed loop with the host model (`test_prog_ps2.py`):
 
-- the device's transmit frame decodes exactly (0xFA, with start, parity and stop);
-- CLK period 5004 +/- 25 cycles, half periods 2502 +/- 25 cycles (41.6 us);
-- DATA changes only while CLK is high (no DATA change during a CLK low phase);
-- a host-to-device byte (0xED) is received, the device's ACK is seen on the 12th clock (its rising-edge
-  sample reads 0; the 11th reads the host's stop bit 1);
-- a bad parity bit is reported by `receive_byte` (ok = False) and the data is still returned.
+- idle: with CLK low for 100 us and DATA high, the device sends no clock;
+- request to send: a command (0xED) is sampled bit for bit, the device drives DATA low during the 12th clock,
+  then sends 0xFA with the start, parity and stop bits;
+- the device clock period is 4992 to 5050 cycles (about 83 us, 12 kHz);
+- the device waits at least 50 us of CLK high after the ACK before a frame;
+- a host inhibit (CLK low for 100 us) during the answer aborts it, and the whole 0xFA frame is sent again;
+- 0xFF is answered with 0xFA only (the 0xAA is not sent; see Limits);
+- a bad-parity command is answered with 0xFA only (no 0xFE; see Limits).
 
 ## Limits
 
-- No inhibit or request-to-send detection: the device does not wait for the host's CLK low (inhibit) or
-  DATA low (request-to-send) before it clocks. The host must not send while the device is transmitting.
-- No command decode (the 0xFF reset, 0xED LEDs and so on): the device passes the byte to the host.
-- The device clock is free running only during a transfer: it does not clock between frames.
-- Timing is checked to within 25 cycles (0.5 percent) at clkdiv 3; the 41.6 us half period is the program's
-  delay, not a spec-sampled value.
-- The first falling edge of a transmit can be missed by the host if it is inside the enabling frame; the
-  test model treats a first observation in a low phase as a falling edge.
+- Instruction count: 32 of 32 (the page is full). What does not fit: the 0xAA that follows an 0xFF, which needs
+  a second frame of constant bits (about 7 more instructions), and the parity check that gives the 0xFE
+  "resend" response (a popcount over the 9 bits, several instructions more). Both are dropped; the device
+  answers 0xFA to every command.
+- The device does not wait for the host's 100 us inhibit before it accepts a request; it starts on any CLK low
+  followed by CLK released with DATA low.
+- The host can inhibit during the 12th (ACK) clock or the receive, but the program does not abort on it; only
+  transmit has the inhibit check.
+- The ACK clock's high phase lasts the release-to-frame gap (50 to 100 us), longer than the 41.6 us of the other
+  clocks. The 12th clock is therefore wider than the spec's clock; a host that times the ACK clock strictly may
+  object.
+- The clock is about 83 us per period (12.0 kHz at clkdiv 6); the exact period depends on the hold loop.

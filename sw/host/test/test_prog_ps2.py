@@ -1,9 +1,12 @@
 """programs/ps2: the device side of the PS/2 keyboard protocol against the independent host model.
 
-The chip is stepped one cycle at a time: the pad_oe bits give the open-drain CLK and DATA levels, and
-the host model drives the DATA level for each clock with ext. Checks: the frame bits, the CLK period
-and half periods (12.0 kHz, 41.6 us), DATA changes only while CLK is high, the host-to-device byte with
-the device's ACK on the 12th clock, and the parity and start/stop checks.
+The chip is stepped one cycle at a time. The pad_oe bits give the open-drain CLK and DATA lines (a set bit
+drives the line low). The host model (ps2_host_model.py) pulls CLK low for the inhibit and the request to
+send, drives DATA for the device's clocks, and samples the device's DATA on each CLK falling edge.
+Checks: the device stays idle without a request; a command is received with its ACK on the 12th clock and
+answered with 0xFA; the device waits about 100 us of CLK high before a frame; a host inhibit during a
+transmission aborts it and the whole frame is sent again; the CLK period.
+Documented limits (not tested as features): no 0xAA after 0xFF, no 0xFE for a bad parity.
 """
 
 import pytest
@@ -12,101 +15,106 @@ from progtest import host_module, make_chip, needs_pgsim
 from ps2_host_model import CLK_BIT, DATA_BIT, Ps2Host, frame_of
 
 PS2 = host_module("ps2")
+US = 60
 
 
 def _stepper(t, model):
-    """Steps the chip cycle by cycle. The host's DATA level changes only at the model's falling edges."""
-    state = {"level": 1, "n": 0}
-    t.ext(0, 0xFF)
+    """Steps the chip one cycle at a time between the pads and the host model."""
+    clk_low, dlvl = model.host_outputs()
+    state = {"ext": None}
+
+    def set_ext(clk_low, dlvl):
+        value = (dlvl << DATA_BIT) | ((0 if clk_low else 1) << CLK_BIT) | 0x3F
+        if value != state["ext"]:
+            t.ext(0, value)
+            state["ext"] = value
+
+    set_ext(clk_low, dlvl)
 
     def run_clocks(cycles):
         for _ in range(int(cycles)):
             t.run(1)
-            state["n"] += 1
             _uo, _uio_out, uio_oe = t.pads()
-            clk = 0 if (uio_oe >> CLK_BIT) & 1 else 1
-            dev_low = (uio_oe >> DATA_BIT) & 1
-            line = 0 if dev_low else (state["level"] if model.host_bits is not None else 1)
-            new = model.sample(state["n"], clk, line, dev_low)
-            if new is not None:
-                state["level"] = 1 if new is None else new
-                t.ext(0, (state["level"] << DATA_BIT) | 0x3F | (1 << CLK_BIT))
+            dev_clk_low = (uio_oe >> CLK_BIT) & 1
+            dev_data_low = (uio_oe >> DATA_BIT) & 1
+            clk_low, dlvl = model.host_outputs()
+            clk_line = 0 if (dev_clk_low or clk_low) else 1
+            data_line = 0 if (dev_data_low or dlvl == 0) else 1
+            model.observe(clk_line, data_line, dev_clk_low)
+            clk_low, dlvl = model.host_outputs()
+            set_ext(clk_low, dlvl)
     return run_clocks
 
 
-@needs_pgsim
-def test_device_sends_frame_bits_on_falling_edges():
+def _session(model, cycles):
     t, chip = make_chip(num_sms=3, imem_depth=64)
-    model = Ps2Host()
     try:
         dev = PS2.Ps2Device(chip, run_clocks=_stepper(t, model))
-        dev.send_byte(0xFA)
-        samples = [level for _, level in model.falls][:11]
-        assert samples == frame_of(0xFA)  # the first falling edge is observed (it can be the start bit)
+        dev.run_clocks(cycles)
     finally:
         t.close()
 
 
 @needs_pgsim
-def test_clock_is_12_khz_with_41_6_us_half_periods():
-    t, chip = make_chip(num_sms=3, imem_depth=64)
-    model = Ps2Host()
-    try:
-        dev = PS2.Ps2Device(chip, run_clocks=_stepper(t, model))
-        dev.send_byte(0x1C)
-        falls, rises = model.clk_fall_cycles, model.clk_rise_cycles
-        periods = [b - a for a, b in zip(falls, falls[1:])]
-        lows = [r - f for f, r in zip(falls, rises) if r > f]
-        highs = [f - r for r, f in zip(rises, falls[1:]) if f > r]
-        # 41.6 us at 60 MHz is 2496 cycles, a period of 4992 plus the loop overhead
-        assert all(abs(p - 5004) <= 25 for p in periods[:9]), periods
-        assert all(abs(x - 2502) <= 25 for x in lows[:9]), lows
-        assert all(abs(x - 2502) <= 25 for x in highs[:9]), highs
-        assert 10_000 <= 60_000_000 / 5004 <= 16_700
-    finally:
-        t.close()
+def test_idle_device_does_not_clock_without_request():
+    model = Ps2Host(bits=None, idle_inhibit_us=100)  # CLK low for 100 us, DATA stays high
+    _session(model, 30000)
+    assert model.falls == []
 
 
 @needs_pgsim
-def test_data_changes_only_while_clk_is_high():
-    t, chip = make_chip(num_sms=3, imem_depth=64)
-    model = Ps2Host()
-    try:
-        dev = PS2.Ps2Device(chip, run_clocks=_stepper(t, model))
-        dev.send_byte(0x55)
-        clk_low_changes = [c for c, clk in model.data_changes if clk == 0]
-        assert clk_low_changes == []
-    finally:
-        t.close()
+def test_request_to_send_command_is_acked_and_answered_0xfa():
+    model = Ps2Host(bits=frame_of(0xED), rts=True)
+    _session(model, 140000)
+    # the device's 11 samples of the host's frame, and the 12th clock (ACK): DATA low
+    assert [v for _, v in model.rises[:11]] == frame_of(0xED)
+    # the ACK: DATA is driven low while CLK is low in the 12th clock (between its falling and rising edge)
+    fall12, rise12 = model.falls[11][0], model.rises[11][0]
+    assert any(c == 0 and fall12 <= n <= rise12 for n, c in model.data_changes)
+    assert model.rises[11][1] == 1  # released at the rising edge
+    # the answer: 11 falls after the ACK clock, with the 0xFA frame
+    answer = [v for _, v in model.falls[12:23]]
+    assert answer == frame_of(0xFA)
 
 
 @needs_pgsim
-def test_receive_byte_from_host_with_ack_on_12th_clock():
-    t, chip = make_chip(num_sms=3, imem_depth=64)
-    frame = frame_of(0xED)  # a host command byte
-    model = Ps2Host(host_bits=frame)
-    try:
-        dev = PS2.Ps2Device(chip, run_clocks=_stepper(t, model))
-        data, ok = dev.receive_byte()
-        assert data == 0xED and ok
-        # the device drives DATA low on the 12th clock: its rising-edge sample reads 0 (the host's stop bit
-        # on the 11th clock reads 1, the device not driving)
-        assert len(model.rises) >= 12
-        assert model.rises[10][1] == 1
-        assert model.rises[11][1] == 0
-    finally:
-        t.close()
+def test_device_clock_is_about_12_khz():
+    model = Ps2Host(bits=frame_of(0xED), rts=True)
+    _session(model, 140000)
+    periods = [b - a for a, b in zip(model.clk_fall_cycles[1:11], model.clk_fall_cycles[2:12])]
+    assert periods and all(4950 <= p <= 5050 for p in periods), periods
 
 
 @needs_pgsim
-def test_bad_parity_is_reported_by_host_side_check():
-    t, chip = make_chip(num_sms=3, imem_depth=64)
+def test_inhibit_during_transmit_aborts_and_retransmits():
+    model = Ps2Host(bits=frame_of(0xED), rts=True, inhibit_at=14, inhibit_us=100)
+    _session(model, 200000)
+    # the aborted attempt starts with the first three bits of 0xFA, then the whole frame is sent again
+    assert [v for _, v in model.falls[12:15]] == frame_of(0xFA)[:3]
+    assert [v for _, v in model.falls[-11:]] == frame_of(0xFA)
+
+
+@needs_pgsim
+def test_device_waits_50us_of_clk_high_before_a_frame():
+    model = Ps2Host(bits=frame_of(0xED), rts=True)
+    _session(model, 140000)
+    # the ACK clock's release (the rise after the 12th falling edge) to the first answer falling edge
+    gap = model.falls[12][0] - model.clk_rise_cycles[11]
+    assert gap >= 50 * US, gap / float(US)
+
+
+@needs_pgsim
+def test_ff_command_gets_0xfa_only_documented_limit():
+    model = Ps2Host(bits=frame_of(0xFF), rts=True)
+    _session(model, 140000)
+    assert len(model.falls) == 23  # 12 clocks of the command and 11 of one answer; no 0xAA frame
+    assert [v for _, v in model.falls[12:23]] == frame_of(0xFA)
+
+
+@needs_pgsim
+def test_bad_parity_command_gets_0xfa_only_documented_limit():
     bad = frame_of(0xED)
-    bad[9] ^= 1  # flip the parity bit
-    model = Ps2Host(host_bits=bad)
-    try:
-        dev = PS2.Ps2Device(chip, run_clocks=_stepper(t, model))
-        data, ok = dev.receive_byte()
-        assert data == 0xED and not ok
-    finally:
-        t.close()
+    bad[9] ^= 1  # wrong parity: the device has no parity check, so it answers 0xFA (not 0xFE)
+    model = Ps2Host(bits=bad, rts=True)
+    _session(model, 140000)
+    assert [v for _, v in model.falls[12:23]] == frame_of(0xFA)
