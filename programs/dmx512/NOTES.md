@@ -60,12 +60,15 @@ The program's prologue sets DI and DE as outputs and idles DI high. Then the pac
 | count word | 2 | `pull block`, `out x, 32` (X = slots - 1) |
 | BREAK | 386 (96.5 us) | `set pins, 2` (DI low), `set y, 11`, loop 12 x 32 ticks |
 | MAB | 49 (12.25 us) | `set pins, 3 [31]`, `nop [15]`, then `pull block` (the first word) |
-| slot | 176 (44 us) | start: `set pins, 2 [14]`, `set y, 7`; eight bits: `out pins, 1 [14]`, `jmp y--`; stop 1: `set pins, 3 [14]`, `pull ifempty block`; stop 2: `set pins, 3 [14]`, `jmp x--` |
+| slot | 176 (44 us) | `pull ifempty block`, start: `set pins, 2 [13]`, `set y, 7`; eight bits: `out pins, 1 [14]`, `jmp y--`; stop 1: `set pins, 3 [15]`; stop 2: `set pins, 3 [14]`, `jmp x--` |
 
-Each stop bit is 16 ticks. The `pull ifempty` for a new word sits in the second half of stop bit 1,
-while DI is high, so it stretches no data bit. The OSR holds four slots, so the program pulls a word
-every four slots (176 us per word). `jmp x--` repeats the slot until the count is used up, then the
-wrap returns to the packet loop, which pulls the next count word.
+Each stop bit is 16 ticks. The `pull ifempty` is at the start of each slot, in the 16 ticks of the start
+bit (one tick of pull, 14 of delay, one `set y`), so it stretches no data bit. The OSR holds four slots, so
+the program pulls a word before every fifth, ninth, ... slot. It never pulls after the last slot: `jmp x--`
+falls through after the count is used up, and the wrap returns to the packet loop, which pulls the next
+count word. (The earlier layout pulled in stop bit 1 of every slot: after a packet whose slot count was a
+multiple of 4 it read the next packet's count word as data. Fixed; `test_back_to_back_*` in
+`test_prog_dmx512.py` covers slot counts mod 4 back to back.)
 
 The MAB is 49 ticks: 48 in the mark instruction and `nop`, plus the `pull block` tick. The break is
 386 ticks: the `set pins, 2`, the `set y`, and the 12 passes of 32 ticks.
@@ -75,9 +78,9 @@ The MAB is 49 ticks: 48 in the mark instruction and `nop`, plus the `pull block`
 - Word 0 is the count (slots - 1). Then the slot bytes, four per word, byte 0 in bits [7:0]. The
   unused bytes of the last word are not sent (the packet ends at the count).
 - `send(channels)` takes 1 to 512 channels. Returns the slot count (channels + 1).
-- A full universe (512 channels, 513 slots) is 129 data words plus the count word.
-  The packet is 88.5 + 8.25 + 513 x 44 = 22.67 ms. The host gives 60 us of mark between packets
-  (22.73 ms), so the refresh stays at or below 44 packets per second.
+- A full universe (512 channels, 513 slots) is 129 data words (128 of four slots, the last with one) plus the count word.
+  The packet is 96.5 + 12.25 + 513 x 44 = 22.68 ms. The host gives 60 us of mark between packets
+  (22.74 ms), so the refresh stays at or below 44 packets per second.
 - The host's link rate: a word every 176 us. A word is 56 bits on the link (8 command + 16 address
   + 32 data), so the link needs at least 56 / 176 us = 318 kbit/s of SCK. The documented SCK is up to
   15 MHz (chip.md 6.6), which is 47 times that, so the link is not the limit. The TX FIFO (4 words)
@@ -90,17 +93,17 @@ The MAB is 49 ticks: 48 in the mark instruction and `nop`, plus the `pull block`
 
 From the pgsim VCD (`pad`, bits 8 and 9), in `test_prog_dmx512.py`:
 
-- break 88.5 us (asserted 88 to 89 us);
-- MAB 8.25 us (asserted 8 to 8.5 us);
+- break 96.5 us (asserted 92 to 97 us, the E1.11 transmitter minimum is 92 us);
+- MAB 12.25 us (asserted 12 to 12.5 us, the transmitter minimum is 12 us);
 - every slot's start bit is 0 and its stop bits are 1, and the eight data bits are LSB first; the
   decoder samples each bit at its centre;
 - a 512-channel universe (513 slots) decodes to the exact bytes that were sent (a seeded random
   universe);
-- the refresh interval is 22.73 ms for a full universe, at most 44 per second.
+- the refresh interval is 22.74 ms for a full universe, at most 44 per second.
 
 ## Limits
 
-- The BREAK is 88.5 us and the MAB 8.25 us. A break or MAB of more than the minimum is allowed, but no
+- The BREAK is 96.5 us and the MAB 12.25 us. A break or MAB of more than the minimum is allowed, but no
   maximum is checked here.
 - The count word sets the length exactly: no padding, unlike a DMX packet of fixed length.
 - DE is high for the whole program. A driver that needs DE low between packets needs another pin
