@@ -18,6 +18,23 @@ let names =
   [| "tx_pin_changes"; "stuff_sent"; "rx_bits"; "crc_reads"; "crc_nonzero"; "cfg_reads"; "cfg_ok"
    ; "err_rise"; "idle_rise"; "se0_rise" |]
 
+(* The gate is a minimum-traffic check, not a per-source sensitivity check: it guarantees each SM
+   gets at least the floor of each counter. The floors are about half the minimum measured over
+   seed offsets 0, 1000, 2000 and 3000. err_rise and rx_bits have several sources (forced runs,
+   unforced random frames, stuffing segments), so no single source is isolated. The directed
+   windows are a backstop: the floors hold if the random distribution changes.
+
+   Sensitivity plants (PROFILE_SEED_OFFSET=0, each built and then reverted, results informative):
+   - plant A, error forcing off (rx_window run forcing off, 12 err windows removed): err_rise
+     unchanged, still green. Forced runs are not the only source of err_rise.
+   - plant B, all rx_window calls disabled: gate red only on idle_rise sm0 (63 < 84, full) and sm0
+     (65 < 84, shipped). rx_bits unchanged.
+   - global plant, every LCU_CFG write suppressed (LCUs stay at reset config): red on stuff_sent
+     sm0 31 < 56 (full), err_rise sm0 7 < 8 (full), stuff_sent sm0 31 < 56 and sm2 28 < 56
+     (shipped), idle_rise sm1 67 < 84 and sm2 46 < 84 (shipped). tx_pin_changes, rx_bits,
+     crc_nonzero, cfg_ok stay above floor (margin 1.75x to 3x), so the gate detects the loss of
+     the LCU config on some floors, not all. *)
+
 (* Floors of the gate, per SM and per case: about half the lowest SM's per-case average over the
    12-case run (scratchpad/model-a/profile_run11.log, both configs), rounded down and never 0. A run
    of n cases must reach n times each floor, per SM and per config. *)
