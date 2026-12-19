@@ -909,7 +909,7 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
     in
     let set_lcu data = ins (Isa.Set { delay_side = 0; dest = Isa.Set_lcu; data }) in
     let cfg sm ~tx_code ~rx_code ~tx_diff ~crc_dir =
-      write_op (sbase sm + 0x1C)
+      clean_write (sbase sm + 0x1C)
         (Polyglot_lockstep.Gen.lcu_cfg_word ~tx_code ~nrzi_ones:0 ~manch_inv:0 ~tx_diff ~stuff_n:0
            ~stuff_same:0 ~rx_code ~se0:0 ~crc_dir ~crc_w:8 ~refl:0 ~init_ones:1 ~resync:0 ~idle_bits:0)
     in
@@ -918,19 +918,19 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
       (* TX_DIFF: OUT_COUNT 1 at OUT_BASE, coded OUT with TXCODE_EN and TX_DIFF, mixed OSR bits *)
       let out_base = ((seed * 7) + (11 * sm)) mod 32 in
       cfg sm ~tx_code:(if seed land 1 = 1 then 1 else 0) ~rx_code:0 ~tx_diff:1 ~crc_dir:1;
-      write_op (b + 0x14) ((1 lsl 20) lor out_base);
-      write_op (b + 0x10) (set_lcu (16 lor 4 lor 8));
+      clean_write (b + 0x14) ((1 lsl 20) lor out_base);
+      clean_write (b + 0x10) (set_lcu (16 lor 4 lor 8));
       for k = 0 to 15 do
-        write_op (b + 0x10) (mov_null_osr (k land 1 = 1));
-        write_op (b + 0x10) out1
+        clean_write (b + 0x10) (mov_null_osr (k land 1 = 1));
+        clean_write (b + 0x10) out1
       done;
       (* LCU IN: stage 48 mixed bits on the SM's RX pin (16 + sm, bit sm of ext_ui), 32 cycles each *)
       let n = 15 + ((seed + sm) mod 18) in
       let dir = (seed / 2) land 1 = 1 in
       cfg sm ~tx_code:0 ~rx_code:0 ~tx_diff:0 ~crc_dir:1;
-      write_op (b + 0x24) (((16 * 32) lsl 8) lor (16 + sm));
-      write_op (b + 0x10) (set_lcu (8 lor 16));
-      write_op (b + 8) (if dir then 0x000C_0000 else 0x0008_0000);
+      clean_write (b + 0x24) (((16 * 32) lsl 8) lor (16 + sm));
+      clean_write (b + 0x10) (set_lcu (8 lor 16));
+      clean_write (b + 8) (if dir then 0x000C_0000 else 0x0008_0000);
       for _ = 1 to 48 do
         let l = rint 2 in
         for _ = 1 to 32 do
@@ -938,7 +938,7 @@ let generate_full ?(target = 4000) ?(programs = [||]) ?(imem_depth = 64) ?(lcu =
           emit ~csn:1 ~mosi:0 ~sck:0 ~rst:false
         done
       done;
-      write_op (b + 0x10) (ins (Isa.In { delay_side = 0; source = In_lcu; bit_count = n }))
+      clean_write (b + 0x10) (ins (Isa.In { delay_side = 0; source = In_lcu; bit_count = n }))
     done);
   let cycles = Array.of_list (List.rev !buf) in
   ({ num_sms; imem_depth; lcu; cycles }, List.rev !probes)
@@ -1508,8 +1508,20 @@ module Directed = struct
     finish b ~num_sms ~imem_depth
   ;;
 
+  (* SET with SET_BASE 0 and SET_COUNT 0 (coverage bin cfg.setrange.base0.count0): SM0's PINCTRL
+     is zero (engine.md 3, chip.md 8.1), then a forced SET PINS, 1. The write has no pin effect, but
+     the attempt is in the bin. *)
+  let setrange_zero ~num_sms ~imem_depth : Chip_case.t =
+    let b = start () in
+    write b 0x214 0;
+    write b 0x210 (Isa.encode (Isa.Set { delay_side = 0; dest = Set_pins; data = 1 }));
+    idle b 8;
+    finish b ~num_sms ~imem_depth
+  ;;
+
   let all =
     [ "fjoin_capacity", fjoin_capacity
+    ; "setrange_zero", setrange_zero
     ; "reset_in_frame", reset_in_frame
     ; "pad_inv_all_bits", pad_inv_all_bits
     ; "halt_with_forced_wait", halt_with_forced_wait
