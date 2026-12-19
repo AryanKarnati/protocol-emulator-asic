@@ -97,3 +97,10 @@ Closed loop, against the slave model (`owire_model.py`):
   from AN126 as quoted in the 1-Wire literature (tool access to AN126 was unavailable here, so the
   letter values are from memory; check them against the note before relying on them).
 - ROM CRC-8: Maxim/Dallas application note 27 (CRC-8 polynomial x^8 + x^5 + x^4 + 1).
+
+## Sources (checked this round)
+
+- Analog Devices AN126 could not be reached (no answer). The Wikipedia "1-Wire" article, which cites the Book of
+  iButton Standards, gives reset 480 us minimum, write-0 low 60 us, write-1 low 1 to 15 us, and the master read
+  sample within 15 us. The program's 480 us reset, 60 us write-0, 6 us write-1 and 9 us read sample fall inside
+  those limits. The AN126 clause numbers and the presence window (60 to 75 us) are still from memory.

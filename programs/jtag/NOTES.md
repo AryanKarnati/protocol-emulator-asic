@@ -106,3 +106,10 @@ From the closed loop with the TAP model (`test_prog_jtag.py`):
 - No pull-ups: TDO and the TAP's outputs are push-pull on the board, so the TAP must drive TDO.
 - No boundary-scan instructions beyond what the host sends. The host does not check IR length; it
   shifts the length the caller gives.
+
+## Sources (checked this round)
+
+- Wikipedia "JTAG": Capture-IR loads a fixed value into the IR shift register; the article does not give the `01`
+  pattern or a clause number. The `01` in the two LSBs of Capture-IR is from memory (IEEE Std 1149.1). The tests
+  check it against the program's own TAP model, which is circular: treat it as unverified until a copy of 1149.1
+  is read.

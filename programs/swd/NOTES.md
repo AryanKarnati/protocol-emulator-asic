@@ -106,3 +106,13 @@ From the closed loop with the target model (`test_prog_swd.py`):
   implements that rule from memory: check it against IHI 0031 before a write-up.
 - The 80% in-phase rule in the period test is a loose check: the gaps are the host's phase margin, not a
   program property.
+
+## Sources (checked this round)
+
+- ARM IHI 0031 (support.arm.com) gives only its title to the fetch tools: no packet values were read.
+- RP2040 datasheet (section 2.3.4, Debug): describes the SWD bus and SW-DP (multidrop, TARGETSEL, Rescue DP) but
+  not the line reset, the switch value, the request byte or the ACK encodings.
+- So the values in this file are from memory and are NOT verified: the 56-cycle line reset (50 or more is the
+  requirement as remembered), the switch 0xE79E, the request bytes 0xA5 (DPIDR read) and 0xA9 (CTRL/STAT write),
+  the ACK encodings 001 OK / 010 WAIT / 100 FAULT, and the write data phase after WAIT or FAULT (the model sends
+  it and the target ignores it; the ORUNDETECT rule is not checked). Check each against IHI 0031 before a write-up.
