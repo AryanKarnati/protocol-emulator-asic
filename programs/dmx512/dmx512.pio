@@ -1,4 +1,5 @@
-; dmx512: a DMX512-A transmitter (ANSI E1.11), own program. One state machine, 15 words, page 0.
+; dmx512: a DMX512-A transmitter (ANSI E1.11), own program. One state machine, 18 words, page 0.
+; Transmitter limits (E1.11, as tabulated in the Wikipedia DMX512 timing table): BREAK >= 92 us, MAB >= 12 us.
 ; One PIO tick is 250 ns (clkdiv 15 at 60 MHz), so each data bit is 16 ticks (4 us, 250 kbit/s).
 ; Pins: DI = pin 8 (uo_out[0]), OUT and SET base 8; DE = pin 9 (uo_out[1]), SET base 8 count 2.
 ; Set values: 2 = BREAK (DI low, DE high), 3 = mark (DI high, DE high). DE stays high.
@@ -13,10 +14,11 @@
 .wrap_target
 packet:  pull block                  ; slot count - 1
          out x, 32                   ; X = count (the OSR count is now 32)
-         set pins, 2                 ; BREAK: DI low for 88.5 us (1 + 11 x 32 ticks)
-         set y, 10
+         set pins, 2                 ; BREAK: DI low for 96.5 us (2 + 12 x 32 ticks)
+         set y, 11
 brk:     jmp y-- brk [31]
-         set pins, 3 [31]            ; mark after break: 32 ticks = 8 us
+         set pins, 3 [31]            ; mark after break: 32 + 16 ticks, then the pull tick = 12.25 us
+         nop [15]
          pull block                  ; four slots
 slot:    set pins, 2 [14]           ; start bit: 16 ticks (DI low)
          set y, 7                    ; eight data bits, 16 ticks each

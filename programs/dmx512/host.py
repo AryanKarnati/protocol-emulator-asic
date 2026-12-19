@@ -21,8 +21,8 @@ SET_PINS_2 = 0xE002  # set pins, 2: BREAK (DI low, DE high)
 SET_PINS_3 = 0xE003  # set pins, 3: mark (DI high, DE high)
 
 SLOT_US = 44.0  # 11 bits x 4 us
-BREAK_US = 88.5  # 1 + 11 x 32 ticks of 250 ns in the program (E1.11 minimum 88 us)
-MAB_US = 8.25  # 32 ticks plus one pull tick (E1.11 minimum 8 us)
+BREAK_US = 96.5  # 2 + 12 x 32 ticks of 250 ns in the program (E1.11 transmitter minimum 92 us)
+MAB_US = 12.25  # 48 ticks plus one pull tick (E1.11 transmitter minimum 12 us)
 
 
 def packet_us(slots):

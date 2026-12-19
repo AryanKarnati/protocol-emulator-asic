@@ -93,8 +93,8 @@ def test_break_mab_and_slots_decode():
     words = DMX.packet_words(channels)
     di = _run(words, 18000)
     break_us, mab_us, slots = _decode(di, 18000, n=4)
-    assert 88.0 <= break_us <= 89.0, break_us  # E1.11 minimum break 88 us
-    assert 8.0 <= mab_us <= 8.5, mab_us  # E1.11 minimum mark after break 8 us
+    assert 92.0 <= break_us <= 97.0, break_us  # E1.11 transmitter minimum break 92 us
+    assert 12.0 <= mab_us <= 12.5, mab_us  # E1.11 transmitter minimum mark after break 12 us
     assert slots == [0x00] + channels, slots  # start code 0, then the channels in order
 
 
@@ -112,12 +112,12 @@ def test_full_universe_512_channels_and_refresh():
     rnd = random.Random(7)
     channels = [rnd.randrange(256) for _ in range(512)]
     words = DMX.packet_words(channels)
-    cycles = int((88.5 + 8.25 + 513 * 44.0) * CYC_PER_US) + 6000
+    cycles = int((96.5 + 12.25 + 513 * 44.0) * CYC_PER_US) + 6000
     di = _run(words, cycles)
     break_us, mab_us, slots = _decode(di, cycles, n=513)
     assert len(slots) == 513, len(slots)
     assert slots == [0] + channels
-    assert 88 <= break_us and mab_us >= 8
+    assert break_us >= 92 and mab_us >= 12
     # the host's refresh period for a full universe is at most 44 packets per second
     assert DMX.refresh_interval_us(513) >= 1e6 / 44.0 - 0.5
     assert DMX.packet_us(513) < DMX.refresh_interval_us(513)

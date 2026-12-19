@@ -1,6 +1,6 @@
 # dmx512: DMX512-A transmitter (own program)
 
-Own program, not from pico-examples. One state machine (SM0), 17 words, page 0. It transmits one
+Own program, not from pico-examples. One state machine (SM0), 18 words, page 0. It transmits one
 DMX512 packet per host request: BREAK, mark-after-break, then the slots (start code and channels) at
 250 kbit/s, 8N2. The host streams the slot bytes through the TX FIFO and sets the refresh period.
 
@@ -8,8 +8,10 @@ DMX512 packet per host request: BREAK, mark-after-break, then the slots (start c
 
 ANSI E1.11 (DMX512-A) and its transmitter timing:
 - data format: 250 kbit/s, 8 data bits, 2 stop bits, start bit 0 (an 11-bit slot, 44 us);
-- BREAK: 88 us minimum (the transmitter sends 88.5 us here);
-- MAB (mark after break): 8 us minimum (8.25 us here);
+- BREAK: transmitter minimum 92 us; receiver minimum 88 us (the transmitter sends 96.5 us here);
+- MAB (mark after break): transmitter minimum 12 us; receiver minimum 8 us (the transmitter sends 12.25 us here);
+- sources: ANSI E1.11 timing table as tabulated in the Wikipedia DMX512 article (section Timing); the ESTA
+  PDF at tsp.esta.org returned HTTP 403 to automated fetch, so the clause number is not cited;
 - start code 0x00, then up to 512 channels (the packet is up to 513 slots);
 - refresh: at most 44 packets per second for a full universe.
 
@@ -56,8 +58,8 @@ The program's prologue sets DI and DE as outputs and idles DI high. Then the pac
 | Step | Ticks | Program |
 | --- | --- | --- |
 | count word | 2 | `pull block`, `out x, 32` (X = slots - 1) |
-| BREAK | 354 (88.5 us) | `set pins, 2` (DI low), `set y, 10`, loop 11 x 32 ticks |
-| MAB | 33 (8.25 us) | `set pins, 3 [31]`, then `pull block` (the first word) |
+| BREAK | 386 (96.5 us) | `set pins, 2` (DI low), `set y, 11`, loop 12 x 32 ticks |
+| MAB | 49 (12.25 us) | `set pins, 3 [31]`, `nop [15]`, then `pull block` (the first word) |
 | slot | 176 (44 us) | start: `set pins, 2 [14]`, `set y, 7`; eight bits: `out pins, 1 [14]`, `jmp y--`; stop 1: `set pins, 3 [14]`, `pull ifempty block`; stop 2: `set pins, 3 [14]`, `jmp x--` |
 
 Each stop bit is 16 ticks. The `pull ifempty` for a new word sits in the second half of stop bit 1,
@@ -65,8 +67,8 @@ while DI is high, so it stretches no data bit. The OSR holds four slots, so the 
 every four slots (176 us per word). `jmp x--` repeats the slot until the count is used up, then the
 wrap returns to the packet loop, which pulls the next count word.
 
-The MAB is 33 ticks, not 32: the `pull block` after it takes one tick. The break is 88.5 us for the
-same reason of rounding the loop.
+The MAB is 49 ticks: 48 in the mark instruction and `nop`, plus the `pull block` tick. The break is
+386 ticks: the `set pins, 2`, the `set y`, and the 12 passes of 32 ticks.
 
 ## Host protocol
 
