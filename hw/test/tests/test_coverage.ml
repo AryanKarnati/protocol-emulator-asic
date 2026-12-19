@@ -113,6 +113,8 @@ let () =
   let waived_names = List.map (fun (_, n, _) -> n) Coverage.waived in
   let missing = List.filter (fun m -> not (List.mem m waived_names)) missing_all in
   if dups <> [] then failwith ("coverage: bins listed twice: " ^ String.concat " " dups);
+  if Coverage.waived <> []
+  then failwith "coverage gate: waivers are not allowed (every required bin must be hit or infeasible)";
   if missing <> []
   then (
     List.iter (fun m -> Printf.printf "MISSING %s\n" m) missing;

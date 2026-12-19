@@ -594,14 +594,7 @@ let summary () : row list * string list =
 
 let required_total () = List.fold_left (fun n (_, l) -> n + List.length l) 0 required
 
-(* WAIVED: required bins that are reachable on the chip (docs/lcu.md) but have no working directed
-   case yet. The gate prints every waived bin on every run, with whether it is still missing, and
-   does not fail on it. Each reason says what is open. These are the block 6 fix round's open items. *)
-let waived : (string * string * string) list =
-  [ ( "vpin"
-    , "vpin.wait_gpio.25"
-    , "reachable (BITRDY = staging count >= 1, lcu.md 4.7). The vpin_lcu SM0 WAIT is now a single \
-       forced instruction at cycle 12 (engine.md H7), but it is not yet seen to stall then complete. \
-       The same RX setup stages bits in the exec_lcu_fill case (stall.lcu.exec hit). Open." )
-  ]
+(* WAIVED: none. Every required bin is hit, or listed as infeasible with its contract reason. The
+   gate fails on any waived entry (test_coverage.ml), so a waiver cannot be added silently. *)
+let waived : (string * string * string) list = []
 ;;

@@ -276,7 +276,7 @@ let vpin_lcu () =
       (fun sm ->
         (* SM 0 has PERIOD 32.0 cycles, so its first sample comes PERIOD/2 after the receiver
            starts (lcu.md 4.1), after the WAIT 25 at cycle 12 has stalled on empty staging. *)
-        let period = if sm = 0 then 32 lsl 4 lsl 8 else rx_pin0_period64 in
+        let period = if sm = 0 then (32 lsl 4) lsl 8 else rx_pin0_period64 in
         [ sm, 2, period; sm, 0, rx_lcfg ])
       [ 0; 1; 2 ]
     @ [ 3, 0, tx_lcfg ]
