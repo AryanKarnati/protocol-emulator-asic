@@ -1,0 +1,31 @@
+; swd: an ARM Serial Wire Debug host bit engine (own program). One state machine, 20 words, page 0.
+; Each TX phase is a header word (bits [4:0] = count - 1, bit 5 = 1 for a host write), then for a
+; write one data word (LSB first). A read phase pushes one RX word with the count bits right aligned
+; (the first bit at bit 0 after the host shifts by 32 - count).
+; One SWCLK period is 4 ticks: low 2 ticks, high 2 ticks. The host drives SWDIO on the low phase and
+; the target's bit is sampled on the rising edge (the target changes SWDIO after the falling edge).
+; Pins: SWCLK = pin 4 (uio[4]), side-set base 4, value only; SWDIO = pin 5 (uio[5]): OUT and IN base 5.
+; SET base 4, count 2: `set pindirs, 3` drives SWDIO (and SWCLK), `set pindirs, 1` releases SWDIO.
+.program swd
+.side_set 1
+
+phase:   pull block side 0            ; header
+         out x, 5 side 0              ; X = count - 1
+         out y, 1 side 0              ; Y = 1 for a host write
+         jmp !y rd side 0             ; a read phase (or a turnaround): release SWDIO
+         pull block side 0            ; the write data, LSB first
+         set pindirs, 3 side 0        ; SWDIO driven by the host (SWCLK stays driven)
+wl:      out pins, 1 side 0           ; the bit, while SWCLK is low
+         nop side 1                   ; SWCLK high: the target samples it
+         nop side 1
+         jmp x-- wl side 0            ; SWCLK low again; repeat while bits remain
+         set pindirs, 1 side 0        ; release SWDIO (the turnaround after the data)
+         jmp phase side 0
+rd:      set pindirs, 1 side 0        ; release SWDIO: the target drives this clock
+         mov isr, null side 0         ; clear the RX accumulator
+rl:      nop side 0
+         in pins, 1 side 1            ; sample SWDIO on the rising edge
+         nop side 1
+         jmp x-- rl side 0
+         push block side 0            ; the count bits, right aligned by the host
+         jmp phase side 0

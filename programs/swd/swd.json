@@ -1,0 +1,54 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "swd",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 19,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": {"size": 1, "optional": false, "pindirs": false},
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "80A0", "instruction": "pull   block           side 0"},
+				{"hex": "6025", "instruction": "out    x, 5            side 0"},
+				{"hex": "6041", "instruction": "out    y, 1            side 0"},
+				{"hex": "006C", "instruction": "jmp    !y, 12          side 0"},
+				{"hex": "80A0", "instruction": "pull   block           side 0"},
+				{"hex": "E083", "instruction": "set    pindirs, 3      side 0"},
+				{"hex": "6001", "instruction": "out    pins, 1         side 0"},
+				{"hex": "B042", "instruction": "nop                    side 1"},
+				{"hex": "B042", "instruction": "nop                    side 1"},
+				{"hex": "0046", "instruction": "jmp    x--, 6          side 0"},
+				{"hex": "E081", "instruction": "set    pindirs, 1      side 0"},
+				{"hex": "0000", "instruction": "jmp    0               side 0"},
+				{"hex": "E081", "instruction": "set    pindirs, 1      side 0"},
+				{"hex": "A0C3", "instruction": "mov    isr, null       side 0"},
+				{"hex": "A042", "instruction": "nop                    side 0"},
+				{"hex": "5001", "instruction": "in     pins, 1         side 1"},
+				{"hex": "B042", "instruction": "nop                    side 1"},
+				{"hex": "004E", "instruction": "jmp    x--, 14         side 0"},
+				{"hex": "8020", "instruction": "push   block           side 0"},
+				{"hex": "0000", "instruction": "jmp    0               side 0"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}
