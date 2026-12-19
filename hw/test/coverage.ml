@@ -21,7 +21,17 @@
      kept per SM and cleared by [new_case] between cases.
 
    Bins and infeasible crosses are listed in [required] and [infeasible] below. The gate in
-   hw/test/tests/test_coverage.ml fails unless every required bin is hit. *)
+   hw/test/tests/test_coverage.ml fails unless every required bin is hit, and fails on any waiver.
+
+   The profile gate is a minimum-traffic check (chip_profile.ml), not a coverage bin: it checks
+   that each SM gets at least a floor of each LCU counter in the chip profile.
+
+   Limitations (block 7 items, not closed here):
+   - there are no LCU_CFG effect bins for TX_DIFF, NRZI_ONES, MANCH_INV or RX_RESYNC; TX_DIFF is
+     covered structurally, by the lcu.dm toggles of Flow's chip-context union (100%);
+   - WAIT and IRQ-wait bins credit only stall-then-complete, not an immediately satisfied WAIT;
+   - cfg.inshift and cfg.outshift, and the base and range bins, are attempt-based: they count the
+     attempt with the value, not the shift or pin write that it causes. *)
 
 module Isa = Polyglot_isa.Isa
 module Config = Pgsim.Config
@@ -263,16 +273,19 @@ let infeasible : (string * string * string) list =
        cannot be reached." )
   ; ( "wait"
     , "wait.gpio.pol0.31"
-    , "WAIT GPIO 31 reads virtual pin 31, which reads 0 (lcu.md 4.7 table: pins 29 to 31 are 0). \
-       Polarity 0 never stalls, so no stall can resolve." )
+    , "WAIT bins are credited only after a stall resolves (header). Virtual pin 31 always reads 0 \
+       (lcu.md 4.7, pins 29 to 31), so polarity 0 never stalls, and an immediately satisfied WAIT is not \
+       a bin (header limitations). No stall can resolve." )
   ; ( "wait"
     , "wait.gpio.pol1.31"
-    , "Virtual pin 31 reads 0 (lcu.md 4.7), so WAIT GPIO 31 with polarity 1 never completes; no \
-       release can resolve it." )
+    , "WAIT bins are credited only after a stall resolves (header). Virtual pin 31 always reads 0 \
+       (lcu.md 4.7), so polarity 1 never completes and no release can resolve it." )
   ; ( "lcu"
     , "lcu.rx.manch"
-    , "The shipped chip has no Manchester receiver (cut 2, lcu.md 9, ruling 19). RX_CODE 2 decodes as \
-       NRZ there, which is the bin lcu.rx.code2_as_nrz." )
+    , "Infeasible in the shipped build: cut 2 has no Manchester receiver (lcu.md 9, ruling 19), so RX_CODE \
+       2 decodes as NRZ there (lcu.rx.code2_as_nrz). The LCU bins are counted only for the shipped build \
+       (see the LCU bin block), so no full-LCU case is counted for this bin; if one is added, this \
+       entry becomes a full-LCU required bin." )
   ]
 
 (* ------------------------------------------------------------------------------------ *)
