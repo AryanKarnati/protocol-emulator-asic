@@ -251,3 +251,29 @@ So any two of the five can run together on the two pages. Three can run together
 - `ps2`: frame layout, the 10 to 16.7 kHz clock and the host-sampled-on-falling-edge rule are from a public PS/2 description; the IBM Technical Reference clause numbers were not consulted. The device does not implement inhibit or request-to-send detection.
 
 **Chip limits hit.** `ps2` has no side-set: `sm.init` does not apply SIDE_PINDIR from a pioasm JSON, so CLK is driven with `set pindirs` on SET base 6, and the 31-cycle delay limit makes clkdiv 3 the rate that gives a 41.6 us half period with a 25-pass loop. `jtag` at clkdiv 1 (15 MHz TCK) is too fast for the three-cycle input synchroniser on TDO. `swd` at clkdiv 1 is not supported for the same reason. `owire` uses all 32 words of its page. `dmx512` needs its prologue to drive DI and DE, since pads are not driven until PINDIRS is set.
+
+## 12. CAN 2.0A bus node (Tier 2)
+
+`programs/can_node` (can_tx on SM0 and can_ack on SM2, page 0, 24 + 6 of 32 words; can_rx on SM1,
+page 1, 32 of 32; 62 of 64 words in all) and `sw/host/can.py`: a classical CAN node, base frames,
+11-bit identifiers, DLC 0 to 8, at 500 kbit/s and 125 kbit/s (the same programs; SM clkdiv 1 or 4,
+LCU PERIOD 1920 x div). Programs and host code only, no chip change. Details, FIFO formats and
+the limits are in `programs/can_node/NOTES.md`.
+
+- **Arbitration.** SM0 sends the frame bit by bit (the LCU stuffs) and reads the bus at 75 percent
+  of each bit. A sent-recessive, read-dominant bit in the arbitration field is a lost arbitration:
+  the node releases the bus and SM1 receives the winner's frame; any other mismatch is a bit error.
+  A frame starts only on an idle bus: 11 recessive bits after the CRC delimiter's ACK slot, i.e.
+  ACK delimiter, EOF and the 3-bit intermission (Interframe space; ISO 11898-1 bus integration).
+- **ACK.** SM1 raises IRQ 5 for a good frame that is not ours (TXING, pin 9, is low); SM2 drives
+  pin 11 dominant for exactly one bit in the ACK slot. For our own frame the host reads the ACK slot
+  in the own-frame stream: recessive is an ACK error.
+- **Pins.** TX 11 (uo_out[3]), RX 20 (ui_in[4]), TXING 9. IRQ 4 = go (host, `REG_IRQ_FORCE`),
+  IRQ 5 = acknowledge, IRQ 6 = bus idle. Pin 11 is dominant from reset until SM0 starts (board
+  hazard, see NOTES).
+- **No error flags, no extended frames, no error counters going passive or bus off.** Receive errors
+  (stuff, CRC, form) are detected and reported to the host, and the frame is not acknowledged.
+- **Timing.** The receiver samples at 50 percent and resynchronises on every edge (unlimited SJW);
+  the transmitter compares at 75 percent. Instruction count: 24 + 6 + 32.
+- **Tests.** `sw/host/test/test_can_node.py` against `can_model.py`, an independent second node on a
+  wired-AND bus (own CRC, stuffing, arbitration, ACK).
