@@ -256,6 +256,11 @@ def burst_send(chip, sm, eth_bytes, depth=4, min_room=None, idle=None, polls=200
     The last stream word and the dummy are never split: a burst that would end between them is
     shortened by one word, and the final pair waits for room for both. So however the bursts fall,
     the dummy is in the FIFO with the last stream word.
+
+    Keep min_room at its default (depth // 2). With depth 8 on the 15 MHz link, the default keeps
+    at least 3 words in the FIFO (about 9.6 us of line time), and min_room=6 runs the FIFO dry
+    (TXSTALL). Both were measured identically on the RTL and on `pgsim chip-serve`
+    (test/test_eth_diff.py).
     """
     from polyglot import REG_TXF, ChipError, wait_for
 

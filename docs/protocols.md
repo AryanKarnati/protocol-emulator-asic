@@ -185,6 +185,12 @@ Failures go to the owning lane as a test name, a stimulus and the values seen, n
 - Host link within a frame: 15 MHz SCK, TX FIFO joined to 8 words, burst top-ups; `cs_gap` up to 18
   cycles passes at 1514 bytes. 10 MHz does not sustain. Measured in
   [programs/eth_udp_tx/NOTES.md](../programs/eth_udp_tx/NOTES.md).
+- Host latency margin: with the default `burst_send` (depth 8, top-up at 4 free words) on the
+  15 MHz link, at least 3 words stay in the TX FIFO, about 576 cycles (9.6 us) of line time. So a
+  host has about 9.6 us between a level read and its burst. `send()` (one word per transaction)
+  and `burst_send(min_room=6)` run the FIFO dry. All three results are identical on the RTL
+  (cocotb, exact-timing link at cs_setup 3) and on `pgsim chip-serve`, transaction by transaction
+  (`test/test_eth_diff.py`).
 - Tests: `sw/host/test/test_eth_tx.py` (frame builder, host handshake, and wire) and `sw/pgsim/test`
   (`eth_tx_wire`, the committed trace in `programs/eth_udp_tx/eth_udp_tx.trace`).
 - Unverified: the IEEE 802.3 clause numbers and the 300 ns end pulse are from memory and secondary
