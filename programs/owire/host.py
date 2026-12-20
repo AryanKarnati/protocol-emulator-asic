@@ -12,9 +12,18 @@ Each op returns through RX only for reset (presence) and read (the bit).
 import json
 import os
 
+
+def _here(name):
+    """The file next to this module. MicroPython on the RP2 port has no os.path or __file__: then the
+    plain name is used (the program is run from its own folder there)."""
+    try:
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    except (NameError, AttributeError):
+        return name
+
 import polyglot as pg
 
-PROGRAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "owire.json")  # the pgasm JSON the dune test checks
+PROGRAM = _here("owire.json")  # the pgasm JSON the dune test checks
 DQ = 0  # uio[0]
 
 CLKDIV = 60.0  # 60 MHz / 60 = one PIO tick per microsecond (AN126 timings, see NOTES.md)

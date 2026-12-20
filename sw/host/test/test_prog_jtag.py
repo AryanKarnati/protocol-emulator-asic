@@ -80,7 +80,7 @@ def test_long_bypass_shift_across_transfers():
 
 @needs_pgsim
 @pytest.mark.parametrize("clkdiv", [2.0, 12.0])
-def test_tck_period_is_four_ticks_times_clkdiv(clkdiv):
+def test_tck_period_is_six_ticks_times_clkdiv(clkdiv):
     t, chip = make_chip(num_sms=3, imem_depth=64)
     tap = TapModel()
     try:
@@ -88,8 +88,8 @@ def test_tck_period_is_four_ticks_times_clkdiv(clkdiv):
         j.tap_reset()
         edges = tap.edges
         periods = [b - a for a, b in zip(edges, edges[1:])]
-        # 4 ticks per clock, each tick is clkdiv sysclk cycles: 4 x clkdiv cycles (TCK = 60 MHz / (4 x clkdiv))
-        assert periods and all(p == 4 * clkdiv for p in periods), set(periods)
+        # 6 ticks per clock, each tick is clkdiv sysclk cycles: 6 x clkdiv cycles (TCK = 60 MHz / (6 x clkdiv))
+        assert periods and all(p == 6 * clkdiv for p in periods), set(periods)
     finally:
         t.close()
 
@@ -108,3 +108,42 @@ def test_ir_and_dr_states_match_1149_1():
         assert tap.state == "RTI"
     finally:
         t.close()
+
+
+def _idcode_with_tco(tco, clkdiv=2.0):
+    t, chip = make_chip(num_sms=3, imem_depth=64)
+    tap = TapModel(tco_cycles=tco)
+    try:
+        j = JT.Jtag(chip, clkdiv=clkdiv, run_clocks=_stepper(t, tap))
+        return j.read_idcode() == tap.idcode
+    finally:
+        t.close()
+
+
+def margin_cycles(clkdiv):
+    """The TDO margin of NOTES.md: sysclk cycles from the TCK falling edge at the pad to the instant the program's `in`
+    sees the pad. The longest TDO delay the program tolerates, in the model, is this minus one (the stepper's own
+    pad-to-chip cycle)."""
+    return 5 * clkdiv - 4
+
+
+@needs_pgsim
+def test_default_rate_tolerates_real_tap_clock_to_out_and_fails_just_beyond_the_margin():
+    """S2: a TAP's TDO is valid 5 to 25 ns after TCK falls, plus about 10 ns through the pads: 35 ns, 2 cycles at worst.
+    At the default clkdiv 2 the margin is 5 x 2 - 4 = 6 cycles (100 ns): 65 ns of slack over the worst real TAP,
+    and a TDO delay of 6 cycles passes while 7 cycles fails."""
+    c = JT.DEFAULT_CLKDIV
+    assert c == 2.0
+    worst_real = 2  # 35 ns at 16.7 ns per cycle, rounded up
+    assert margin_cycles(c) * 1e3 / 60.0 - 35.0 >= 50.0  # at least 50 ns of slack over the worst real TAP
+    assert _idcode_with_tco(worst_real, c)
+    inside = margin_cycles(c)  # the model's delay that just still passes
+    assert _idcode_with_tco(inside, c)
+    assert not _idcode_with_tco(inside + 1, c)
+
+
+@needs_pgsim
+def test_margin_formula_at_clkdiv_3():
+    c = 3.0
+    assert _idcode_with_tco(margin_cycles(c), c)
+    assert not _idcode_with_tco(margin_cycles(c) + 1, c)

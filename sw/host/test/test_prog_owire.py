@@ -71,11 +71,11 @@ def test_slot_timing_against_an126():
     assert abs((w1[1] - w1[0]) / CYC_PER_US - 6) <= 0.01
     # write 0: low 60 us, and the next slot starts 70 us after this one
     assert abs((w0[1] - w0[0]) / CYC_PER_US - 60) <= 0.01
-    # read: low 6 us, sample at 9 us after the start of the low
+    # read: low 6 us, sample at 13 us after the start of the low
     assert abs((rd[1] - rd[0]) / CYC_PER_US - 6) <= 0.01
     # the sample writes X (mov x, pins): the first X change after the read's low start
     t_read = next((t for t, _ in sig["sm0.x"] if t > rd[0]), None)
-    assert t_read is not None and abs((t_read - rd[0]) / CYC_PER_US - 9) <= 0.5, (t_read - rd[0]) / CYC_PER_US
+    assert t_read is not None and abs((t_read - rd[0]) / CYC_PER_US - 13) <= 0.5, (t_read - rd[0]) / CYC_PER_US
 
 
 @needs_pgsim

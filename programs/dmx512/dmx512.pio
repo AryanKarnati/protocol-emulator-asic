@@ -1,11 +1,13 @@
-; dmx512: a DMX512-A transmitter (ANSI E1.11), own program. One state machine, 15 words, page 0.
+; dmx512: a DMX512-A transmitter (ANSI E1.11), own program. One state machine, 18 words, page 0.
+; Transmitter limits (E1.11, as tabulated in the Wikipedia DMX512 timing table): BREAK >= 92 us, MAB >= 12 us.
 ; One PIO tick is 250 ns (clkdiv 15 at 60 MHz), so each data bit is 16 ticks (4 us, 250 kbit/s).
 ; Pins: DI = pin 8 (uo_out[0]), OUT and SET base 8; DE = pin 9 (uo_out[1]), SET base 8 count 2.
 ; Set values: 2 = BREAK (DI low, DE high), 3 = mark (DI high, DE high). DE stays high.
 ; TX words: the first word is the packet's slot count minus 1 (the start code is one of the slots).
 ; The rest are the slot bytes, four per word, byte 0 in bits [7:0]. The packet is break, mark after
 ; break, then the slots in order: 8N2 (start bit 0, eight bits LSB first, two stop bits 1).
-; The bytes are read through OUT with autopull off, pulled by `pull ifempty` in a stop bit.
+; The bytes are read through OUT with autopull off, pulled by `pull ifempty` at the start of a slot, so the
+; program never reads past the packet's last slot (the next count word stays in the FIFO).
 .program dmx512
 
          set pindirs, 3             ; once: DI and DE are outputs
@@ -13,17 +15,18 @@
 .wrap_target
 packet:  pull block                  ; slot count - 1
          out x, 32                   ; X = count (the OSR count is now 32)
-         set pins, 2                 ; BREAK: DI low for 88.5 us (1 + 11 x 32 ticks)
-         set y, 10
+         set pins, 2                 ; BREAK: DI low for 96.5 us (2 + 12 x 32 ticks)
+         set y, 11
 brk:     jmp y-- brk [31]
-         set pins, 3 [31]            ; mark after break: 32 ticks = 8 us
+         set pins, 3 [31]            ; mark after break: 32 + 16 ticks, then the pull tick = 12.25 us
+         nop [15]
          pull block                  ; four slots
-slot:    set pins, 2 [14]           ; start bit: 16 ticks (DI low)
+slot:    pull ifempty block          ; a new word when the OSR is used up (only before a slot that needs data)
+         set pins, 2 [13]            ; start bit: 16 ticks with the pull (DI low)
          set y, 7                    ; eight data bits, 16 ticks each
 bit:     out pins, 1 [14]            ; LSB first from OSR
          jmp y-- bit
-         set pins, 3 [14]            ; stop bit 1: 15 ticks, then the pull in the mark (16 ticks)
-         pull ifempty block          ; a new word every four slots (OSR count 32)
+         set pins, 3 [15]            ; stop bit 1: 16 ticks (DI high)
          set pins, 3 [14]            ; stop bit 2: 15 ticks, then the jump (16 ticks)
-         jmp x-- slot                ; more slots: go back; else wrap to packet
+         jmp x-- slot                ; more slots: go back; else wrap to packet (no pull past the last slot)
 .wrap

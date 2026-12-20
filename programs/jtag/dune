@@ -45,7 +45,7 @@
     --pins
     0:0
     --cycles
-    120
+    160
     --trace))))
 
 (rule

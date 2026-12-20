@@ -10,9 +10,18 @@ data. ACK values: OK = 0b001, WAIT = 0b010, FAULT = 0b100 (bit 0 first on the wi
 
 import os
 
+
+def _here(name):
+    """The file next to this module. MicroPython on the RP2 port has no os.path or __file__: then the
+    plain name is used (the program is run from its own folder there)."""
+    try:
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    except (NameError, AttributeError):
+        return name
+
 import polyglot as pg
 
-PROGRAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "swd.json")
+PROGRAM = _here("swd.json")
 
 PIN_SWCLK, PIN_SWDIO = 4, 5
 CLOCK_TICKS = 4  # ticks per SWCLK period in swd.pio
@@ -92,6 +101,14 @@ class Swd(object):
         v = self.sm.get() & 0xFFFFFFFF
         return (v >> (32 - n)) & ((1 << n) - 1) if n < 32 else v
 
+    def _turnaround(self):
+        """The turnaround clock from the target to the host: one clock with SWDIO released by the host. The
+        target holds its last bit (ACK[2], or the read parity) until this clock's rising edge, so the host
+        must not drive during it (ADIv5 turnaround; CMSIS-DAP SW_DP.c clocks it with SWDIO an input, then
+        enables the output). The host drives only in the next phase, at least 9 ticks (about 300 ns at
+        clkdiv 2) after the rising edge. The RX word of the clock is discarded."""
+        self._read_phase(1)
+
     def line_reset(self):
         """At least 50 cycles of SWDIO high (56 here), then SWDIO low (2 cycles idle)."""
         self._write_phase(32, 0xFFFFFFFF)
@@ -110,22 +127,24 @@ class Swd(object):
         self._read_phase(1)  # turnaround: the target takes the bus
         ack = self._read_phase(3) & 0x7
         if ack != ACK_OK:
-            self._write_phase(1, 0)  # turnaround: the host takes the bus back (no data phase)
+            self._turnaround()  # the target releases at this clock's rising edge; no data phase
             return ack, None
         value = self._read_phase(32)
         par = self._read_phase(1)
-        self._write_phase(1, 0)  # turnaround: the host drives the bus
+        self._turnaround()  # the target releases at this clock's rising edge
         if par != data_parity(value):
             raise ParityError("read parity: data %08x, parity bit %d" % (value, par))
         return ack, value
 
     def write(self, apndp, addr, value):
-        """A DP or AP write. Returns the ACK. The data phase is sent whatever the ACK (ADIv5: the
-        target ignores it when the ACK is not OK)."""
+        """A DP or AP write. Returns the ACK. The data phase is sent only after an OK ACK: with ORUNDETECT
+        clear, the host does one turnaround after a WAIT or FAULT and stops (CMSIS-DAP SW_DP.c)."""
         self._request(apndp, 0, addr)
         self._read_phase(1)  # turnaround
         ack = self._read_phase(3) & 0x7
-        self._write_phase(1, 0)  # turnaround: the host drives
+        self._turnaround()  # released clock: the target holds ACK[2] until its rising edge
+        if ack != ACK_OK:  # ORUNDETECT clear: no data phase after WAIT or FAULT (CMSIS-DAP SW_DP.c)
+            return ack
         self._write_phase(32, value)
         self._write_phase(1, data_parity(value))
         return ack

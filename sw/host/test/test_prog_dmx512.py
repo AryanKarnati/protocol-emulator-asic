@@ -93,8 +93,8 @@ def test_break_mab_and_slots_decode():
     words = DMX.packet_words(channels)
     di = _run(words, 18000)
     break_us, mab_us, slots = _decode(di, 18000, n=4)
-    assert 88.0 <= break_us <= 89.0, break_us  # E1.11 minimum break 88 us
-    assert 8.0 <= mab_us <= 8.5, mab_us  # E1.11 minimum mark after break 8 us
+    assert 92.0 <= break_us <= 97.0, break_us  # E1.11 transmitter minimum break 92 us
+    assert 12.0 <= mab_us <= 12.5, mab_us  # E1.11 transmitter minimum mark after break 12 us
     assert slots == [0x00] + channels, slots  # start code 0, then the channels in order
 
 
@@ -112,15 +112,69 @@ def test_full_universe_512_channels_and_refresh():
     rnd = random.Random(7)
     channels = [rnd.randrange(256) for _ in range(512)]
     words = DMX.packet_words(channels)
-    cycles = int((88.5 + 8.25 + 513 * 44.0) * CYC_PER_US) + 6000
+    cycles = int((96.5 + 12.25 + 513 * 44.0) * CYC_PER_US) + 6000
     di = _run(words, cycles)
     break_us, mab_us, slots = _decode(di, cycles, n=513)
     assert len(slots) == 513, len(slots)
     assert slots == [0] + channels
-    assert 88 <= break_us and mab_us >= 8
+    assert break_us >= 92 and mab_us >= 12
     # the host's refresh period for a full universe is at most 44 packets per second
     assert DMX.refresh_interval_us(513) >= 1e6 / 44.0 - 0.5
     assert DMX.packet_us(513) < DMX.refresh_interval_us(513)
+
+
+def _breaks(di):
+    """Indices into di where DI goes low for longer than 80 us (a break)."""
+    return [i for i in range(len(di) - 1)
+            if di[i][1] == 0 and di[i + 1][0] - di[i][0] > 80 * CYC_PER_US]
+
+
+def _decode_packet(di, i, n):
+    """Decode the packet whose break starts at change index i: n slots after the mark."""
+    times = [t for t, _ in di]
+    t_mab, t_slot0 = di[i + 1][0], di[i + 2][0]
+    slots = []
+    for s_i in range(n):
+        base = t_slot0 + s_i * SLOT
+        bits = [_level(di, times, base + k * BIT + BIT // 2) for k in range(11)]
+        if bits[0] != 0 or bits[9] != 1 or bits[10] != 1:
+            raise AssertionError("slot %d framing %r" % (s_i, bits))
+        slots.append(sum(b << k for k, b in enumerate(bits[1:9])))
+    return slots
+
+
+def _two_packets(a, b, cycles):
+    return _run(DMX.packet_words(a) + DMX.packet_words(b), cycles)
+
+
+@needs_pgsim
+@pytest.mark.parametrize("a,b", [(1, 2), (2, 3), (3, 4), (4, 1), (5, 8)])
+def test_back_to_back_packets_for_each_slot_count_mod_4(a, b):
+    """Two packets back to back. The slot counts (start code included) are 2, 3, 4 and 5 (mod 4 = 2, 3, 0, 1).
+    Before the fix, a packet whose slot count was a multiple of 4 read the next count word as data."""
+    rnd = random.Random(a * 100 + b)
+    ca = [rnd.randrange(256) for _ in range(a)]
+    cb = [rnd.randrange(256) for _ in range(b)]
+    cycles = int((DMX.packet_us(a + 1) + DMX.packet_us(b + 1) + 3000) * CYC_PER_US) + 6000
+    di = _two_packets(ca, cb, cycles)
+    brk = _breaks(di)
+    assert len(brk) == 2, brk
+    assert _decode_packet(di, brk[0], a + 1) == [0] + ca
+    assert _decode_packet(di, brk[1], b + 1) == [0] + cb
+
+
+@needs_pgsim
+def test_back_to_back_511_then_512_channels():
+    """511 channels (512 slots, a multiple of 4) followed by 512 channels (513 slots)."""
+    rnd = random.Random(11)
+    ca = [rnd.randrange(256) for _ in range(511)]
+    cb = [rnd.randrange(256) for _ in range(512)]
+    cycles = int((DMX.packet_us(512) + DMX.packet_us(513) + 3000) * CYC_PER_US) + 6000
+    di = _two_packets(ca, cb, cycles)
+    brk = _breaks(di)
+    assert len(brk) == 2, brk
+    assert _decode_packet(di, brk[0], 512) == [0] + ca
+    assert _decode_packet(di, brk[1], 513) == [0] + cb
 
 
 def test_packet_words_packing():

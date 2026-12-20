@@ -31,11 +31,15 @@ class SwdTarget(object):
         self.req = None
         self.pending = (None, None)
         self.log = []  # (op, addr, ack, value) per transaction
+        self.drive = None  # what the target drives on SWDIO now: None (released), 0 or 1 (push-pull)
+        self.contention = []  # cycles in which the chip and the target both drove SWDIO
 
     def rising(self, chip_drives, bit):
         """SWCLK rising edge: the chip's SWDIO value is sampled here."""
         if self.sched:
             kind = self.sched.pop(0)
+            if kind != "T":  # as silicon does: the last driven bit (ACK[2] or the read parity) is held
+                self.drive = None  # through the turnaround clock's low phase and released at its rising edge
             if kind == "H":
                 self.hbits.append(bit)
             if not self.sched:
@@ -61,12 +65,14 @@ class SwdTarget(object):
             self._start(req)
 
     def falling(self):
-        """SWCLK falling edge: returns the bit to drive for the next rising edge, or None to release."""
+        """SWCLK falling edge: the target drives the next bit for the coming rising edge. During the turnaround
+        clock ('H' first) it keeps the last bit; it is released in rising(). Returns what is driven now."""
         if self.sched and self.sched[0] == "T":
-            v = self.tbits[self.ti]
+            self.drive = self.tbits[self.ti]
             self.ti += 1
-            return v
-        return None
+        elif not (self.sched and self.sched[0] == "H" and self.drive is not None):
+            self.drive = None
+        return self.drive
 
     def _start(self, b):
         if b[0] != 1 or b[6] != 0 or b[7] != 1 or (b[1] + b[2] + b[3] + b[4]) & 1 != b[5]:
@@ -94,7 +100,9 @@ class SwdTarget(object):
             self.pending = (ack, data if ack == OK else None)
         else:  # write
             self.tbits = _lsb(ack, 3)
-            self.sched = ["R"] + ["T"] * 3 + ["H"] * 34
+            # after an OK ACK the host sends the data phase (turnaround, 32 data, parity); after WAIT or
+            # FAULT (ORUNDETECT clear) only the turnaround. Any further bits are parsed as line traffic.
+            self.sched = ["R"] + ["T"] * 3 + (["H"] * 34 if ack == OK else ["H"])
             self.pending = (ack, None)
 
     def _complete(self):
@@ -105,6 +113,9 @@ class SwdTarget(object):
         ack, data = self.pending
         if rnw:
             self.log.append(("read", addr, ack, data))
+            return
+        if ack != OK:  # no data phase after WAIT or FAULT: one turnaround bit, no value
+            self.log.append(("write", addr, ack, None))
             return
         # the first host bit is the turnaround; then 32 data bits LSB first and the parity bit
         if len(self.hbits) < 34:

@@ -6,23 +6,32 @@ model (`pgsim chip-serve`), where the test passes `wait` to run the chip while t
 send(channels) builds one packet: the start code 0x00 and then the channel bytes, four slots per
 TX word (byte 0 in [7:0]). The count word is the slot count minus 1. The PIO sends the break and
 mark-after-break itself. The host must keep the TX FIFO ahead: a word lasts 176 us per slot, so
-one full universe (512 channels plus the start code) needs 128 data words in about 22.6 ms.
+one full universe (512 channels plus the start code, 513 slots) needs 129 data words in about 22.7 ms.
 """
 
 import json
 import os
 
+
+def _here(name):
+    """The file next to this module. MicroPython on the RP2 port has no os.path or __file__: then the
+    plain name is used (the program is run from its own folder there)."""
+    try:
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    except (NameError, AttributeError):
+        return name
+
 import polyglot as pg
 
-PROGRAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dmx512.json")
+PROGRAM = _here("dmx512.json")
 
 CLKDIV = 15.0  # 60 MHz / 15 = 4 MHz PIO tick: 16 ticks per bit = 250 kbit/s (E1.11)
 SET_PINS_2 = 0xE002  # set pins, 2: BREAK (DI low, DE high)
 SET_PINS_3 = 0xE003  # set pins, 3: mark (DI high, DE high)
 
 SLOT_US = 44.0  # 11 bits x 4 us
-BREAK_US = 88.5  # 1 + 11 x 32 ticks of 250 ns in the program (E1.11 minimum 88 us)
-MAB_US = 8.25  # 32 ticks plus one pull tick (E1.11 minimum 8 us)
+BREAK_US = 96.5  # 2 + 12 x 32 ticks of 250 ns in the program (E1.11 transmitter minimum 92 us)
+MAB_US = 12.25  # 48 ticks plus one pull tick (E1.11 transmitter minimum 12 us)
 
 
 def packet_us(slots):
@@ -86,5 +95,5 @@ class Dmx512(object):
 
 def refresh_interval_us(slots=513):
     """The least refresh period: the packet time plus 60 us of mark between packets. For a full
-    universe this is 22.73 ms, so the refresh stays at or below 44 packets per second."""
+    universe this is 22.74 ms, so the refresh stays at or below 44 packets per second."""
     return packet_us(slots) + 60.0

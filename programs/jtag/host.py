@@ -11,12 +11,22 @@ right aligned in one RX word.
 import json
 import os
 
+
+def _here(name):
+    """The file next to this module. MicroPython on the RP2 port has no os.path or __file__: then the
+    plain name is used (the program is run from its own folder there)."""
+    try:
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    except (NameError, AttributeError):
+        return name
+
 import polyglot as pg
 
-PROGRAM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jtag.json")
+PROGRAM = _here("jtag.json")
 
 PIN_TCK, PIN_TMS, PIN_TDI, PIN_TDO = 1, 2, 3, 16
-CLOCK_TICKS = 4  # ticks per TCK clock in jtag.pio
+CLOCK_TICKS = 6  # ticks per TCK clock in jtag.pio
+DEFAULT_CLKDIV = 2.0  # TCK 5 MHz; the TDO margin is 5 x clkdiv - 4 cycles (NOTES.md)
 MAX_CLOCKS = 32  # per transfer (one header word, 2 data words)
 
 
@@ -40,9 +50,9 @@ def _tap_words(tms, tdi):
 
 
 class Jtag(object):
-    """A TAP controller on SM `sm` (default 0), clock divider `clkdiv` (TCK = 60 MHz / (4 x clkdiv))."""
+    """A TAP controller on SM `sm` (default 0), clock divider `clkdiv` (TCK = 60 MHz / (6 x clkdiv))."""
 
-    def __init__(self, chip, sm=0, clkdiv=2.0, path=None, run_clocks=None):
+    def __init__(self, chip, sm=0, clkdiv=DEFAULT_CLKDIV, path=None, run_clocks=None):
         self.chip = chip
         self.sm = chip.sm(sm)
         with open(path or PROGRAM) as f:

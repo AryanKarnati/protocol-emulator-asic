@@ -212,45 +212,51 @@ two bytes equal the CRC16 of the first six hangs. A data packet whose payload be
 
 ## 11. Block 7: own protocol programs 1 to 5 (ISA & tools lane)
 
-Five programs the chip was not designed around, written from the specs (not from pico-examples). Each is in `programs/<name>/` with `NOTES.md` (the algorithm, spec sections, pins, IMEM, clock divider, rates and limits), a `dune` check (pgasm = pioasm JSON, pgsim trace) and a MicroPython `host.py`. The tests are in `sw/host/test/` and use an independent model of the other side of each protocol, written from the spec, not from the program. The chip is stepped one cycle at a time: the host's FIFO and register frames advance time unobserved, so closed-loop tests only step the chip between frames, or while the SM is disabled.
+Five programs the chip was not designed around, written from the specs (not from pico-examples). Each is in `programs/<name>/` with `NOTES.md` (algorithm, spec sections, pins, IMEM, clock divider, rates and limits), a `dune` check (pgasm = pioasm JSON, pgsim trace) and a MicroPython `host.py`. Tests are in `sw/host/test/`, against an independent model of the other side of each protocol, written from the spec, not from the program. The chip is stepped one cycle at a time, except where noted in "Hidden time" below.
 
-| Program | Spec | Pins: program pin (pad) | Clock at 60 MHz | Word count (of 32) | Host tests |
+| Program | Spec (source used) | Pins: program pin (pad) | Clock at 60 MHz | Words (of 32) | Host tests |
 | --- | --- | --- | --- | --- | --- |
-| `owire` | 1-Wire, Maxim AN126 standard speed | DQ 0 (`uio[0]`) | clkdiv 60: 1 us tick (the slot timing is in ticks) | 32 | 8 |
-| `dmx512` | ANSI E1.11 (DMX512-A) transmitter, 250 kbit/s, 8N2 | DI 8 (`uo_out[0]`), DE 9 (`uo_out[1]`) | clkdiv 15: 4 MHz tick, 16 ticks per 4 us bit (250 kbit/s) | 17 | 5 |
-| `jtag` | IEEE 1149.1 TAP controller, host side | TCK 1 (`uio[1]`), TMS 2 (`uio[2]`), TDI 3 (`uio[3]`), TDO 16 (`ui_in[0]`) | 60 MHz / (4 × clkdiv); clkdiv 2 gives 7.5 MHz, clkdiv 12 gives 1.25 MHz; clkdiv 1 is not supported | 8 | 7 |
-| `swd` | ARM SWD (ADIv5, IHI 0031) host bit engine | SWCLK 4 (`uio[4]`), SWDIO 5 (`uio[5]`) | 60 MHz / (4 × clkdiv); clkdiv 2 gives 7.5 MHz | 20 | 8 |
-| `ps2` | IBM PS/2 keyboard device, clock and bit engine | CLK 6 (`uio[6]`), DATA 7 (`uio[7]`) | clkdiv 3 (20 MHz ticks): 832 ticks per half period, 41.6 us, 12.0 kHz | 27 | 5 |
+| `owire` | 1-Wire, AN126 standard speed (not reached this round; see Sources) | DQ 0 (`uio[0]`) | clkdiv 60: 1 us tick; read sample 13 us after the fall | 32 | 8 |
+| `dmx512` | ANSI E1.11 transmitter, 250 kbit/s, 8N2 (Wikipedia DMX512 timing table; ESTA PDF returned 403) | DI 8 (`uo_out[0]`), DE 9 (`uo_out[1]`) | clkdiv 15: 4 MHz tick, 16 ticks per 4 us bit | 18 | 5 |
+| `jtag` | IEEE 1149.1 TAP controller, host side (Wikipedia JTAG article for the state behaviour) | TCK 1 (`uio[1]`), TMS 2 (`uio[2]`), TDI 3 (`uio[3]`), TDO 16 (`ui_in[0]`) | 60 MHz / (6 x clkdiv); default clkdiv 2 is 5 MHz; TDO margin 5 x clkdiv - 4 cycles (100 ns at clkdiv 2); clkdiv 1 unsupported | 9 | 9 |
+| `swd` | ARM SWD, ADIv5 (IHI 0031 not reachable; RP2040 datasheet section 2.3.4 checked, no packet values; values from memory) | SWCLK 4 (`uio[4]`), SWDIO 5 (`uio[5]`) | 60 MHz / (4 x clkdiv); clkdiv 2 is 7.5 MHz | 20 | 8 |
+| `ps2` | IBM PS/2 device link layer (Adam Chapweske, "The PS/2 Mouse/Keyboard Protocol", read this round) | CLK 6 (`uio[6]`), DATA 7 (`uio[7]`) | clkdiv 300 (5 us tick); 35 us phases, 70 us period, 14.3 kHz | 25 | 24 |
 
-Totals: 33 host tests in five files (`test_prog_owire.py`, `test_prog_dmx512.py`, `test_prog_jtag.py`, `test_prog_swd.py`, `test_prog_ps2.py`), plus the target and host models (`owire_model.py`, `tap_model.py`, `swd_target.py`, `ps2_host_model.py`).
+Totals: host tests `test_prog_owire.py` 8, `test_prog_dmx512.py` 11, `test_prog_jtag.py` 9, `test_prog_swd.py` 11, `test_prog_ps2.py` 24. Models: `owire_model.py`, `tap_model.py`, `swd_target.py`, `ps2_host_model.py`.
 
-**Pin collisions.** The five programs do not collide with each other. Against the earlier programs (from the pinctrl fields of their configs, and from the NOTES of those without one):
+**DMX512 transmitter limits (fixed this round).** A transmitter sends BREAK of at least 92 us and a mark after break (MAB) of at least 12 us; a receiver must accept 88 us and 8 us (Wikipedia DMX512, Timing table). The program now sends BREAK 96.5 us and MAB 12.25 us. The tests check the transmitter values (92 to 97 us, 12 to 12.5 us). The ESTA PDF (tsp.esta.org) returned HTTP 403 to automated fetch, so the clause number is not cited.
 
-- `owire` pin 0 is `i2c`'s set and out pin (SDA).
-- `jtag` pins 1 and 2 are `i2c` side-set pins; pins 2 and 3 are `i2c_target`'s set/out and side-set pins, and pin 4 is `i2c_target`'s second side-set pin. TDO pin 16 is `spi`'s MISO, `logic_analyser`'s capture pin 16 and `spi_target`'s `ui_in[0]`.
-- `swd` pins 4 and 5 are `i2c_target` (pin 4), `lcu_usb_tx` (SET 4 count 2), `usb_dev` (`uio[4:5]`) and `eth_udp_tx` (`uio[4:7]`).
-- `ps2` pins 6 and 7 are `eth_udp_tx`'s `uio[6:7]`.
-- `dmx512` pins 8 and 9 are `spi`'s SCK and MOSI (8 and 9) and `usb_dev`'s `uo_out[0:1]`.
+**PS/2 device (redesigned after the independent check).** The program is the link layer and the host is the keyboard. The host pushes ready-made 11-bit frames (start, 8 data bits, odd parity, stop, as pindirs); the program clocks them out with DATA changing 15 us after CLK rises (20 us before it falls), CLK 35 us high and 35 us low (14.3 kHz), and CLK high for at least 55 us before a frame (Chapweske: 5 us minimum, 5 to 25 us, 30 to 50 us, 50 us). It checks CLK once per bit; if the PC holds it low (inhibit) the frame is aborted at any bit and sent again, whole, after the release. If DATA is also held low (request to send), the 10 bits of the command (data, parity, stop) are clocked in and pushed raw, the 11th clock is the ACK (DATA low while CLK is high), and the aborted frame follows. The host checks the parity and answers (0xFA, 0xFE on a bad parity, 0xFA then 0xAA to 0xFF, and the rest of Chapweske's command set in `host.py`). 25 words in one page (the first draft was 42; the earlier answer-everything version was 32).
 
-**Which can run together.** All ten pairs of the five programs are pin-disjoint. Page fit is the limit (each program fits one 32-word page; two programs share a page only if their word counts sum to at most 32):
+**Other fixes in this round (independent check findings).** `swd`: the turnaround after the target is a released clock, because a target holds its last bit to the clock's rising edge; the target model does the same and the test asserts that host and target never drive SWDIO together (S1). `jtag`: the `in` now follows the rising edge, so TDO is sampled at the edge: TCK is 60 MHz / (6 x clkdiv), the margin is 5 x clkdiv - 4 cycles (100 ns at the default clkdiv 2, 65 ns over the worst real TAP), and the TAP model has a clock-to-out parameter (S2). `owire`: read sample 13 us after the falling edge; the slave model releases 30 us after the fall and sigrok's `onewire_link` prints no warnings. `dmx512`: the back-to-back tests for slot counts mod 4 were checked against the old `pull ifempty` placement (stop bit 1): two of them (4 and 512 slots, both multiples of 4) fail on it and pass on the fix.
 
-- `owire` (32) takes a page alone.
-- `dmx512` (17) and `jtag` (8) share a page (25); `jtag` and `swd` (20) share a page (28); `dmx512` with `swd` (37) and `ps2` (27) with anything in the same page do not fit.
-- `ps2` (27) takes a page alone with nothing else.
+**Pin collisions.** The five programs do not collide with each other. Against earlier programs (from the pinctrl fields of their configs, and from the NOTES of those without one):
 
-So any two of the five can run together on the two pages. Three can run together only as `dmx512` + `jtag` + `swd` (pages: 25 + 20), `owire` + `jtag` + `dmx512` (32 + 25), `owire` + `jtag` + `swd` (32 + 28), or `ps2` + `dmx512` + `jtag` (27 + 25), or `ps2` + `swd` + `jtag` (27 + 28). The three SMs bound the set at three.
+- `owire` pin 0 is `i2c`'s set and out pin.
+- `jtag` pins 1 and 2 are `i2c` side-set pins; pins 2, 3 and 4 are `i2c_target`'s set, out and side-set pins. TDO pin 16 is `spi`'s MISO, `logic_analyser`'s capture pin 16 and `spi_target`'s `ui_in[0]`.
+- `swd` pins 4 and 5: `i2c_target` (pin 4), `lcu_usb_tx` (SET 4 count 2), `usb_dev` (`uio[4:5]`), `eth_udp_tx` (`uio[4:7]`).
+- `ps2` pins 6 and 7: `eth_udp_tx` (`uio[6:7]`).
+- `dmx512` pins 8 and 9: `spi` SCK and MOSI, and `usb_dev`'s `uo_out[0:1]`.
 
-**Clock and rate checks** (closed loop, from `test_prog_*.py`): `owire` slots at the AN126 timing (reset 480 to 500 us, write-1 6 us, write-0 60 us, read sample 9 us); `dmx512` break 88.5 us, mark 8.25 us, 250 kbit/s slots, full 512-channel universe; `jtag` TCK period 4 × clkdiv cycles at clkdiv 2 and 12, IDCODE and BYPASS exact; `swd` SWCLK in-phase period 4 × clkdiv, DPIDR and CTRL/STAT exact; `ps2` CLK 5004 ± 25 cycles (12.0 kHz), DATA changes only while CLK is high, the 12th-clock ACK seen.
+**Which can run together.** All ten pairs of the five programs are pin-disjoint. Page fit limits the rest (each program fits one 32-word page; two share a page only if the word sums are at most 32). `owire` (32) takes a page alone, and `ps2` (25) as well: with `jtag` it is 34 words, with any other program more. `dmx512` (18) and `jtag` (9) share a page (27); `jtag` and `swd` (20) share a page (29); `dmx512` with `swd` (38) does not. Any two of the five run together on the two pages. Triples: `dmx512` + `jtag` + `swd` (pages 27 + 20), `owire` + `jtag` + `dmx512` (32 + 27), `owire` + `jtag` + `swd` (32 + 29). `ps2` with others: `ps2` alone on a page, plus one page with at most 32 words: `ps2` + `dmx512` + `jtag` (25 + 27) and `ps2` + `swd` + `jtag` (25 + 29). The three SMs bound the set at three.
 
-**Unclear points and what to check.** These are from memory or from public descriptions, not from the full spec text, and must be checked before a write-up cites a clause:
+**Hidden time (what the tests can and cannot see).** Each host FIFO or register frame advances the chip by 344 cycles, which the bus model does not observe (measured with `chip.cycle()` in this round: the same 344 cycles for `active(0)`, `put` and `active(1)`). What this does to the tests:
 
-- `owire`: AN126 clause numbers and the 480 us reset window are from memory.
-- `dmx512`: E1.11 clause numbers, the 88 us break and 8 us mark minimums and the 44 packets/s refresh are from memory.
-- `jtag`: IEEE 1149.1 clause numbers, and the Capture-IR pattern (`01` in the two LSBs), are from memory.
-- `swd`: the ADIv5 request and ACK values (DPIDR read `0xA5`, CTRL/STAT write `0xA9`, ACK OK `001`, WAIT `010`, FAULT `100`), the 50-cycle line reset and the write data phase sent on a non-OK ACK are from memory. The spec could not be fetched in this lane.
-- `ps2`: frame layout, the 10 to 16.7 kHz clock and the host-sampled-on-falling-edge rule are from a public PS/2 description; the IBM Technical Reference clause numbers were not consulted. The device does not implement inhibit or request-to-send detection.
+- `jtag`: the enable frame is clean. A six-clock transfer shows all 12 TCK edges to the stepper after `active(1)` (measured). The TAP tests step every cycle from the enable on.
+- `ps2`: the earlier version lost the first falling edge inside the enable frame (observed). The tests step every cycle from `init` and make no host call in the middle of a timed transmission; a host call (a push or a read) costs 344 cycles between frames, when the bus is idle.
+- `swd`: the SM is disabled while the host pushes, as for `jtag`; the enable frame is the same pattern (not separately measured).
+- `owire`: no per-cycle stepper is used for the host calls in this lane: a register access costs 344 cycles inside the transport, which no stepper can split; the tests lane runs a real-time cocotb slave against the chip netlist, which covers that case. The host pushes while the SM may be mid-slot, so a put can hide up to 344 cycles (5.7 us) of a slot start from the slave model. The slave-model tests passed, and the timing tests read the pgsim VCD for the whole run (not the model), so they are unaffected. This was not measured for the owire slot start; treat it as open.
+- `dmx512`: the decoder reads the pgsim VCD with the FIFO words scheduled by `--at` (absolute cycles). No bus model, so no hidden time.
 
-**Chip limits hit.** `ps2` has no side-set: `sm.init` does not apply SIDE_PINDIR from a pioasm JSON, so CLK is driven with `set pindirs` on SET base 6, and the 31-cycle delay limit makes clkdiv 3 the rate that gives a 41.6 us half period with a 25-pass loop. `jtag` at clkdiv 1 (15 MHz TCK) is too fast for the three-cycle input synchroniser on TDO. `swd` at clkdiv 1 is not supported for the same reason. `owire` uses all 32 words of its page. `dmx512` needs its prologue to drive DI and DE, since pads are not driven until PINDIRS is set.
+**Sources and what is still from memory.**
+
+- 1-Wire (`owire`): the AN126 timing values (reset 480 us, presence sample, write and read slot lengths) come from memory. The Analog Devices copy did not answer during this round. Not verified.
+- DMX512: verified against the Wikipedia DMX512 timing table (secondary); ESTA E1.11 itself returned 403. Clause numbers not cited.
+- JTAG: Wikipedia's JTAG article says Capture-IR loads a fixed value but does not give the `01` pattern or a clause number. The `01` in the two LSBs is from memory; the tests check it against the program's own TAP model, which is circular.
+- SWD: the ADIv5 values (line reset of 50 or more cycles, the 16-bit switch 0xE79E, request bytes 0xA5 and 0xA9, ACK 001/010/100, and the data phase after WAIT or FAULT) are from memory. IHI 0031 is not reachable through the fetch tools here (the page gives only the title). The RP2040 datasheet (pip-assets PDF) describes the SW-DP in general terms and gives none of these values. Not verified.
+- PS/2: every rule (frame, timings, inhibit, request to send, ACK, command set) is from Adam Chapweske's pages (burtonsys.com mirror). The IBM Technical Reference was not reached.
+
+**Chip limits hit.** `ps2` uses side-set for CLK as pindirs. The side-set polarity is inverted from intuition: `side 1` drives the pin, and with open drain a driven pin reads low. Side-set on `pindirs` works through the host library: `program_from_pgasm_json` reads `sideset.pindirs` and `sm.init` sets EXECCTRL bit 29. An earlier note in this lane said the opposite; that was wrong. The `ps2` tests drive CLK through `pindirs` with `sm.init` and the program JSON alone (7 pass), which is the repro. `jtag` at clkdiv 1 is too fast for the three-cycle input synchroniser; `swd` likewise. `owire` uses all 32 words of its page. `ps2` uses 25 words; no chip limit was hit.
 
 ## 12. CAN 2.0A bus node (Tier 2)
 

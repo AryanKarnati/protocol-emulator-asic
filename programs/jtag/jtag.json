@@ -7,7 +7,7 @@
 			"name": "jtag",
 			"pioVersion": 0,
 			"wrapTarget": 0,
-			"wrap": 7,
+			"wrap": 8,
 			"origin": -1,
 			"usedGPIORanges": 0,
 			"publicSymbols": {
@@ -27,8 +27,9 @@
 				{"hex": "A0C3", "instruction": "mov    isr, null       side 0"},
 				{"hex": "80E0", "instruction": "pull   ifempty block   side 0"},
 				{"hex": "6002", "instruction": "out    pins, 2         side 0"},
+				{"hex": "B142", "instruction": "nop                    side 1 [1]"},
 				{"hex": "5001", "instruction": "in     pins, 1         side 1"},
-				{"hex": "1043", "instruction": "jmp    x--, 3          side 1"},
+				{"hex": "0043", "instruction": "jmp    x--, 3          side 0"},
 				{"hex": "8020", "instruction": "push   block           side 0"}
 			],
 			"codeBlocks": [
