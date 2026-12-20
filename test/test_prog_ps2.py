@@ -118,51 +118,49 @@ async def ps2_up(dut):
     return link, bus
 
 
-def device_frames(samples, t_from):
-    """Device-to-host frames from the samples after t_from: the DATA level at each CLK falling edge,
-    grouped in 11 bits (start 0, 8 data LSB first, odd parity, stop 1). Returns (bits, edges): the
-    bit values in order and the (cycle, next-fall) index of each bit."""
-    bits, edges = [], []
-    prev = None
-    for n, clk, data, chip_clk in samples:
-        if n <= t_from:
-            prev = clk
-            continue
-        # only the device's own clock falls count: a fall the PC makes (inhibit) is not a bit
-        if prev == 1 and clk == 0 and chip_clk:
-            bits.append(data)
-            edges.append(n)
-        prev = clk
-    return bits, edges
-
-
-def decode_frame(bits):
-    """(byte, parity_ok, start_ok, stop_ok) of 11 device bits."""
-    start, data, par, stop = bits[0], bits[1:9], bits[9], bits[10]
-    byte = sum(b << k for k, b in enumerate(data))
-    return byte, par == odd_parity(byte), start == 0, stop == 1
+RTS_LOW_CYC = 6000  # 100 us at 60 MHz: the PC's inhibit (CLK held low) before a request to send
+HOST_FALLS = 11  # a host-to-device frame after its request: 8 data bits, parity, stop, and the device's ACK clock
+# (the start bit is the request itself, DATA low while CLK is released, and is not clocked; measured on
+# the wire: 11 CLK falls from each request's release to the ACK's rising edge, see round2 logs)
 
 
 class FrameScan:
-    """find_frames incrementally: each call reads only the samples it has not seen, so a long wait
-    costs one pass over the capture, not one per poll."""
+    """Device-to-host bits from the samples after t_from, split by direction. The device generates
+    CLK in both directions, so every CLK fall is a bit slot. A host request to send is CLK held low for
+    at least 100 us, then released with DATA low; the 11 falls after that release are the host's frame
+    (8 data bits, parity, stop, and the device's ACK), not device bits. Other falls are the
+    device's bits, grouped into 11-bit frames (start 0, 8 data LSB first, odd parity, stop 1).
+    Incremental: each update reads only the samples it has not seen."""
 
     def __init__(self, t_from):
         self.t_from = t_from
         self.k = 0  # samples consumed
         self.prev = None
+        self.low_run = 0  # CLK low samples in a row
+        self.host_left = 0  # falls still to be skipped as a host frame
         self.bits, self.edges = [], []
         self.i = 0  # first device bit not yet tried as a frame start
         self.out = []  # (byte, falling-edge index) of each good frame
+        self.host_frames = []  # (release sample, falls skipped) of each host frame seen
 
     def update(self, samples):
         for n, clk, data, chip_clk in samples[self.k:]:
             if n <= self.t_from:
                 self.prev = clk
                 continue
-            if self.prev == 1 and clk == 0 and chip_clk:  # only the device's own clock falls
-                self.bits.append(data)
-                self.edges.append(n)
+            if clk == 0:
+                self.low_run += 1  # length of the current CLK-low phase
+            elif self.prev == 0:  # CLK released: the phase just ended
+                if self.low_run >= RTS_LOW_CYC and data == 0:
+                    self.host_left = HOST_FALLS  # a request to send
+                    self.host_frames.append((n, HOST_FALLS))
+                self.low_run = 0
+            if self.prev == 1 and clk == 0:  # a CLK fall: one bit slot
+                if self.host_left > 0:
+                    self.host_left -= 1
+                elif chip_clk:
+                    self.bits.append(data)
+                    self.edges.append(n)
             self.prev = clk
         self.k = len(samples)
         while self.i + 11 <= len(self.bits):
@@ -173,6 +171,21 @@ class FrameScan:
             else:
                 self.i += 1
         return self.out
+
+
+def device_frames(samples, t_from):
+    """Device-to-host bits after t_from (direction split, see FrameScan): the bit values in order and the
+    (cycle, next-fall) index of each bit."""
+    scan = FrameScan(t_from)
+    scan.update(samples)
+    return scan.bits, scan.edges
+
+
+def decode_frame(bits):
+    """(byte, parity_ok, start_ok, stop_ok) of 11 device bits."""
+    start, data, par, stop = bits[0], bits[1:9], bits[9], bits[10]
+    byte = sum(b << k for k, b in enumerate(data))
+    return byte, par == odd_parity(byte), start == 0, stop == 1
 
 
 def find_frames(samples, t_from):
