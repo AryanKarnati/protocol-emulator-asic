@@ -66,13 +66,13 @@ def decode_cmd_line(s):
             k += 1
             continue
         idx, arg = num(f[2:8]), num(f[8:40])
-        fr = {"dir": "cmd", "k": k, "idx": idx, "arg": arg, "crc_ok": num(f[40:47]) == crc7(f[:40]), "end_ok": f[47] == 1,
+        fr = {"dir": "cmd", "k": k, "idx": idx, "arg": arg, "crc": num(f[40:47]), "crc_ok": num(f[40:47]) == crc7(f[:40]), "end_ok": f[47] == 1,
               "acmd": acmd}
         out.append(fr)
         end_k = k + 47
         k += 48
         was_acmd, acmd = acmd, idx == 55
-        if idx == 0:
+        if idx == 0 or not fr["crc_ok"]:  # CMD0 has no response; a card ignores a frame with a bad CRC
             continue
         length = 136 if (idx == 2 and not was_acmd) else 48
         while k < n and s[k] != 0:

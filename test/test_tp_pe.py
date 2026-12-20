@@ -321,12 +321,12 @@ async def _spdif(dut, join):
             be._push_words(0, words[:4])
             sm.active(1)
             marks["start"] = sim.cycle()
-            for i in range(4, len(words)):
-                be._push_words(0, words[i:i + 1])
-                marks[i] = (sim.cycle(), be.chip.fifo_levels(0))
-        be.idle(1250 + 400)
+            # _push_words polls the TX level over the host link and writes as many words as there is room for
+            be._push_words(0, words[4:])
+            marks["pushed"] = sim.cycle()
+        be.idle(4000)  # the last word is pushed with up to 8 words still queued: let the stream finish
 
-    _, be, sim = await run_thread(dut, link, fn, max_cycles=len(frames) * 1250 + 12000)
+    _, be, sim = await run_thread(dut, link, fn, max_cycles=len(frames) * 1250 + 90000)
     assert be.chip._shadow[0x200] == (4 << 16) | (226 << 8), hex(be.chip._shadow[0x200])
     end = sim.cycle()
     h = log.pin(8)
@@ -344,9 +344,12 @@ async def _spdif(dut, join):
         if sd != want:
             bad.append((n, sd, want))
     print("SPDIF %s: first bad subframe %s of %d" % ("join" if join else "no join", bad[0][0] if bad else None, len(subs)))
+    if not join:
+        t_start = marks["start"]
+        print("SPDIF feed: SM enabled at", t_start, "last word written at", marks["pushed"], "; the SM needs the last word by",
+              t_start + 312.5 * (len(words) - 4))
     if bad:
-        # underrun: the SM ran out of words; report where, with the FIFO level at each host write
-        print("SPDIF marks", {k: v for k, v in marks.items() if k in ("start",) or isinstance(k, int)})
+        print("SPDIF underrun: first bad subframe", bad[0][0], "= word", 2 * bad[0][0], "of 48; SM enabled at", marks.get("start"))
     assert not bad, (len(bad), bad[:2], marks)
     # 2. the cell-by-cell comparison with the stimulus model (the stream the program must reproduce)
     cell = half

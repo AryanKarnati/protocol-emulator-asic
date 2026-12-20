@@ -89,6 +89,7 @@ class SDCard:
         self.dats = [ExtBit(dut, "ext_uio", 1 + k) for k in range(4)]  # DAT0..DAT3
         self.cmds = []          # (index, arg, crc_ok, framing_ok, clocks_since_power_up_high)
         self.errors = []
+        self.junk = []          # frames ignored for a bad CRC7 or end bit: (index, arg, crc_ok, framing_ok, clock edge)
         self.state = "idle_pre"  # before CMD0
         self.acmd = False
         self.acmd41_calls = 0
@@ -222,9 +223,11 @@ class SDCard:
         crc = from_bits(bits[40:47])
         framing = bits[0] == 0 and bits[1] == 1 and bits[47] == 1
         crc_ok = crc == crc7(bits[:40])
-        self.cmds.append((idx, arg, crc_ok, framing, self.high_clocks, self.acmd))
+        if crc_ok and framing:
+            self.cmds.append((idx, arg, crc_ok, framing, self.high_clocks, self.acmd))
         if not (crc_ok and framing):
-            self.errors.append(("bad frame/crc", idx, arg, crc_ok, framing))
+            # a card ignores a command whose CRC7 or end bit is wrong; it is recorded, and the test decides if it is expected
+            self.junk.append((idx, arg, crc_ok, framing, self.clk_edges))
             return None
         acmd = self.acmd
         self.acmd = False
