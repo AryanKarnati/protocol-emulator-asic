@@ -2,7 +2,9 @@
 #
 # Block 7 ruling 5, third-party programs: pico-extras sd_card.pio (sd_clk + sd_cmd_or_dat, three SMs: clock, CMD, DAT)
 # driven by a host port of pico_sd_card/sd_card.c (tp_sd.py) against a card model written from the SD Physical Layer
-# Simplified Specification (tp_sd.py: bitwise CRC7/CRC16, R1/R2/R3/R6/R7, R1b busy on DAT0, single block read).
+# Simplified Specification (tp_sdcard.py: bitwise CRC7/CRC16, R1/R2/R3/R6/R7, R1b busy on DAT0, single block read). What
+# happened on the wire is checked by tp_sd_check.py (own CRCs, own frame parser) and by sigrok's sdcard_sd decoder, neither of
+# which shares code with the host or the card.
 # Pins: CLK = uo_out[0] (chip pin 8), CMD = uio[0] (pin 0), DAT0 = uio[1] (pin 1); the card pulls the open-drain
 # uio lines low (ext_uio) and the pads idle high (the C code enables pull-ups).
 import cocotb
@@ -11,25 +13,36 @@ import tp_common as tp
 from tp_common import PadLog, run_thread, runs, start, HZ, tp_test
 from proto_common import ext_reset
 import tp_sd
-from tp_sd import SDCard, SDHost, crc16, to_bits, from_bits, cid_bytes
+import tp_sd_check as chk
+from tp_sd import SDHost
+from tp_sdcard import SDCard, cid_bytes, crc16, to_bits, from_bits
 from test_tp_pe import pe_program, rising
 
+DAT_RXSTALL_BIT = 2  # FDEBUG RXSTALL flag of SM 2 (the DAT SM)
 EXPECT_CMDS = [0, 8, 55, 41, 55, 41, 2, 3, 7, 55, 6]  # sd_init() order, one data pin, then sd_set_wide_bus(false)
 
 
-async def _sd(dut, read_block=None, div_read=16, four=False):
+async def _sd(dut, read_block=None, div_read=16, four=False, ncr=8, lat=0, init_div=50, probe=False):
+    """probe: only CMD0 and CMD8 (the Ncr sweep). init_div: the SM clock divider from the start."""
     link = await start(dut, sck_half=2, cs_high=2)
     ext_reset(dut, ui=0, uio=0xFF)
-    card = SDCard(dut)
-    card.start()
     log = PadLog(dut)
+    card = SDCard(dut, log=log, ncr=ncr, lat=lat)
+    card.start()
 
     def fn(be, sim):
         prog_cmd, p1 = pe_program("sd_card", "sd_cmd_or_dat", out_right=False, in_right=False, autopull=True,
                                   autopush=True, pull_thresh=0, push_thresh=0, origin=0)
         prog_clk, p2 = pe_program("sd_card", "sd_clk")
         h = SDHost(be, sim, four=four)
-        h.init(prog_cmd, prog_clk, clkdiv=50)
+        h.init(prog_cmd, prog_clk, clkdiv=init_div)
+        if probe:
+            try:
+                r = h.run_probe()
+            except AssertionError as e:
+                r = {"exc": str(e), "at": sim.cycle()}
+            r["probe"] = True
+            return r
         try:
             r = h.run_init()
         except AssertionError as e:
@@ -38,7 +51,12 @@ async def _sd(dut, read_block=None, div_read=16, four=False):
         if read_block is not None:
             h.set_clock_divider(div_read)
             r["read_start"] = sim.cycle()
-            r["data"], r["crc"] = h.read_block(read_block)
+            try:
+                r["data"], r["crc"] = h.read_block(read_block)
+            except AssertionError as e:
+                r["read_exc"] = str(e)
+                r["data"], r["crc"] = bytes(512), 0
+            r["fdebug"] = be.chip.read(0x010, 1)[0]
             r["read_end"] = sim.cycle()
         else:
             h.set_clock_divider(1)  # sd_init's last step: as fast as possible
@@ -47,8 +65,10 @@ async def _sd(dut, read_block=None, div_read=16, four=False):
         r["pops"] = getattr(h, "pops", [])
         return r
 
-    r, be, sim = await run_thread(dut, link, fn, max_cycles=(800000 if read_block is not None else 420000))
+    r, be, sim = await run_thread(dut, link, fn, max_cycles=(60000 if probe else 800000 if read_block is not None else 420000))
     card.stop()
+    if probe:
+        return r, card, log, be, sim
     if "exc" in r:
         h0 = log.pin(0)
         print("SD debug: host failed at cycle", r["at"], ":", r["exc"])
@@ -77,7 +97,6 @@ def _check_init(r, card, log):
     w = r["cid_words"]
     bits = [b for x in w for b in to_bits(x, 32)]
     cid = bits[7:135]
-    from tp_sd import from_bits
     assert bytes(from_bits(cid[8 * i:8 * i + 8]) for i in range(16)) == cid_bytes(), (hex(w[0]), hex(w[1]))
     assert r["rca"] == card.RCA
     # R1b: the host waited for DAT0 (the card held it low for 40 clocks = 40 * 100 cycles at divider 50)
@@ -88,6 +107,34 @@ def _check_init(r, card, log):
     ck = rising(log.pin(8))
     per = [b - a for a, b in zip(ck, ck[1:])]
     assert per[:50] == [100] * 50, per[:20]
+
+
+def wire_check(log, end, four=False, with_block=False):
+    """Decode the pads (tp_sd_check.py) and check every frame's CRC7, framing, response types and the command order.
+    Returns the decode, the rising clock edges and the samples."""
+    rises = rising(log.pin(8))
+    s_cmd = chk.sample(log.pin(0), rises)
+    fr = chk.decode_cmd_line(s_cmd)
+    cmds = [f for f in fr if f["dir"] == "cmd"]
+    assert [f for f in fr if f["dir"] == "stray"] == [], [f for f in fr if f["dir"] == "stray"]
+    assert all(f["crc_ok"] and f["end_ok"] for f in cmds), [f for f in cmds if not (f["crc_ok"] and f["end_ok"])]
+    resp = [f for f in fr if f["dir"] == "resp"]
+    assert all(not f.get("missing") for f in resp), [f for f in resp if f.get("missing")]
+    assert all(f["tx_ok"] and f["end_ok"] and f["crc_ok"] for f in resp), [f for f in resp if not (f["tx_ok"] and f["end_ok"] and f["crc_ok"])]
+    return fr, rises, s_cmd
+
+
+def sigrok_sd(log, end, four=False):
+    """sigrok's sdcard_sd decoder on CLK, CMD and DAT0..: the annotation lists by class (None without sigrok-cli)."""
+    ch = {"clk": log.pin(8), "cmd": log.pin(0)}
+    opts = "clk=clk:cmd=cmd"
+    for k in range(4 if four else 1):
+        ch["dat%d" % k] = log.pin(1 + k)
+        opts += ":dat%d=dat%d" % (k, k)
+    out = {}
+    for cls in ("field-cmd", "field-arg", "field-crc", "field-end", "decoded-fields"):
+        out[cls] = tp.sigrok_decode(ch, end, "sdcard_sd", opts, cls)
+    return out
 
 
 @tp_test(ms=140)
@@ -108,6 +155,19 @@ async def test_tp_sd_init(dut):
     t1 = r["div1_at"]
     late = [c for c, v in h if c > t1 + 60]
     assert len(late) >= 100 and all(b - a == 1 for a, b in zip(late[5:100], late[6:101])), late[:12]
+    # the wire, decoded by tp_sd_check.py: every command (index, argument) in the order sd_init() sends them
+    fr, rises, s_cmd = wire_check(log, end)
+    cmds = [(f["idx"], f["arg"]) for f in fr if f["dir"] == "cmd"]
+    want = [(0, 0), (8, 0x1A5), (55, 0), (41, 0x40100000), (55, 0), (41, 0x40100000), (2, 0), (3, 0), (7, card.RCA << 16),
+            (55, card.RCA << 16), (6, 0)]
+    assert cmds[:len(want)] == want, cmds
+    resp = [f for f in fr if f["dir"] == "resp"]
+    assert [f["kind"] for f in resp][:10] == ["R1/6/7", "R1/6/7", "R3", "R1/6/7", "R3", "R2", "R1/6/7", "R1/6/7", "R1/6/7", "R1/6/7"], resp
+    assert resp[3]["ocr"] == 0xC0FF8000 and resp[2]["ocr"] == 0x00FF8000, (hex(resp[2]["ocr"]), hex(resp[3]["ocr"]))
+    assert resp[4]["cid"] == cid_bytes()[:15] and resp[0]["arg"] == 0x1A5, (resp[4], resp[0])
+    print("SD wire: Ncr (clock cells from the command end bit to the response start bit):", [f["ncr"] for f in resp])
+    sig = sigrok_sd(log, end)
+    print("SD sigrok:", sig)
     log.stop()
 
 
@@ -125,6 +185,13 @@ async def test_tp_sd_read_block(dut):
     assert r["data"] == card.BLOCK, "block data differs at byte %d" % next(i for i in range(512) if r["data"][i] != card.BLOCK[i])
     bits = sum((to_bits(x, 8) for x in r["data"]), [])
     assert r["crc"] == crc16(bits), (hex(r["crc"]), hex(crc16(bits)))
+    # the wire: CMD17 and its R1, then DAT0 start bit, 4096 data bits, CRC16 (tp_sd_check.py's own CRC16), end bit
+    fr, rises, s_cmd = wire_check(log, sim.cycle())
+    k17 = next(f for f in fr if f["dir"] == "resp" and f["k"] > [c for c in fr if c["dir"] == "cmd" and c["idx"] == 17][0]["k"])
+    blk_wire = chk.decode_block([chk.sample(log.pin(1), rises)], k17["k"] + 48, 1)
+    assert blk_wire is not None and blk_wire[0] == card.BLOCK and blk_wire[1] == [True] and blk_wire[2], blk_wire[1:]
+    sg = sigrok_sd(log, sim.cycle())
+    print("SD sigrok read:", sg)
     log.stop()
 
 
@@ -154,4 +221,57 @@ async def test_tp_sd_read_block_4bit(dut):
     nibs = [from_bits(bits[4 * j:4 * j + 4]) for j in range(16)]
     got = [from_bits([(nibs[j] >> k) & 1 for j in range(16)]) for k in range(4)]
     assert got == own == card.line_crcs, (got, own, card.line_crcs)
+    fr, rises, s_cmd = wire_check(log, sim.cycle(), four=True)
+    k17 = next(f for f in fr if f["dir"] == "resp" and f["k"] > [c for c in fr if c["dir"] == "cmd" and c["idx"] == 17][0]["k"])
+    blk_wire = chk.decode_block([chk.sample(log.pin(1 + i), rises) for i in range(4)], k17["k"] + 48, 4)
+    assert blk_wire is not None and blk_wire[0] == card.BLOCK and blk_wire[1] == [True] * 4 and blk_wire[2], blk_wire[1:]
+    sg = sigrok_sd(log, sim.cycle(), four=True)
+    print("SD sigrok read 4-bit:", sg)
+    log.stop()
+
+
+# Ncr sweep. The card starts its response N rising clock edges after the one that samples the command's end bit; the wire
+# measure m = (clock index of the response start bit) - (clock index of the command end bit) = N + 1. From the program text:
+# after the end bit's `out pins` (tick T) the SM runs jmp x-- (T+1), out exec (T+2), the exec'd jmp (T+3), set pins (T+4),
+# set pindirs (T+5), out exec (T+6), jmp (T+7), out x (T+8), set pindirs 0 (T+9), then `wait 1 pin` is first evaluated at T+10.
+# The end bit is sampled at the rising edge T+1 and the start bit follows edge T+1+2N (two ticks per SD clock), so the
+# start bit must begin after T+10 (divider 2 and up: the 2-cycle input synchroniser is under one tick): 1 + 2N > 10, N >= 5
+# (m >= 6). At divider 1 a tick is a cycle, the synchroniser delays the pin by 2 ticks, and `wait 1 pin` sees the pin as of
+# T+8: 1 + 2N + lat > 8, N >= 4 with lat 0 (m >= 5). If the start bit begins earlier, `wait 1 pin` waits for the first 1 in the
+# response and the response is misaligned. Expected (not measured from the chip): ok iff N >= 5 at divider >= 2, N >= 4 at 1.
+@tp_test(ms=100)
+async def test_tp_sd_ncr_sweep(dut):
+    """CMD0 + CMD8 against the card model with Ncr N = 2..6 (and 8) at SM divider 50 and at divider 1 (card output latency 0).
+    ok = the R7 came back aligned (index 8, check pattern 0xA5). The table is compared with the hand count above. The SD
+    spec's Ncr range is 2 to 64 clocks (SECONDARY, recalled; the spec text is not in this checkout): if 2 is legal, the
+    program's need for N >= 5 is a limit of the program (the same count holds on the RP2040: same program, same 2-flop input
+    synchroniser; not checked on silicon: Pico 2 silicon-reference item)."""
+    got = {}
+    for d in (50, 1):
+        for n in (2, 3, 4, 5, 6, 8):
+            r, card, log, be, sim = await _sd(dut, probe=True, ncr=n, lat=0, init_div=d)
+            got[(d, n)] = bool(r.get("ok")) and "exc" not in r
+            log.stop()
+    print("SD Ncr sweep (divider, N) -> R7 aligned:", got)
+    want = {(d, n): n >= (5 if d >= 2 else 4) for d in (50, 1) for n in (2, 3, 4, 5, 6, 8)}
+    assert got == want, (got, want)
+
+
+@tp_test(ms=200)
+async def test_tp_sd_read_block_div1(dut):
+    """The C code's SD clock (divider 1, 2 cycles per SD clock) for the 1-bit block read. CMD17 and its R1 come back correct
+    on the wire; the data then arrives as one 32-bit word per 64 cycles, but the 4-deep RX FIFO is drained by the host link at
+    one poll plus read per about 460 cycles (the C code uses DMA), so the DAT SM stalls on its autopush (RXSTALL) and the
+    block is not received. Measured: the RX level at each poll, the RXSTALL flag, the first byte that differs."""
+    blk = 0x00002A5B
+    r, card, log, be, sim = await _sd(dut, read_block=blk, div_read=1)
+    fd = r["fdebug"]
+    pops = r["pops"]
+    print("SD div1 read exception:", r.get("read_exc"))
+    print("SD div1 FDEBUG %#x; RX polls (cycle, level, words so far): %s" % (fd, pops[:12]))
+    bad = [i for i in range(512) if r["data"][i] != card.BLOCK[i]]
+    print("SD div1 first differing byte:", bad[:1], "of", len(bad))
+    assert card.cmds[-1][0] == 17
+    assert fd & (1 << DAT_RXSTALL_BIT), hex(fd)
+    assert bad, "read at divider 1 unexpectedly intact"
     log.stop()

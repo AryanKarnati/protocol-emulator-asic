@@ -92,18 +92,17 @@ async def test_tp_cp_neopixel_bg(dut):
     log.stop()
 
 
-@tp_test(ms=40)
-async def test_tp_cp_pulsegroup(dut):
-    """pioasm_pulsegroup.py (program unchanged; script not run: needs ulab, adafruit_ticks, adafruit_motor). Hand config
-    from PulseGroup.__init__: autopull 32, 2 output pins from pin 0, frequency round((1 + maxval) * 3 / period) with
-    maxval 255 and period 0.5 ms (the script's defaults are 65535 and 20 ms, 1.2 M cycles per period) = 1.536 MHz
-    (CLKDIV 39.0625). Stream as PulseGroup.update() builds it for two items (value 64 phase 0; value 128 phase 64), looped.
-    Expected from the script's own arithmetic: one count unit = 3 PIO ticks = 117.19 cycles; pin 0 high for turn_on..turn_off
-    = 64 units, pin 1 high for 128 units starting at unit 64."""
+async def _pulsegroup(dut, cycles):
+    """pioasm_pulsegroup.py (program unchanged; script not run: needs ulab, adafruit_ticks, adafruit_motor), with the script's
+    own defaults: maxval 65535, period 0.02 s, so frequency round((1 + maxval) * 3 / period) = 9 830 400 and CLKDIV 6.1035
+    (6 + 26.7/256), one count unit = 3 PIO ticks = 18.31 cycles, a period of 65536 units = 1 200 000 cycles. Hand config from
+    PulseGroup.__init__: autopull 32, 2 output pins from pin 0. The stream is what PulseGroup.update() builds for two items
+    (value 64 phase 0; value 128 phase 64: values and phases are the test's choice, small so that both pulses fall in the
+    first 4000 cycles; the script's own stagger would put item 1 at phase 32768)."""
     link = await start(dut, sck_half=2, cs_high=2)
     log = PadLog(dut)
     text = program_text("pioasm_pulsegroup.py", "_program = adafruit_pioasm.Program(")
-    maxval = 255
+    maxval = 65535
     items = [(64, 0), (128, 64)]  # (value, phase)
     changes = {0: [0, 0]}
     for idx, (value, phase) in enumerate(items):
@@ -125,25 +124,44 @@ async def test_tp_cp_pulsegroup(dut):
     buf = array.array("I", seq)
 
     def fn(be, sim):
-        import cp_shim
-        sm, prog = sm_for(be, text, frequency=round((1 + maxval) * 3 / 0.0005), first_out_pin=0,
+        sm, prog = sm_for(be, text, frequency=round((1 + maxval) * 3 / 0.02), first_out_pin=0,
                           out_pin_count=2, auto_pull=True, pull_threshold=32)
         sm.background_write(loop=buf)
-        run_window(be, 110000)
+        run_window(be, cycles - 2000)
 
-    _, be, sim = await run_thread(dut, link, fn, max_cycles=120000, pinmap={0: 0, 1: 1})
-    assert be.chip._shadow[0x200] == (39 << 16) | (0x10 << 8), hex(be.chip._shadow[0x200])
-    end = sim.cycle()
-    unit = 3 * 39.0625
-    r0 = [(c, n) for lv, c, n in runs(log.pin(0), end) if lv == 1]
-    r1 = [(c, n) for lv, c, n in runs(log.pin(1), end) if lv == 1]
-    assert len(r0) >= 3 and len(r1) >= 3, (r0, r1)
-    assert all(abs(n - 64 * unit) <= 4 for _, n in r0[2:5]), [n for _, n in r0[:5]]  # the first periods carry host refill jitter
-    assert all(abs(n - 128 * unit) <= 4 for _, n in r1[1:4]), [n for _, n in r1[:5]]
-    per = [b[0] - a[0] for a, b in zip(r0[2:5], r0[3:6])]
-    assert all(abs(p - 256 * unit) <= 4 for p in per), per  # period = (maxval + 1) units
-    off = r1[1][0] - r0[1][0]
-    assert abs((off % (256 * unit)) - 64 * unit) <= 4 or abs(((r1[1][0] - r0[2][0]) % (256 * unit)) - 64 * unit) <= 4, off
+    _, be, sim = await run_thread(dut, link, fn, max_cycles=cycles, pinmap={0: 0, 1: 1})
+    sh = be.chip._shadow[0x200]
+    assert sh >> 16 == 6 and (sh >> 8) & 0xFF in (26, 27), hex(sh)
+    return log, sim.cycle()
+
+
+@tp_test(ms=20)
+async def test_tp_cp_pulsegroup(dut):
+    """Bounded window of the first 6000 cycles of pioasm_pulsegroup.py with its default maxval and period (see _pulsegroup):
+    divider read back; pin 0 high for 64 units, pin 1 high for 128 units, starting 64 units after pin 0's rise."""
+    log, end = await _pulsegroup(dut, 6000)
+    unit = 3 * (60e6 / 9830400)
+    r0 = [(c, n) for lv, c, n in runs(log.pin(0), end) if lv == 1 and c > 0]
+    r1 = [(c, n) for lv, c, n in runs(log.pin(1), end) if lv == 1 and c > 0]
+    assert r0 and r1, (r0, r1)
+    assert abs(r0[0][1] - 64 * unit) <= 8, r0
+    assert abs(r1[0][1] - 128 * unit) <= 8, r1
+    assert abs((r1[0][0] - r0[0][0]) - 64 * unit) <= 8, (r0, r1)
+    log.stop()
+
+
+@tp_test(ms=700, slow=True)
+async def test_tp_cp_pulsegroup_real(dut):
+    """Two full periods of pioasm_pulsegroup.py at the script's defaults: rise to rise of pin 0 is 65536 units = 1 200 000 cycles
+    (the script's period of 20 ms), the pulse widths stay 64 and 128 units."""
+    log, end = await _pulsegroup(dut, 2_700_000)
+    unit = 3 * (60e6 / 9830400)
+    r0 = [(c, n) for lv, c, n in runs(log.pin(0), end) if lv == 1 and c > 0]
+    assert len(r0) >= 2, r0
+    assert abs((r0[1][0] - r0[0][0]) - 1_200_000) <= 20, r0
+    assert all(abs(n - 64 * unit) <= 8 for _, n in r0[:2]), r0
+    r1 = [(c, n) for lv, c, n in runs(log.pin(1), end) if lv == 1 and c > 0]
+    assert all(abs(n - 128 * unit) <= 8 for _, n in r1[:2]), r1
     log.stop()
 
 
@@ -153,8 +171,9 @@ async def test_tp_cp_7seg_fader(dut):
     _pio_source.format(n=14); hand config from LedFader.__init__: autopull 32 is overridden by pull_threshold 14 with
     auto_pull, 14 output pins from pin 0 (the script's pins 9..22 do not fit the chip's 15 outputs), frequency 125 MHz as written
     (the chip clamps to 60 MHz, CLKDIV 1). Stream: LedFader's [cathode|anode, cathode, level] triples for two LEDs
-    plus the closing triple [0, 0, max_count - total]; the delay words are multiplied by 40 only so the host link keeps
-    ahead of the SM (the program is not changed). Expected from the program: each triple writes pindirs = word0, then
+    plus the closing triple [0, 0, max_count - total], the delay words exactly as the script builds them (no scaling). The host link
+    (about 230 cycles a word) cannot refill the FIFO at the SM's rate, so the SM stalls on `pull` between states; the check
+    is that the program's states appear in stream order. Expected from the program: each triple writes pindirs = word0, then
     pins = word1; checked on the 8 bidirectional pads: output enable == word0 bits and the driven levels == word1."""
     link = await start(dut, sck_half=2, cs_high=2)
     ext_reset(dut, ui=0, uio=0xFF)
@@ -174,8 +193,7 @@ async def test_tp_cp_7seg_fader(dut):
         total = total - 1 + v if i == 0 else total - 1 + v
     max_count = 64 * len(levels)
     stream += [0, 0, max_count - (sum(levels))]
-    scaled = [w * 40 if k % 3 == 2 else w for k, w in enumerate(stream)]
-    buf = array.array("I", scaled)
+    buf = array.array("I", stream)
 
     def fn(be, sim):
         sm, prog = sm_for(be, text, frequency=125_000_000, first_out_pin=0, out_pin_count=14,

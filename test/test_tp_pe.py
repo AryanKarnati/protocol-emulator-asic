@@ -296,12 +296,10 @@ def spdif_words(lv, prev0=0):
     return [sum(b[32 * i + j] << j for j in range(32)) for i in range(len(b) // 32)]
 
 
-@tp_test(ms=60)
-async def test_tp_pe_audio_spdif(dut):
-    """pico-extras audio_spdif.pio: side-set pin 8, shift right, autopull 32 (spdif_program_init); divider
-    sysclk/fs as 24.8 fixed at 48 kHz = 4 + 226/256 (audio_spdif.c update_pio_frequency). A biphase-mark stream of 12
-    frames built from IEC 60958 is the data. Checks: divider; the frame is 1250 +-2 cycles; sigrok's spdif decoder
-    reads the 24-bit sample values back (left 0x123456 + i, right 0xABCDEF - i)."""
+async def _spdif(dut, join):
+    """Common body. join False is the C code's configuration (spdif_program_init sets no FIFO join; the DMA feeds the
+    4-deep TX FIFO at its DREQ). The host feeds the FIFO while the SM runs: 4 words, enable, then a word as soon as the
+    FIFO has room (_push_words polls the level over the host link). join True is the extra run with TX join."""
     link = await start(dut, sck_half=2, cs_high=2)
     log = PadLog(dut)
     frames = [(0x123456 + i, 0xABCDEF - i) for i in range(12)]
@@ -309,41 +307,90 @@ async def test_tp_pe_audio_spdif(dut):
     words = spdif_words(lv)
     assert len(words) == 4 * len(frames)
     div = 60_000_000 // 48000
+    marks = {}
 
     def fn(be, sim):
         prog, p = pe_program("audio_spdif", "audio_spdif", out_right=True, autopull=True, pull_thresh=0,
-                             fjoin_tx=True, clkdiv=div_fixed(div))
+                             fjoin_tx=join, clkdiv=div_fixed(div))
         sm = start_pe(be, prog, p, sideset_base=8, pins_dir=(8,), entry=p["publicLabels"]["output_low"])
-        be._push_words(0, words[:8])
-        sm.active(1)
-        be._push_words(0, words[8:])
-        be.idle(len(frames) * 1250 + 400)
+        if join:
+            be._push_words(0, words[:8])
+            sm.active(1)
+            be._push_words(0, words[8:])
+        else:
+            be._push_words(0, words[:4])
+            sm.active(1)
+            marks["start"] = sim.cycle()
+            for i in range(4, len(words)):
+                be._push_words(0, words[i:i + 1])
+                marks[i] = (sim.cycle(), be.chip.fifo_levels(0))
+        be.idle(1250 + 400)
 
-    _, be, sim = await run_thread(dut, link, fn, max_cycles=len(frames) * 1250 + 9000)
+    _, be, sim = await run_thread(dut, link, fn, max_cycles=len(frames) * 1250 + 12000)
     assert be.chip._shadow[0x200] == (4 << 16) | (226 << 8), hex(be.chip._shadow[0x200])
     end = sim.cycle()
     h = log.pin(8)
-    # the pin follows the level sequence at 2 ticks per half-cell: compare cell by cell against the model
-    cell = 2 * div / 256
-    t0 = next(c for c, v in h if c > 0 and v == 1) if lv[0] == 0 and 1 in lv else 0
-    first_hi = lv.index(1)
+    half = 2 * div / 256  # one half-cell is 2 PIO ticks
+    t_rise = next(c for c, v in h if c > 0 and v == 1)
     wv = Wave(h, end)
-    bad = [k for k in range(len(lv) - 4) if wv.at(t0 - first_hi * cell + (k + 0.5) * cell) != lv[k]]
-    assert not bad, (len(bad), bad[:10])
-    # sigrok's S/PDIF decoder learns the three pulse widths from the first three pulses it sees, so the capture it
-    # gets starts at the first W preamble (3, 2, 1 cells): the right channel of frame 0. What comes before is not data
-    # it can use; every subframe after that is decoded and compared.
-    ts = t0 - first_hi * cell + 64 * cell
+    # 1. the independent decoder (tp_spdif.py), from the waveform alone
+    import tp_spdif
+    subs = tp_spdif.decode(wv.at, t_rise, half, 2 * len(frames))
+    exp_pre = ["B", "W"] + ["M", "W"] * (len(frames) - 1)  # IEC 60958: B starts a block, then M / W alternate
+    flat = [s_ for f in frames for s_ in f]
+    bad = []
+    for n, sd in enumerate(subs):
+        want = {"pre": exp_pre[n], "audio": flat[n], "v": 0, "u": 0, "c": 0, "parity_ok": True, "bmc_ok": True}
+        if sd != want:
+            bad.append((n, sd, want))
+    print("SPDIF %s: first bad subframe %s of %d" % ("join" if join else "no join", bad[0][0] if bad else None, len(subs)))
+    if bad:
+        # underrun: the SM ran out of words; report where, with the FIFO level at each host write
+        print("SPDIF marks", {k: v for k, v in marks.items() if k in ("start",) or isinstance(k, int)})
+    assert not bad, (len(bad), bad[:2], marks)
+    # 2. the cell-by-cell comparison with the stimulus model (the stream the program must reproduce)
+    cell = half
+    first_hi = lv.index(1)
+    bad2 = [k for k in range(len(lv) - 4) if wv.at(t_rise - first_hi * cell + (k + 0.5) * cell) != lv[k]]
+    assert not bad2, (len(bad2), bad2[:10])
+    # 3. sigrok's S/PDIF decoder. It learns the three pulse widths from the first three pulses it sees, so the capture it
+    # gets starts at the first W preamble (3, 2, 1 cells): the right channel of frame 0. Every subframe after that is
+    # decoded: samples, preambles (M, W alternate), parity bits, channel status, validity and subcode.
+    ts = t_rise - first_hi * cell + 64 * cell
     h2 = [(0, lv[63])] + [(c - ts + 1, v) for c, v in h if c >= ts - 2]
-    sg = tp.sigrok_decode({"data": h2}, end - ts, "spdif", "data=data", "samples")
-    print("SPDIF sigrok:", sg[:8] if sg else sg)
+    dec = lambda cls: tp.sigrok_decode({"data": h2}, end - ts, "spdif", "data=data", cls)
+    sg = dec("samples")
     if sg is not None:
         got = [int(x.split()[-1], 16) for x in sg]
-        flat = [s_ for f in frames for s_ in f]  # L0, R0, L1, R1, ...
         assert len(got) >= 18, got
         k = flat.index(got[0])  # the decoder spends the first subframe learning; it must then follow the stream
         assert got == flat[k:k + len(got)] and k <= 3, (got[:8], flat[:8])
+        pre = [x.split()[-1] for x in dec("preamble")]
+        i0 = 0 if pre[0] == "M" else 1
+        assert all(p_ == ("M" if (i % 2 == 0) else "W") for i, p_ in enumerate(pre[i0:])) and len(pre) >= 18, pre
+        par = [int(x.split()[-1]) for x in dec("parity")]
+        assert par == [bin(s_).count("1") & 1 for s_ in flat[k:k + len(par)]], (par, k)
+        assert all(x == "C: 0" for x in dec("chan_stat")), dec("chan_stat")
+        assert all(x.startswith("S: 0") for x in dec("subcode"))
     log.stop()
+
+
+@tp_test(ms=60)
+async def test_tp_pe_audio_spdif(dut):
+    """pico-extras audio_spdif.pio in the C code's configuration: side-set pin 8, shift right, autopull 32, no FIFO join
+    (spdif_program_init), divider sysclk/fs as 24.8 fixed at 48 kHz = 4 + 226/256 (audio_spdif.c update_pio_frequency). The
+    host feeds the 4-deep TX FIFO while the SM runs, as the C code's DMA does. The data is a 12-frame biphase-mark stream built
+    from IEC 60958 (preamble B then M / W, 24-bit audio, V = U = C = 0, even parity). Checks: divider; every subframe decoded
+    from the pad by tp_spdif.py (preamble, audio, V, U, C, parity, biphase-mark transitions: its own table from the standard's
+    layout; preamble patterns SECONDARY: Wikipedia and sigrok's decoder source); the cell-by-cell model; sigrok's spdif
+    decoder (samples, preamble alternation, parity, channel status, subcode)."""
+    await _spdif(dut, join=False)
+
+
+@tp_test(ms=60)
+async def test_tp_pe_audio_spdif_join(dut):
+    """Extra run, config differs from C: TX FIFO join (8 words deep), 8 words pre-filled. Same checks."""
+    await _spdif(dut, join=True)
 
 
 # ---------------------------------------------------------------------------------------------

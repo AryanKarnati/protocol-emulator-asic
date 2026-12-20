@@ -96,7 +96,7 @@ jobs:
         run: |
           cd test
           make clean
-          make SIM=verilator EXTRA_ARGS="--timing -Wno-fatal -Wno-lint -Wno-style -Wno-UNOPTFLAT" COCOTB_TEST_MODULES=test_tp_slow,test_tp_mp
+          make SIM=verilator EXTRA_ARGS="--timing -Wno-fatal -Wno-lint -Wno-style -Wno-UNOPTFLAT" COCOTB_TEST_MODULES=test_tp_slow,test_tp_mp,test_tp_cp_hand
           python -m cocotb_tools.check_results results.xml
 
   lockstep:
