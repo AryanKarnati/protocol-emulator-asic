@@ -24,7 +24,7 @@ def pe_words(jname, pname):
 
 
 def pe_program(jname, pname, *, out_right=True, autopull=False, pull_thresh=32, fjoin_tx=False, autopush=False,
-               push_thresh=32, in_right=True, clkdiv=None):
+               push_thresh=32, in_right=True, clkdiv=None, origin=-1):
     import polyglot as pg
     p, words = pe_words(jname, pname)
     ss = p["sideset"]
@@ -33,7 +33,7 @@ def pe_program(jname, pname, *, out_right=True, autopull=False, pull_thresh=32, 
           | ((1 if fjoin_tx else 0) << 30))
     return pg.Program(words, name=pname, wrap_target=p["wrapTarget"], wrap=p["wrap"],
                       side_count=ss["size"] if ss else 0, side_opt=bool(ss and ss["optional"]),
-                      side_pindir=bool(ss and ss["pindirs"]), shiftctrl=sc, clkdiv=clkdiv), p
+                      side_pindir=bool(ss and ss["pindirs"]), shiftctrl=sc, clkdiv=clkdiv, origin=origin), p
 
 
 def start_pe(be, prog, p, *, sm_id=0, entry=None, out_base=None, out_count=None, sideset_base=None, pins_dir=(),
