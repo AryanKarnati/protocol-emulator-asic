@@ -344,3 +344,149 @@ async def test_tp_pe_audio_spdif(dut):
         k = flat.index(got[0])  # the decoder spends the first subframe learning; it must then follow the stream
         assert got == flat[k:k + len(got)] and k <= 3, (got[:8], flat[:8])
     log.stop()
+
+
+# ---------------------------------------------------------------------------------------------
+# pico_scanvideo_dpi timing.pio: video_htiming driven as scanvideo.c drives it (same state words, same refill
+# logic), with video_htiming_states as the data table. The mode is a reduced one that 60 MHz can generate:
+# vga_modes.c has no timing whose clock_freq divides 60 MHz (24 MHz, 38.4 MHz, 65 MHz), and scanvideo.c panics
+# for those ("System clock must be an integer multiple of 2 times the requested pixel clock"), so the timing
+# struct below is the test's own, with 5 MHz pixel clock (video_clock_down_times_2 = 12, clkdiv 6.0).
+# ---------------------------------------------------------------------------------------------
+class DpiTiming:
+    clock_freq = 5_000_000
+    h_active, h_front_porch, h_pulse, h_total = 64, 8, 16, 112
+    h_sync_polarity = 1
+    v_active, v_front_porch, v_pulse, v_total = 6, 1, 2, 11
+    v_sync_polarity = 1
+
+
+def dpi_words(t, states, nlines):
+    """The words scanvideo.c puts into the timing SM's TX FIFO (timing_encode, top_up_timing_pio_fifo), for nlines lines."""
+    SET_IRQ_0, SET_IRQ_1, SET_IRQ_SCANLINE, CLEAR_IRQ_SCANLINE = 0, 1, 2, 3
+    TIMING_CYCLE = 3
+
+    def enc(state, length, pins):
+        return states[state] | ((length - TIMING_CYCLE) << 16) | (pins << 29)
+
+    sync = 0 if t.h_sync_polarity else 1
+    back = t.h_total - t.h_front_porch - t.h_pulse - t.h_active
+    a = enc(SET_IRQ_0, 4, sync)
+    a_vb = enc(SET_IRQ_1, 4, sync)
+    b1 = enc(CLEAR_IRQ_SCANLINE, t.h_pulse - 4, sync)
+    b2 = enc(CLEAR_IRQ_SCANLINE, back, 1 - sync)
+    c = enc(SET_IRQ_SCANLINE, t.h_total - back - t.h_pulse, 4 | (1 - sync))
+    c_vb = enc(CLEAR_IRQ_SCANLINE, t.h_total - back - t.h_pulse, 1 - sync)
+    VS = 0x40000000
+    vs_pulse = 0 if t.v_sync_polarity else VS
+    vs_no = VS if t.v_sync_polarity else 0
+    pstart = t.v_active + t.v_front_porch
+    pend = pstart + t.v_pulse
+    st = [a_vb, b1, b2, c_vb]  # setup_dma_states_vblank() at the end of scanvideo_setup_with_timing
+    vsb, idx, line = vs_no, 0, 0
+    out = []
+    while len(out) < 4 * nlines:
+        out.append(st[idx] | vsb)
+        idx += 1
+        if idx >= 4:
+            idx = 0
+            line += 1
+            if line >= t.v_active:
+                if line >= t.v_total:
+                    line = 0
+                    st = [a, b1, b2, c]
+                elif line <= pend:
+                    if line == t.v_active:
+                        st = [a_vb, b1, b2, c_vb]
+                    elif line == pstart:
+                        vsb = vs_pulse
+                    elif line == pend:
+                        vsb = vs_no
+    return out
+
+
+def dpi_model(t, nlines):
+    """Per PIO tick (clk, hsync, vsync, den) from the timing struct and the program text: tick 0 is `pull`; each state
+    of `length` pixel clocks is 2*length ticks (out exec side 1, the exec'd instruction side 0, out x side 1, out pins
+    side 0, then (nop side 1, jmp side 0) x (length - 2)); the three pins change at the state's out pins (its 4th tick)."""
+    sync = 0 if t.h_sync_polarity else 1
+    back = t.h_total - t.h_front_porch - t.h_pulse - t.h_active
+    pstart = t.v_active + t.v_front_porch
+    pend = pstart + t.v_pulse
+    ticks = [(0, 0, 0, 0)]
+    pins = (0, 0, 0)
+    for L in range(nlines):
+        s = L % t.v_total
+        active = L >= t.v_total and s < t.v_active
+        vs = (0 if t.v_sync_polarity else 1) if pstart <= s < pend else (1 if t.v_sync_polarity else 0)
+        for length, hs, de in ((4, sync, 0), (t.h_pulse - 4, sync, 0), (back, 1 - sync, 0),
+                               (t.h_total - back - t.h_pulse, 1 - sync, 1 if active else 0)):
+            seq = [1, 0, 1, 0] + [1, 0] * (length - 2)
+            assert len(seq) == 2 * length
+            for k, clk in enumerate(seq):
+                if k == 3:
+                    pins = (hs, vs, de)
+                ticks.append((clk,) + pins)
+    return ticks
+
+
+@tp_test(ms=80)
+async def test_tp_pe_dpi_video_htiming(dut):
+    """pico_scanvideo_dpi timing.pio video_htiming (+ video_htiming_states as its data table), config of
+    setup_sm(): autopull 32 shift right, out pins 3 from the sync base (hsync 8, vsync 9, den 10), side-set clock pin 11,
+    divider video_clock_down_times_2/2 = 6 (5 MHz pixel clock), words and refill logic of scanvideo.c for 24 lines of a
+    16 x 8 / 64 / 24 back porch / 11-line mode. The four pins follow the cycle model (clock, hsync, vsync, den per tick);
+    line = 112 pixel clocks = 1344 cycles; hsync pulse 16 clocks; den rises after the 24-clock back porch and spans
+    active + front porch (72 clocks: the C state C is h_total - back porch - pulse); vsync pulse = 2 lines at lines
+    7 and 8 of each frame; the first frame has no den (dma_states start as vblank states, as in the C code)."""
+    link = await start(dut, sck_half=2, cs_high=2)
+    log = PadLog(dut)
+    t = DpiTiming
+    nlines = 24
+    pst, pw = pe_words("timing", "video_htiming_states")
+    states = pw
+    words = dpi_words(t, states, nlines)
+    down2 = 60_000_000 // t.clock_freq
+    assert t.clock_freq == 60_000_000 // down2 and down2 == 12
+    tick = down2 // 2
+
+    def fn(be, sim):
+        prog, p = pe_program("timing", "video_htiming", out_right=True, autopull=True, pull_thresh=0,
+                             clkdiv=(down2 // 2, (down2 & 1) << 7))
+        sm = start_pe(be, prog, p, out_base=8, out_count=3, sideset_base=11, pins_dir=(8, 9, 10, 11),
+                      entry=p["publicLabels"]["entry_point"])
+        sm.exec(states[3])  # clear irq 4 (scanvideo_timing_enable)
+        be._push_words(0, words[:4])
+        sm.active(1)
+        be._push_words(0, words[4:])
+        be.idle(2 * 2 * (4 * 12) * 0 + 4 * t.h_total * down2)
+        fl = be.chip.irq()
+        return fl
+
+    fl, be, sim = await run_thread(dut, link, fn, max_cycles=nlines * t.h_total * down2 + 20000)
+    assert be.chip._shadow[0x200] == (6 << 16), hex(be.chip._shadow[0x200])
+    end = sim.cycle()
+    wv = [Wave(log.pin(p), end) for p in (11, 8, 9, 10)]
+    model = dpi_model(t, nlines)
+    rises = rising(log.pin(11))
+    shift = rises[0]  # model tick 1 is the first clock-high tick
+    ntick = int((end - shift) / tick) - 4
+    bad = []
+    for k in range(1, min(ntick, len(model))):
+        c = shift + (k - 1) * tick + tick / 2
+        got = tuple(w.at(c) for w in wv)
+        if got != model[k]:
+            bad.append((k, got, model[k]))
+    assert not bad, (len(bad), bad[:6])
+    assert min(ntick, len(model)) > 22 * t.h_total * 2 - 100, ntick
+    # line period and pulse widths, from edges
+    hs = log.pin(8)
+    falls = [c for (c, v), (c0, v0) in zip(hs[1:], hs) if v == 0 and v0 == 1]
+    rs = rising(hs)
+    per = [b - a for a, b in zip(falls, falls[1:])]
+    assert all(p == t.h_total * down2 for p in per[:20]), per[:6]
+    assert all(r - f == t.h_pulse * down2 for f, r in zip(falls, rs[:])) or all(
+        r - f == t.h_pulse * down2 for f, r in zip(falls, [r for r in rs if r > falls[0]])), (falls[:3], rs[:3])
+    # IRQ flags: 0 (A of an active line), 1 (A of a vblank line) were both raised and never cleared by the program
+    assert fl & 0b11 == 0b11, bin(fl)
+    log.stop()
