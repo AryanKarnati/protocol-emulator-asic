@@ -15,16 +15,19 @@
 # page and origin with its JMP targets relocated, and the LCU registers of SM0 and SM1.
 
 import json
+import tempfile
 from pathlib import Path
 
 import cocotb
 from cocotb.triggers import ClockCycles, FallingEdge
 
 import can_node as cn
+import bus_models as bm
+import sigrok_check as sc
 import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sw" / "host"))
 import can as hc  # the host decoder: flags only (ST_CRC, ST_STUFF, ST_FORM), see NOTES
-from proto_common import ExtBit, enable, force, pull_rx, push_tx, start, load_program, configure_sm  # noqa: F401
+from proto_common import CLK_PERIOD_PS, ExtBit, enable, force, pull_rx, push_tx, start, load_program, configure_sm  # noqa: F401,E501
 from test import GATES, GL_SUBSET, O_EXT, sm  # noqa: F401
 
 PROGRAMS = Path(__file__).resolve().parent.parent / "programs" / "can_node"
@@ -344,12 +347,14 @@ async def chip_wait_on(dut, chip):
     chip["v"] = True
 
 
-async def chip_frame(dut, link, sc0, chip, bus, frame, budget=400_000):
+async def chip_frame(dut, link, sc0, chip, bus, frame, budget=400_000, go_marks=None):
     """The chip sends one frame: flush, push, go. Returns (report word, own stream or None).
     A report that is not whole (0xFFFFFFFF) means the chip lost arbitration or the frame failed, so
     no own stream is sent: None is returned at once and the winner is read with rx_frame."""
     await flush_tx(link, sc0)
     await chip_send_words(dut, link, tx_stream(frame))
+    if go_marks is not None:
+        go_marks.append(bus.n)  # the cycle the chip's go was written (its SOF follows at a fixed latency)
     rep = await report_word(dut, link, timeout_cycles=budget)
     if rep != 0xFFFFFFFF:
         return rep, None
@@ -614,9 +619,15 @@ async def test_can_rtr_loss_then_resend(dut):
 
 @can_test
 async def test_can_pin11_dominant_only_in_ack_slots(dut):
-    """Measured: with the chip receiving only (no own frame), the chip's TX pad (pin 11, uo_out[3])
-    is dominant only inside the ACK slots of the node's frames, and recessive otherwise. Each
-    ACK-slot window is one bit long; the dominant time per frame is at most about one bit."""
+    """With the chip receiving only (no own frame), the chip's TX pad (pin 11, uo_out[3]) is
+    dominant only inside the ACK slots of the node's frames, and each ACK is one dominant run.
+    Tolerance (derived from the resync rule, not measured): a receiver's phase is set by the last
+    edge of the frame, and the longest edge-free run before an ACK slot is six bit times (five equal
+    bits and a stuff bit, ISO 11898-1 bit stuffing), so with the oscillator tolerance of 1.58 percent
+    (the NOTES' figure, spec section 9) the ACK slot's edges are within 6 x 1.58 percent = 0.095 bit
+    of the nominal slot. The window is therefore 0.1 bit (12 cycles at 500 kbit/s) on each side of
+    the slot start, and the run must last one bit within the same 0.1 bit (+/- 2 x 12 cycles). A
+    0.2-bit-early ACK fails."""
     frames = [cn.Frame(0x100 + i, bytes([i, 255 - i])) for i in range(5)]
     node = cn.CanNode("tx", ack=False)
     link, sc0, chip, bus = await open_bus(dut, 500_000, [node])
@@ -634,18 +645,31 @@ async def test_can_pin11_dominant_only_in_ack_slots(dut):
     finally:
         bus.stop = True
     bit = CANBIT_CYC[500_000]
+    tol = bit // 10  # 0.1 bit = 12 cycles (the derivation above)
     windows = bus.ack_windows
     assert len(windows) >= len(frames), f"only {len(windows)} ACK slots seen"
-    outside = [d for d in bus.dom if not any(w <= d < w + 2 * bit for w in windows)]
-    assert outside == [], f"pin 11 dominant outside the ACK slots at cycles {outside[:10]}"
-    per_slot = {}
+    # runs of dominant pin 11 cycles
+    runs = []
     for d in bus.dom:
-        for w in windows:
-            if w <= d < w + 2 * bit:
-                per_slot[w] = per_slot.get(w, 0) + 1
-                break
-    worst = max(per_slot.values()) if per_slot else 0
-    assert worst <= 2 * bit, f"dominant for {worst} clk in one ACK slot (bit is {bit})"
+        if runs and d == runs[-1][1] + 1:
+            runs[-1][1] = d
+        else:
+            runs.append([d, d])
+    outside = [r for r in runs if not any(w - bit // 2 <= r[0] < w + bit + bit // 2 for w in windows)]
+    assert outside == [], f"pin 11 dominant outside the ACK slots (start, end): {outside[:10]}"
+    bad = []
+    for w in windows[:len(frames)]:
+        in_slot = [r for r in runs if w - bit // 2 <= r[0] < w + bit + bit // 2]
+        if len(in_slot) != 1:
+            bad.append((w, "no single dominant run", in_slot))
+            continue
+        start, end = in_slot[0]
+        length = end - start + 1
+        if not (w - tol <= start <= w + tol):
+            bad.append((w, f"ACK starts {start - w:+d} cycles from the slot start (tolerance +/-{tol})"))
+        if abs(length - bit) > 2 * tol:
+            bad.append((w, f"ACK lasts {length} cycles (bit is {bit}, tolerance +/-{2 * tol})"))
+    assert bad == [], f"ACK timing: {bad}"
 
 
 @can_test
@@ -682,3 +706,172 @@ async def test_can_node_start_offsets_never_corrupt_chip_frame(dut):
         results.append((off, rep, [d[1] for d in node.done]))
     dut._log.info(f"offset results (offset, report, node outcomes): {results}")
 
+
+def first_difference(a, b):
+    """Index of the first slot where two wire lists differ (their bits, stuff bits included)."""
+    for k, (x, y) in enumerate(zip(a, b)):
+        if x[0] != y[0]:
+            return k
+    return None
+
+
+async def arbitration_in_window(dut, bitrate, chip_frame_, node_frame, delta_cyc, sof_lat):
+    """One arbitration case: the node starts delta_cyc cycles before the chip's SOF (the chip's SOF is
+    at its go plus sof_lat, measured in the baseline). Returns the checks' inputs."""
+    bit = CANBIT_CYC[bitrate]
+    node = cn.CanNode("tx", ack=True)
+    node.hold = True  # the bus model starts the node when the test releases it
+    dut._log.info(f"arb: open bus at {bitrate}")
+    link, sc0, chip, bus = await open_bus(dut, bitrate, [node])
+    dut._log.info(f"arb: bus open, bus.n={bus.n}")
+    go_marks, trace0 = [], {}
+
+    async def arm():
+        while not go_marks:
+            await FallingEdge(dut.clk)
+        target = go_marks[0] + sof_lat - delta_cyc
+        while bus.n < target:
+            await FallingEdge(dut.clk)
+        trace0["at"] = len(bus.trace)
+        dut._log.info(f"arb: node released at cycle {bus.n}, go {go_marks[0]}")
+        node.hold = False  # the node's SOF starts on this cycle's bit grid
+
+    cocotb.start_soon(arm())
+    try:
+        node.send(node_frame)
+        dut._log.info(f"arb case: chip {chip_frame_.ident:#x} node {node_frame.ident:#x} delta {delta_cyc} cycles")
+        rep, own = await chip_frame(dut, link, sc0, chip, bus, chip_frame_, go_marks=go_marks)
+        dut._log.info(f"arb case: report {rep:#010x}")
+        win = None
+        if rep == 0xFFFFFFFF:
+            win = True
+        for _ in range(3 * CANBIT_CYC[bitrate] * 40):
+            await FallingEdge(dut.clk)
+            if node.idle and not node.queue:
+                break
+        rx = await rx_frame(dut, link, timeout_cycles=400_000) if win is not True else None
+    finally:
+        bus.stop = True
+    return {"rep": rep, "own": own, "win": win, "rx": rx, "node": node, "bus": bus, "go": go_marks[0],
+            "trace0": trace0.get("at"), "bit": bit}
+
+
+def sigrok_winner(bus, t0, n_bits, bitrate, frame):
+    """sigrok-cli's can decoder on the bus levels of the winner's slots (the trace's wired-AND bus, one
+    level per bit): identifier, DLC, data bytes and the ACK slot (the chip's ACK) must decode."""
+    cli = sc.find_cli()
+    assert cli is not None, "sigrok-cli not found (the sigrok check of the winner's frame needs it)"
+    bit_ps = CANBIT_CYC[bitrate] * CLK_PERIOD_PS
+    levels = [e[3] for e in bus.trace[t0:t0 + n_bits]]
+    wave = bm.Wave({"probe_can_bus": 1})
+    for t, v in cn.bus_changes(levels, bit_ps):
+        wave.at(t)
+        wave.set("probe_can_bus", v)
+    wave.end(len(levels) * bit_ps)
+    tmp = Path(tempfile.mkdtemp(prefix="can_arb_"))
+    try:
+        vcd, red = tmp / "w.vcd", tmp / "r.vcd"
+        bm.write_vcd(vcd, wave, wave.t, rename={"probe_can_bus": "probe_can_bus"})
+        opts = f"can_rx=probe_can_bus:nominal_bitrate={bitrate}"
+        assert sc.reduce_vcd(vcd, sc.probe_names(opts), red), "no probe in the VCD"
+        data = list(frame.data)
+        checks = [
+            ("id", [f"Identifier: {frame.ident} (0x{frame.ident:x})"]),
+            ("dlc", [f"Data length code: {len(data)}"]),
+            ("data", [f"Data byte {k}: 0x{v:02x}" for k, v in enumerate(data)]),
+            ("ack-slot", ["ACK slot: ACK"]),
+            ("warnings", []),
+        ]
+        for ann, want in checks:
+            got = sc.decode(cli, red, {"decoder": "can", "options": opts, "annotation": ann,
+                                       "expect": want})
+            assert got == [sc.want_text(v) for v in want], f"sigrok can {ann}: {got} want {want}"
+    finally:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _arb_checks(dut, case, chip_frame_, node_frame, bitrate, sof_lat, delta_cyc, log):
+    bit = case["bit"]
+    bus, node = case["bus"], case["node"]
+    go, t0 = case["go"], case["trace0"]
+    chip_w = cn.wire(chip_frame_)
+    node_w = cn.wire(node_frame)
+    L = first_difference(chip_w, node_w)
+    assert L is not None, "the two frames do not differ on the wire"
+    chip_slots = len(chip_w) - (len(cn.TAIL) - 1)  # SOF to the CRC delimiter, stuff bits included
+    # (1) the chip really drove SOF dominant on pin 11, at its latency after the go
+    sof = next((d for d in bus.dom if d >= go), None)
+    assert sof is not None and abs((sof - go) - sof_lat) <= 2, f"chip SOF at {sof} (go {go}, latency {sof_lat})"
+    # the node's SOF is delta_cyc before the chip's SOF on the bus grid
+    assert t0 is not None, "the node did not start"
+    lost = case["rep"] != 0xFFFFFFFF
+    if lost:
+        # (5) the report word: the slots left after the loss slot
+        want_word = chip_slots - 1 - L
+        assert case["rep"] == want_word, f"report {case['rep']} want {want_word} (loss slot {L} of {chip_slots})"
+        # (2) identifier bits matched up to the loss bit: the chip's pad is the chip's bit, for j < L
+        for j in range(L):
+            pad = bus.trace[t0 + j][2]
+            assert pad == chip_w[j][0], f"chip pin 11 at slot {j} is {pad}, its bit is {chip_w[j][0]}"
+        # (3) from the loss slot to the end of the winner's frame: recessive on pin 11, except the chip's
+        # own ACK in the winner's ACK slot (the chip is the receiver)
+        ack_j = len(node_w) - 9
+        for j in range(L, len(node_w) - 1):
+            pad = bus.trace[t0 + j][2]
+            want = 0 if j == ack_j else 1
+            assert pad == want, f"pin 11 at slot {j} after the loss is {pad}, want {want}"
+        # (4) the winner's frame decodes clean: the chip's RX stream, the node's own record, and sigrok's
+        # can decoder on the bus levels of the same slots
+        rx = case["rx"]
+        assert rx["ident"] == node_frame.ident and rx["crc_ok"] and rx["err"] == 0, f"winner {rx}"
+        assert case["node"].done == [(node_frame.ident, "ok")], f"node done {case['node'].done}"
+        sigrok_winner(bus, t0, len(node_w) + 10, bitrate, node_frame)
+        log.append(("loss", L, chip_slots, case["rep"], delta_cyc))
+    else:
+        log.append(("win", None, chip_slots, 0xFFFFFFFF, delta_cyc))
+    return log
+
+
+@can_test
+async def test_can_arbitration_loss_inside_the_sof_window(dut):
+    """Arbitration with the two SOFs inside the window (NOTES, the start rule): the node starts up to
+    19 cycles (500 kbit/s) or 64 cycles (125 kbit/s, 16 ticks of 4 cycles) before the chip's SOF, so
+    the chip's last idle check does not see it, and both nodes go on from the SOF. Cases: the chip
+    loses on a middle identifier bit, the chip loses on the RTR bit (same identifier, the chip sends
+    a remote frame and the node a data frame), and the chip wins. Asserted from the pins and the
+    chip's report: the SOF, the identifier bits up to the loss, pin 11 recessive from the loss to the
+    winner's end (except the chip's ACK), the winner's frame clean (chip RX and the node's record),
+    and the report word = the slots left after the loss slot, computed from the two frames with
+    stuffing. The sigrok can decode of the winner's frame is checked in test_bus_models."""
+    log = []
+    for bitrate, window, deltas in ((500_000, 19, (1, 10, 19)), (125_000, 64, (4, 32, 60))):
+        bit = CANBIT_CYC[bitrate]
+        # the baseline: the chip's go to its SOF, measured with the node idle
+        node0 = cn.CanNode("base", ack=True)
+        node0.hold = True
+        link, sc0, chip, bus = await open_bus(dut, bitrate, [node0])
+        gom = []
+        try:
+            await chip_frame(dut, link, sc0, chip, bus, cn.Frame(0x3A5, [0x3C]), go_marks=gom)
+        finally:
+            bus.stop = True
+        sof_lat = next(d for d in bus.dom if d >= gom[0]) - gom[0]
+        dut._log.info(f"{bitrate}: chip SOF latency {sof_lat} cycles after the go")
+        for delta in deltas:
+            assert delta <= window, "delta outside the window"
+            # middle-bit loss: chip 0x3A5 (wins nothing), node 0x380: differ at identifier bit 5 of 11
+            case = await arbitration_in_window(dut, bitrate, cn.Frame(0x3A5, [0x3C]),
+                                               cn.Frame(0x380, [0x7E]), delta, sof_lat)
+            _arb_checks(dut, case, cn.Frame(0x3A5, [0x3C]), cn.Frame(0x380, [0x7E]), bitrate, sof_lat, delta, log)
+            # RTR loss: same identifier, the chip sends a remote frame, the node a data frame
+            case = await arbitration_in_window(dut, bitrate, cn.Frame(0x2B1, [], rtr=True, dlc=2),
+                                               cn.Frame(0x2B1, [0x21, 0x43]), delta, sof_lat)
+            _arb_checks(dut, case, cn.Frame(0x2B1, [], rtr=True, dlc=2), cn.Frame(0x2B1, [0x21, 0x43]),
+                        bitrate, sof_lat, delta, log)
+            # win: the node's identifier is higher, so the chip's frame goes out whole
+            case = await arbitration_in_window(dut, bitrate, cn.Frame(0x100, [0x11]),
+                                               cn.Frame(0x200, [0x22]), delta, sof_lat)
+            assert case["rep"] == 0xFFFFFFFF, f"chip lost to a higher identifier: {case['rep']:08x}"
+            log.append(("win", None, None, 0xFFFFFFFF, delta))
+    dut._log.info(f"arbitration in window (kind, loss slot, chip slots, report, delta cycles): {log}")
