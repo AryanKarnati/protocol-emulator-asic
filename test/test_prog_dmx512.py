@@ -30,9 +30,13 @@ US = bm.US
 SLOT_US = 44  # 11 bits at 4 us
 PAD_AFTER_US = 1282.75  # the program holds DI high after the last slot (break to break >= 1204 us)
 BREAK_TX_MIN_US = 92  # E1.11 transmitter minimum for BREAK (from the program's NOTES)
-MAB_TX_MIN_US = 12  # E1.11 transmitter minimum for mark-after-break (from the program's NOTES)
+MAB_TX_MIN_US = 12  # E1.11 transmitter minimum for mark-after-break: 12 us. Secondary sources only
+# (OpenLighting DMX wiki and Microchip PIC DMX app note; the ESTA text was not reachable).
+BREAK_TO_BREAK_MAX_US = 1_000_000  # the upper bound: 1 s between the start of one break and the next
 BREAK_PROGRAM_US = 96.5  # the program's break (386 ticks of 250 ns)
-MAB_PROGRAM_US = 12.25  # the program's MAB (49 ticks)
+# REGRESSION ONLY (not a spec value): the program's MAB as measured on the pins, 12.5 us = 50 ticks, as
+# programs/dmx512/NOTES.md gives. The binding assertion is the spec minimum MAB_TX_MIN_US above.
+MAB_PROGRAM_US = 12.5
 
 
 # POLYGLOT_SLOW=1 registers the slow tests (dmx_slow_test): 512-channel and 511/512 back-to-back
@@ -160,7 +164,7 @@ async def wait_packet(dut, slots, extra_us=200):
 @dmx_test
 async def test_dmx_break_and_mab_transmitter_minimums(dut):
     """One short packet: the BREAK is at least 92 us and the MAB at least 12 us (E1.11 transmitter
-    minimums), and the program's own break and MAB times are 96.5 us and 12.25 us."""
+    minimums), and the program's own break and MAB times are 96.5 us and 12.5 us (regression value, measured on the pins)."""
     link, watch = await dmx_up(dut)
     try:
         await send(dut, link, [0x12, 0x34, 0xFF])
@@ -168,9 +172,10 @@ async def test_dmx_break_and_mab_transmitter_minimums(dut):
         pk = receive(watch, get_sim_time("ps"))
         assert len(pk) == 1, f"packets {pk}"
         assert pk[0]["break_us"] >= BREAK_TX_MIN_US, f"break {pk[0]['break_us']} us"
-        assert pk[0]["mab_us"] >= MAB_TX_MIN_US, f"MAB {pk[0]['mab_us']} us"
+        assert pk[0]["mab_us"] >= MAB_TX_MIN_US, f"MAB {pk[0]['mab_us']} us (spec minimum 12 us)"
+        dut._log.info(f"measured MAB {pk[0]['mab_us']:.3f} us (regression value {MAB_PROGRAM_US} us)")
         assert abs(pk[0]["break_us"] - BREAK_PROGRAM_US) <= 0.5, pk[0]
-        assert abs(pk[0]["mab_us"] - MAB_PROGRAM_US) <= 0.5, pk[0]
+        assert abs(pk[0]["mab_us"] - MAB_PROGRAM_US) <= 0.5, pk[0]  # regression vs the measured pin value
     finally:
         watch.stop = True
 
@@ -260,6 +265,7 @@ async def test_dmx_break_to_break_minimum_short_packets(dut):
         b2b = (brk[1] - brk[0]) / US
         dut._log.info(f"DMX break-to-break {b2b:.1f} us (packets of 4 slots, no host gap)")
         assert b2b >= BREAK_TO_BREAK_MIN_US, f"break-to-break {b2b:.1f} us, minimum {BREAK_TO_BREAK_MIN_US}"
+        assert b2b <= BREAK_TO_BREAK_MAX_US, f"break-to-break {b2b:.1f} us, maximum {BREAK_TO_BREAK_MAX_US}"
     finally:
         watch.stop = True
 
@@ -288,6 +294,13 @@ async def test_dmx_de_series_around_packets(dut):
         dut._log.info(f"DE level at each break start (cycles from first DI fall, DE): {brk_levels}")
         de_at = lambda t: [lv for tt, lv in watch.de if tt <= t][-1] if any(tt <= t for tt, _ in watch.de) else 0  # noqa: E731
         assert de_at(first_break) == 1, f"DE low at the first break: series {series[:12]}"
+        # DE must be high over every interval from the first break to the end of the last slot's last
+        # stop bit: the break, the MAB and every slot of every packet (a low during a stop bit fails)
+        brk = break_starts(watch)
+        t_end_last = brk[len(pk) - 1] + int((pk[-1]["break_us"] + pk[-1]["mab_us"]
+                                             + len(pk[-1]["slots"]) * SLOT_US) * US)
+        lows = [(rel(t), lv) for t, lv in watch.de if first_break <= t <= t_end_last and lv == 0]
+        assert not lows, f"DE low inside a packet (cycles from the first DI fall, DE): {lows[:8]}"
     finally:
         watch.stop = True
 
