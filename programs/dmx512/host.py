@@ -31,7 +31,9 @@ SET_PINS_3 = 0xE003  # set pins, 3: mark (DI high, DE high)
 
 SLOT_US = 44.0  # 11 bits x 4 us
 BREAK_US = 96.5  # 2 + 12 x 32 ticks of 250 ns in the program (E1.11 transmitter minimum 92 us)
-MAB_US = 12.25  # 48 ticks plus one pull tick (E1.11 transmitter minimum 12 us)
+MAB_US = 12.5  # 48 ticks plus two pull ticks (50 ticks) (E1.11 transmitter minimum 12 us)
+MARK_US = 1282.75  # DI high after the last slot, from the program: set x + 5 x 1026 ticks. Gives break to break >= 1.39 ms
+BREAK_TO_BREAK_MIN_US = 1204.0  # E1.11 transmitter minimum (secondary sources: OpenLighting wiki table, Microchip DMX app note)
 
 
 def packet_us(slots):
@@ -93,7 +95,12 @@ class Dmx512(object):
 
 
 
+def break_to_break_us(slots):
+    """Break to break of back-to-back packets: the packet plus the program's mark (more if the host is late)."""
+    return packet_us(slots) + MARK_US
+
+
 def refresh_interval_us(slots=513):
-    """The least refresh period: the packet time plus 60 us of mark between packets. For a full
-    universe this is 22.74 ms, so the refresh stays at or below 44 packets per second."""
-    return packet_us(slots) + 60.0
+    """The least refresh period: the packet time plus the program's mark. For a full universe this is
+    23.96 ms (41.7 packets per second, at or below 44)."""
+    return break_to_break_us(slots)

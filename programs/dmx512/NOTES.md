@@ -1,6 +1,6 @@
 # dmx512: DMX512-A transmitter (own program)
 
-Own program, not from pico-examples. One state machine (SM0), 18 words, page 0. It transmits one
+Own program, not from pico-examples. One state machine (SM0), 22 words, page 0. It transmits one
 DMX512 packet per host request: BREAK, mark-after-break, then the slots (start code and channels) at
 250 kbit/s, 8N2. The host streams the slot bytes through the TX FIFO and sets the refresh period.
 
@@ -9,7 +9,7 @@ DMX512 packet per host request: BREAK, mark-after-break, then the slots (start c
 ANSI E1.11 (DMX512-A) and its transmitter timing:
 - data format: 250 kbit/s, 8 data bits, 2 stop bits, start bit 0 (an 11-bit slot, 44 us);
 - BREAK: transmitter minimum 92 us; receiver minimum 88 us (the transmitter sends 96.5 us here);
-- MAB (mark after break): transmitter minimum 12 us; receiver minimum 8 us (the transmitter sends 12.25 us here);
+- MAB (mark after break): transmitter minimum 12 us; receiver minimum 8 us (the transmitter sends 12.5 us here);
 - sources: ANSI E1.11 timing table as tabulated in the Wikipedia DMX512 article (section Timing); the ESTA
   PDF at tsp.esta.org returned HTTP 403 to automated fetch, so the clause number is not cited;
 - start code 0x00, then up to 512 channels (the packet is up to 513 slots);
@@ -49,7 +49,7 @@ receive side is not used. Pins 8 and 9 are `uo_out` pins, so they do not collide
 | CLKDIV | `0x000F0000` | 15.0: one PIO tick = 250 ns (4 MHz), so one bit is 16 ticks = 4 us |
 | PINCTRL | `0x08100108` | SET count 2 base 8; OUT count 1 base 8 |
 | SHIFTCTRL | `0x00080000` | OUT right (LSB first), pull threshold 32, no autopull |
-| EXECCTRL | `0x00010100` | WRAP_BOTTOM 2 (the packet loop), WRAP_TOP 16 (the last instruction) |
+| EXECCTRL | `0x00015100` | WRAP_BOTTOM 2 (the packet loop), WRAP_TOP 21 (the last instruction) |
 
 ## Algorithm
 
@@ -59,7 +59,7 @@ The program's prologue sets DI and DE as outputs and idles DI high. Then the pac
 | --- | --- | --- |
 | count word | 2 | `pull block`, `out x, 32` (X = slots - 1) |
 | BREAK | 386 (96.5 us) | `set pins, 2` (DI low), `set y, 11`, loop 12 x 32 ticks |
-| MAB | 49 (12.25 us) | `set pins, 3 [31]`, `nop [15]`, then `pull block` (the first word) |
+| MAB | 50 (12.5 us) | `set pins, 3 [31]`, `nop [15]`, `pull block` (the first word), then the slot's `pull ifempty block`; DI falls with the start bit's `set pins, 2` |
 | slot | 176 (44 us) | `pull ifempty block`, start: `set pins, 2 [13]`, `set y, 7`; eight bits: `out pins, 1 [14]`, `jmp y--`; stop 1: `set pins, 3 [15]`; stop 2: `set pins, 3 [14]`, `jmp x--` |
 
 Each stop bit is 16 ticks. The `pull ifempty` is at the start of each slot, in the 16 ticks of the start
@@ -73,7 +73,15 @@ multiple of 4 it read the next packet's count word as data. Fixed; `test_back_to
 `test_back_to_back_511_then_512_channels` fail (a packet of 4 or 512 slots reads the next count word as data), and the other
 9 tests pass; with the fix all pass.)
 
-The MAB is 49 ticks: 48 in the mark instruction and `nop`, plus the `pull block` tick. The break is
+**Mark before the next break (break to break).** After the last slot, `set x, 4` and five passes of
+`set y, 31` + 32 x `jmp y-- [31]` + `jmp x--` hold DI high for 1 + 5 x 1026 = 5131 ticks (1282.75 us). Break to
+break of back-to-back packets is therefore `96.5 + 12.5 + 44 x slots + 1282.75` us: 1435 us for 2 slots, 1.39 ms or
+more for any packet, above the E1.11 transmitter minimum of 1204 us (at most 1 s; the mark before a break may be 0 to
+under 1 s). Without the pad, `send([a, b, c])` twice was 345 to 367 us break to break. Sources (secondary, ESTA text
+unreachable): the OpenLighting wiki DMX timing table and a Microchip PIC DMX application note table. A late host only
+lengthens the mark, which is legal. Receivers accept 1196 us.
+
+The MAB is 50 ticks: 48 in the mark instruction and `nop`, plus the `pull block` tick and the slot's `pull ifempty` tick. The break is
 386 ticks: the `set pins, 2`, the `set y`, and the 12 passes of 32 ticks.
 
 ## Host protocol
@@ -82,8 +90,8 @@ The MAB is 49 ticks: 48 in the mark instruction and `nop`, plus the `pull block`
   unused bytes of the last word are not sent (the packet ends at the count).
 - `send(channels)` takes 1 to 512 channels. Returns the slot count (channels + 1).
 - A full universe (512 channels, 513 slots) is 129 data words (128 of four slots, the last with one) plus the count word.
-  The packet is 96.5 + 12.25 + 513 x 44 = 22.68 ms. The host gives 60 us of mark between packets
-  (22.74 ms), so the refresh stays at or below 44 packets per second.
+  The packet is 96.5 + 12.5 + 513 x 44 = 22.68 ms. With the program's 1.283 ms mark the refresh is 23.96 ms,
+  41.7 packets per second, at or below 44 (`refresh_interval_us`, `break_to_break_us`).
 - The host's link rate: a word every 176 us. A word is 56 bits on the link (8 command + 16 address
   + 32 data), so the link needs at least 56 / 176 us = 318 kbit/s of SCK. The documented SCK is up to
   15 MHz (chip.md 6.6), which is 47 times that, so the link is not the limit. The TX FIFO (4 words)
@@ -97,16 +105,25 @@ The MAB is 49 ticks: 48 in the mark instruction and `nop`, plus the `pull block`
 From the pgsim VCD (`pad`, bits 8 and 9), in `test_prog_dmx512.py`:
 
 - break 96.5 us (asserted 92 to 97 us, the E1.11 transmitter minimum is 92 us);
-- MAB 12.25 us (asserted 12 to 12.5 us, the transmitter minimum is 12 us);
+- MAB 12.5 us (asserted exactly 12.5 us, 750 cycles; the transmitter minimum is 12 us). The checker measured the same;
+- slot timing from the VCD, asserted exactly: the start bit is 15 ticks (3.75 us, the slot's `pull ifempty` shares ticks with it), each data bit 16 ticks, the two stop bits together 33 ticks (8.25 us), so the slot pitch is 44.0 us (2640 cycles). A start-code slot of zeros is low for 2145 cycles and the mark before the next start bit is 495 cycles;
 - every slot's start bit is 0 and its stop bits are 1, and the eight data bits are LSB first; the
   decoder samples each bit at its centre;
 - a 512-channel universe (513 slots) decodes to the exact bytes that were sent (a seeded random
   universe);
-- the refresh interval is 22.74 ms for a full universe, at most 44 per second.
+- the refresh interval is 23.96 ms for a full universe, at most 44 per second;
+- break to break of two back-to-back packets of 1, 3, 4, 23, 24 and 512 channels is at least 1204 us (1.435 to 24 ms)
+  and the bytes decode exactly (`test_break_to_break_is_at_least_1204_us_for_back_to_back_packets`). Planted check: with the
+  program before this change (no pad) all six cases fail (the 1, 3, 4 and 23 channel cases on the 1204 us minimum itself, the
+  24 and 512 channel cases on the expected value), and the other tests pass except `test_back_to_back_packets_..._mod_4[3-4]`, whose
+  schedule assumes the pad.
 
 ## Limits
 
-- The BREAK is 96.5 us and the MAB 12.25 us. A break or MAB of more than the minimum is allowed, but no
+- The mark after a packet is fixed at 1282.75 us (the program does not shorten it for long packets). A host that needs a
+  shorter break to break is not supported: E1.11 forbids less than 1204 us.
+
+- The BREAK is 96.5 us and the MAB 12.5 us. A break or MAB of more than the minimum is allowed, but no
   maximum is checked here.
 - The count word sets the length exactly: no padding, unlike a DMX packet of fixed length.
 - DE is high for the whole program. A driver that needs DE low between packets needs another pin

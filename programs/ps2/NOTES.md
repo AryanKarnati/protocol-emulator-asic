@@ -154,3 +154,13 @@ pair and triple fits.
 - The program does not time the PC's 100 us inhibit: it reacts to CLK low at any length, once per bit.
 - No host-to-device inhibit (the device does not check CLK during the receive; the PC is the clock's other user).
 - Mouse (stream mode and the 3-byte reports) is host software: the program only moves frames.
+- **Late inhibit (measured by the independent checker).** The device looks at CLK once per bit, 30 us after the rise.
+  An inhibit that starts later in a high phase is seen at the next check, so the device keeps the start bit or a low
+  data bit on DATA until then. The checker's sweep (100 us inhibits starting 0 to 69 us after the rise) found DATA held
+  low during the inhibit for up to 80 us at bit 0, up to 55 us at bit 1, and 0 us at bits 5 to 9; the retransmit was
+  correct in every case. That is under the 100 us minimum inhibit, so DATA is released before a host can finish its
+  request to send (CLK low at least 100 us, then DATA low). A host that releases CLK in less than 100 us could still see
+  DATA low.
+- **Inhibit in the last 5 us before the 11th falling edge** (offsets 30 to 35 us after the 10th rise, at bit 10): no
+  retransmit. The host's own pull is then the 11th falling edge, so the frame is complete from the host's view and the
+  device, which finishes the frame, does not repeat it. Chapweske treats a transfer as finished after the 11th clock.
