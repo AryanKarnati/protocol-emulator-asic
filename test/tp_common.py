@@ -136,10 +136,12 @@ class TimedTransport(LinkTransport):
     def __init__(self, link, sim):
         super().__init__(link)
         self.sim = sim
+        self.xfers = []
 
     def xfer(self, data, timeout_us=None):
         r = super().xfer(data, timeout_us)
         self.sim.t_ps = _now()
+        self.xfers.append(self.sim.cycle())  # the cycle each host-link transfer ended
         return r
 
 
@@ -209,6 +211,7 @@ async def run_script(dut, link, kind, script, pinmap, *, max_cycles, sleep_scale
     be = ChipBackend(tr, sim, pinmap, sleep_scale=sleep_scale, freq_scale=freq_scale,
                      max_cycles=max_cycles, max_sleeps=max_sleeps, chunk=chunk)
     be.tail_until = tail_cycles
+    be.transport = tr
     extra = {"stdin_lines": stdin_lines, "after_install": after_install} if kind == "cp" else {}
     path = str(TP / script)
     res = await run_on_host(_thread_run, kind, path, be, extra)

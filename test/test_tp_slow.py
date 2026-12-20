@@ -26,6 +26,12 @@ async def test_tp_cp_blink_fast(dut):
     h = log.pin(0)
     rises = [c for (c, v), (c0, v0) in zip(h[1:], h) if v == 1 and v0 == 0]
     assert len(rises) == 1 and h[-1][1] == 1, h
+    # the first edge at the predicted cycle: the program is `pull; mov x, osr; set pins 1`, so the LED rises a few ticks after the
+    # TX word reaches the FIFO, i.e. right after the host link's last transfer (the script's write) ends
+    # the transfer that writes the word ends within a cycle or two of the word reaching the FIFO; the rise is right there
+    near = min(be.transport.xfers, key=lambda c: abs(c - rises[0]))
+    print("BLINK first rise", rises[0], "nearest host-link transfer end", near, "difference", rises[0] - near)
+    assert abs(rises[0] - near) <= 40, (rises[0], near)
     log.stop()
 
 
@@ -60,6 +66,9 @@ async def test_tp_cp_morse_fast(dut):
     h = log.pin(0)
     rises = [c for (c, v), (c0, v0) in zip(h[1:], h) if v == 1 and v0 == 0]
     assert h[-1][1] == 1 and len(rises) == 1, h
+    near = min(be.transport.xfers, key=lambda c: abs(c - rises[0]))
+    print("MORSE first rise", rises[0], "nearest host-link transfer end", near, "difference", rises[0] - near, [c for c in be.transport.xfers if 7000 < c < 10000])
+    assert abs(rises[0] - near) <= 400, (rises[0], near)  # 1 MHz PIO clock: a tick is 60 cycles, a few ticks after the word arrives
     log.stop()
 
 
