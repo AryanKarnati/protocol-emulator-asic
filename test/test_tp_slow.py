@@ -37,11 +37,13 @@ async def test_tp_cp_blink_real(dut):
     log = PadLog(dut)
     (ns, err), be, sim = await run_script(dut, link, "cp", CP + "pioasm_blink.py", {"LED": 0}, max_cycles=26_000_000)
     r = runs(log.pin(0), sim.cycle())
-    # r holds (level, start cycle, length); the pad is high (pulled up) before the SM starts (c = 0) and the last run is cut off
-    hi = [n for lv, c, n in r if lv == 1 and c > 0]
-    lo = [n for lv, c, n in r if lv == 0]
-    assert hi[0] == 12_000_003, hi
-    assert lo[0] == 12_000_004, lo
+    # r holds (level, start cycle, length). Before the SM starts the pad is high (pulled up, 7560 cycles) and then low (the init,
+    # 1453 cycles): only runs from the first rise after the SM start count. One full period: rise, high x + 3, fall, low x + 4, rise.
+    k = next(i for i, (lv, c, n) in enumerate(r) if lv == 1 and c > 0)
+    (_, c_rise, n_hi), (lv_lo, _, n_lo), (lv_hi2, c_rise2, _) = r[k], r[k + 1], r[k + 2]
+    assert n_hi == 12_000_003, r
+    assert lv_lo == 0 and n_lo == 12_000_004, r
+    assert lv_hi2 == 1 and c_rise2 - c_rise == 24_000_007, r
     log.stop()
 
 
@@ -72,6 +74,9 @@ async def test_tp_cp_morse_real(dut):
     r = runs(log.pin(0), sim.cycle())
     el = [(lv, n) for lv, c, n in r if n > 100000]
     assert [lv for lv, n in el[:2]] == [1, 0] and el[0][1] == 7_682_100 and el[1][1] == 7_682_100, el
+    # the third element starts on: a second rise exactly two elements after the first
+    el3 = [(lv, c, n) for lv, c, n in r if n > 100000]
+    assert el3[2][0] == 1 and el3[2][1] - el3[0][1] == 2 * 7_682_100, el3
     log.stop()
 
 
