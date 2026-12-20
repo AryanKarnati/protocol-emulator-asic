@@ -113,6 +113,27 @@ its pgsim register config at page 0. The host sequences follow the programs' NOT
 does not drive: JTAG pins 1 to 3 are set as outputs with the forced instruction 0xE087 (the host does
 this at init); SWD sets its own directions in each phase.
 
+**Block 7 sources (phase 2 part B).** The modules and what they check:
+- `test_prog_dmx512.py`: DMX512 transmitter (break, MAB, 44 us slots, mark between slots,
+  break-to-break from 1204 us to 1 s, DE level from reset release) and receiver. Slot counts 1, 3,
+  4, 23, 24 and 512 are run. The 1204 us minimum is from secondary sources only (OpenLighting wiki
+  DMX page, Microchip PIC DMX application note; ESTA E1.11 unreachable). Break 92 us, MAB 12 us and
+  slot 44 us are the same secondary sources.
+- `test_prog_can.py` and `can_node.py`: CAN 2.0A node on pin 11 and RX on pin 20, at 125 and 500
+  kbit/s. Frame layout and CRC checks use the ST_* flags of `sw/host/can.py`. Bosch CAN 2.0 and
+  ISO 11898-1 were not opened; topics only.
+- `test_prog_ps2.py`: PS/2 link layer (device frames, inhibit, request-to-send, ACK, replies, bad
+  parity). Timing is from the Chapweske page (fetched via WebFetch, verified). Command replies (0xFF,
+  0xEE, 0xFE) are from the standard keyboard command set, which that page does not cover.
+- `test_prog_swd.py`: FAULT write sends no data phase (host.py); header check flags a data phase.
+  ARM IHI 0031: landing page only.
+- `test_prog_jtag.py`: TCK period 6 x clkdiv, TDO delay 5 to 25 ns plus pad. IEEE 1149.1 not free;
+  topics only.
+- `test_prog_owire.py`: AN126 and DS18B20 timeouts (datasheet topics; not opened as PDFs).
+
+Unverified items are listed in the sources note above. A failing test stays failing (no expected
+failures) and is reported with stimulus and values.
+
 ## Host bridge and USB device tests (block 6, phase 2)
 
 - `host_bridge.py` runs the real host library (`sw/host/polyglot.py`, `usbdev.py`) unmodified
