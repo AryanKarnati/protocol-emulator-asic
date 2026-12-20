@@ -13,6 +13,7 @@
 #
 # The receiver samples DI on every change (an Edge trigger on uo_out), so its times are exact in ps.
 
+import os
 import random
 
 import cocotb
@@ -21,25 +22,39 @@ from cocotb.utils import get_sim_time
 
 import bus_models as bm
 from prog_load import install
-from proto_common import enable, pull_rx, push_tx, start  # noqa: F401
+from proto_common import enable, pull_rx, push_tx, start, txf  # noqa: F401
 from test import GATES, GL_SUBSET  # noqa: F401
 
 CYC_PS = 16666  # one clk cycle at 60 MHz, in ps (test.CLK_PERIOD_PS)
 US = bm.US
 SLOT_US = 44  # 11 bits at 4 us
+PAD_AFTER_US = 1282.75  # the program holds DI high after the last slot (break to break >= 1204 us)
 BREAK_TX_MIN_US = 92  # E1.11 transmitter minimum for BREAK (from the program's NOTES)
 MAB_TX_MIN_US = 12  # E1.11 transmitter minimum for mark-after-break (from the program's NOTES)
 BREAK_PROGRAM_US = 96.5  # the program's break (386 ticks of 250 ns)
 MAB_PROGRAM_US = 12.25  # the program's MAB (49 ticks)
 
 
-def dmx_test(fn):
-    """A test of this module. Under GATES=yes only the name in test.GL_SUBSET runs."""
-    return cocotb.test(
-        skip=GATES and fn.__name__ not in GL_SUBSET,
-        timeout_time=120_000_000,
-        timeout_unit="ns",
-    )(fn)
+# POLYGLOT_SLOW=1 registers the slow tests (dmx_slow_test): 512-channel and 511/512 back-to-back
+# packets, about 24 ms of simulated time each. Without it they are not registered at all (no skip).
+SLOW = os.environ.get("POLYGLOT_SLOW") == "1"
+
+
+def dmx_test(fn=None, *, sim_ms=15):
+    """A test of this module, with a simulated-time limit (sim_ms) so a stall fails instead of
+    running on. Under GATES=yes only the name in test.GL_SUBSET runs."""
+    def wrap(f):
+        return cocotb.test(
+            skip=GATES and f.__name__ not in GL_SUBSET,
+            timeout_time=sim_ms * 1_000_000,
+            timeout_unit="ns",
+        )(f)
+    return wrap(fn) if fn is not None else wrap
+
+
+def dmx_slow_test(fn):
+    """A slow test: registered only with POLYGLOT_SLOW=1 (the nightly job sets it)."""
+    return dmx_test(fn, sim_ms=150) if SLOW else fn
 
 
 def packet_words(channels):
@@ -106,10 +121,20 @@ async def dmx_up(dut):
     return link, watch
 
 
+FIFO_WAIT_CYCLES = 400_000  # about 7 ms: a FIFO that does not drain in this time is a stall
+
+
 async def send(dut, link, channels):
-    """Stream one packet's words through the TX FIFO (push_tx waits for room)."""
+    """Stream one packet's words through the TX FIFO. A full FIFO that does not drain within
+    FIFO_WAIT_CYCLES fails the test (proto_common.push_tx would wait forever)."""
     for w in packet_words(channels):
-        await push_tx(link, 0, w)
+        for _ in range(FIFO_WAIT_CYCLES):
+            if (await link.status()) & (1 << 4):
+                break
+            await ClockCycles(dut.clk, 1)
+        else:
+            raise AssertionError(f"TX FIFO stayed full for {FIFO_WAIT_CYCLES} cycles (program not draining)")
+        await link.write(txf(0), w)
 
 
 def receive(watch, t_end_ps):
@@ -173,21 +198,43 @@ async def test_dmx_start_code_and_short_universe(dut):
         watch.stop = True
 
 
-CHANNEL_COUNTS = [1, 2, 3, 4, 511, 512]  # slot counts with the start code: 2, 3, 4, 5, 512, 513
+CHANNEL_COUNTS = [1, 2, 3, 4]  # slot counts with the start code: 2, 3, 4, 5 (every residue mod 4)
 
 
 @dmx_test
 async def test_dmx_back_to_back_slot_counts_mod4(dut):
-    """Back-to-back packets (no host gap) with 1, 2, 3, 4, 511 and 512 channels: slot counts with the
-    start code 2, 3, 4, 5, 512, 513, covering every residue mod 4. Every packet decodes with its
-    exact slots, and each break and MAB meets the transmitter minimums."""
+    """Back-to-back packets (no host gap) with 1, 2, 3 and 4 channels: slot counts with the start code
+    2, 3, 4, 5, covering every residue mod 4. Every packet decodes with its exact slots, and each
+    break and MAB meets the transmitter minimums. The 511 and 512 channel cases are in
+    test_dmx_back_to_back_511_and_512 (slow)."""
     link, watch = await dmx_up(dut)
     try:
         rng = random.Random(0xB2B)
         payloads = [[rng.randrange(256) for _ in range(n)] for n in CHANNEL_COUNTS]
         for ch in payloads:
             await send(dut, link, ch)
-        total = sum(packet_us(len(ch) + 1) for ch in payloads)
+        total = sum(packet_us(len(ch) + 1) + PAD_AFTER_US for ch in payloads)  # each mark is padded
+        await ClockCycles(dut.clk, int((total + 200) * 1000 * 1000 / CYC_PS))
+        pk = receive(watch, get_sim_time("ps"))
+        assert len(pk) == len(payloads), f"packets {len(pk)}, want {len(payloads)}"
+        for k, (got, ch) in enumerate(zip(pk, payloads)):
+            assert got["slots"] == [0x00] + ch, f"packet {k} ({len(ch)} channels): slots differ"
+            assert got["break_us"] >= BREAK_TX_MIN_US and got["mab_us"] >= MAB_TX_MIN_US, (k, got)
+    finally:
+        watch.stop = True
+
+
+@dmx_slow_test
+async def test_dmx_back_to_back_511_and_512(dut):
+    """Back-to-back full packets: 511 and 512 channels (slot counts with the start code 512 and 513,
+    residues 0 and 1 mod 4). About 50 ms of simulated time, so this is a slow test."""
+    link, watch = await dmx_up(dut)
+    try:
+        rng = random.Random(0xB2C)
+        payloads = [[rng.randrange(256) for _ in range(n)] for n in (511, 512)]
+        for ch in payloads:
+            await send(dut, link, ch)
+        total = sum(packet_us(len(ch) + 1) + PAD_AFTER_US for ch in payloads)  # each mark is padded
         await ClockCycles(dut.clk, int((total + 200) * 1000 * 1000 / CYC_PS))
         pk = receive(watch, get_sim_time("ps"))
         assert len(pk) == len(payloads), f"packets {len(pk)}, want {len(payloads)}"
@@ -201,9 +248,8 @@ async def test_dmx_back_to_back_slot_counts_mod4(dut):
 @dmx_test
 async def test_dmx_break_to_break_minimum_short_packets(dut):
     """Two 4-slot packets sent back to back: the break-to-break time must be at least 1204 us
-    (E1.11 transmitter). A short packet followed straight by the next is about 285 us of packet
-    plus the host's mark, so this is expected to fail until the program pads the packet; it is a
-    real failing test, not an expected failure. The stimulus and the measured time are logged."""
+    (E1.11 transmitter). The program pads the mark after the last slot (1282.75 us), so a short
+    packet is at least 1204 us from the next break. The measured time is logged."""
     link, watch = await dmx_up(dut)
     try:
         await send(dut, link, [0x11, 0x22, 0x33])
@@ -246,7 +292,7 @@ async def test_dmx_de_series_around_packets(dut):
         watch.stop = True
 
 
-@dmx_test
+@dmx_slow_test
 async def test_dmx_full_universe_512_channels(dut):
     """A full universe (512 channels, 513 slots) with a seeded random payload, streamed through the
     TX FIFO. The receiver reads every slot exactly (no framing error on the 44 us grid, so no mark
