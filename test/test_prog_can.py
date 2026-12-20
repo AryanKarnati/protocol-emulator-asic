@@ -27,8 +27,9 @@ import sigrok_check as sc
 import sys as _sys
 _sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sw" / "host"))
 import can as hc  # the host decoder: flags only (ST_CRC, ST_STUFF, ST_FORM), see NOTES
+from host_bridge import LinkTransport, run_on_host
 from proto_common import CLK_PERIOD_PS, ExtBit, enable, force, pull_rx, push_tx, start, load_program, configure_sm  # noqa: F401,E501
-from test import GATES, GL_SUBSET, O_EXT, sm  # noqa: F401
+from test import GATES, GL_SUBSET, O_CLKDIV, O_EXECCTRL, O_EXT, O_PINCTRL, O_SHIFTCTRL, sm  # noqa: F401
 
 PROGRAMS = Path(__file__).resolve().parent.parent / "programs" / "can_node"
 PIN_TX, PIN_RX, PIN_TXING = 11, 20, 9
@@ -109,38 +110,31 @@ async def setup_sm(link, n, prog, offset, clkdiv_int, *, jmp_pin, pinctrl, shift
     await force(link, n, offset + prog.get("entry", 0))  # JMP ALWAYS to the entry (opcode 0)
 
 
+CAN_PIO = {n: PROGRAMS / f"{n}.json" for n in ("can_tx", "can_rx", "can_ack")}  # the pgasm JSON, as sw/host/test uses
+
+
+def _host_can_start(transport, bitrate):
+    """Runs in the bridge thread: the product's CanNode (sw/host/can.py) on the chip, its start() does
+    the three SM setups, the LCU writes and the activation. Returns the node's divider."""
+    import polyglot as pg
+
+    chip = pg.Chip(transport)
+    node = hc.CanNode(chip, str(CAN_PIO["can_tx"]), str(CAN_PIO["can_rx"]), str(CAN_PIO["can_ack"]),
+                      bitrate=bitrate)
+    node.start()
+    return node.div
+
+
 async def can_up(dut, bitrate=500_000):
-    """Load and start the three SMs as CanNode.start() does. Returns (link, div, chip, sc0)."""
+    """Start the chip's three SMs with the product's CanNode.start() over the host bridge (the setup
+    of sw/host/can.py, not a copy of it). Returns (link, div, chip, sc0), sc0 being SM0's SHIFTCTRL."""
     link = await start(dut)
     dut.can_loop.value = 1
     ExtBit(dut, "ext_ui", 4).value = 1  # the model's node is recessive (through the shadow)
-    div = (CLOCK // bitrate) // 120
-    tx, rx, ack = load_prog("can_tx"), load_prog("can_rx"), load_prog("can_ack")
-    # SM0: OUT base 11 (count 1), SET base 9 (count 1), IN base 20; autopull; OUT right; IN right.
-    pc0 = put(put(put(put(put(0, PINCTRL["OUT_BASE"], PIN_TX), PINCTRL["SET_BASE"], PIN_TXING),
-                  PINCTRL["IN_BASE"], PIN_RX), PINCTRL["OUT_COUNT"], 1), PINCTRL["SET_COUNT"], 1)
-    sc0 = put(0x000C0000, SHIFT["AUTOPULL"], 1)
-    await setup_sm(link, 0, tx, tx["origin"], div, jmp_pin=PIN_TX, pinctrl=pc0, shift=sc0)
-    # SM1: IN base 26 (ERR, IDLE); jmp pin TXING; IN left; autopush; RX FIFO joined.
-    pc1 = put(0, PINCTRL["IN_BASE"], 26)
-    sc1 = put(put(put(0x000C0000, SHIFT["IN_SHIFTDIR"], 0), SHIFT["AUTOPUSH"], 1), SHIFT["FJOIN_RX"], 1)
-    await setup_sm(link, 1, rx, rx["origin"], div, jmp_pin=PIN_TXING, pinctrl=pc1, shift=sc1)
-    # SM2: OUT base 11 (count 1).
-    pc2 = put(put(0, PINCTRL["OUT_BASE"], PIN_TX), PINCTRL["OUT_COUNT"], 1)
-    await setup_sm(link, 2, ack, ack["origin"], div, jmp_pin=0, pinctrl=pc2, shift=0x000C0000)
-    # LCU registers: SM0 from the TX program; SM1 from the RX program with the bit period set.
-    lcu_tx = tx["lcu"]
-    await link.write(sm(0, O_LCU_CFG), lcu_tx["LCU_CFG"] & 0xFFFFFF)
-    await link.write(sm(0, O_LCU_POLY), lcu_tx["LCU_POLY"])
-    await link.write(sm(0, O_LCU_RXCFG), lcu_tx["LCU_RXCFG"])
-    lcu_rx = rx["lcu"]
-    rxcfg = (lcu_rx["LCU_RXCFG"] & ~(0xFFFFF << 8)) | ((1920 * div) << 8)
-    await link.write(sm(1, O_LCU_CFG), lcu_rx["LCU_CFG"] & 0xFFFFFF)
-    await link.write(sm(1, O_LCU_POLY), lcu_rx["LCU_POLY"])
-    await link.write(sm(1, O_LCU_RXCFG), rxcfg)
-    await enable(link, 0b111)
-    await ClockCycles(dut.clk, _SETUP_SETTLE)
+    div = await run_on_host(_host_can_start, LinkTransport(link), bitrate)
+    _, (sc0,) = await link.read(sm(0, 0x08))
     chip = {"v": False}
+    await ClockCycles(dut.clk, _SETUP_SETTLE)
     return link, div, chip, sc0
 
 
@@ -827,7 +821,30 @@ def _arb_checks(dut, case, chip_frame_, node_frame, bitrate, sof_lat, delta_cyc,
         assert rx["ident"] == node_frame.ident and rx["crc_ok"] and rx["err"] == 0, f"winner {rx}"
         assert case["node"].done == [(node_frame.ident, "ok")], f"node done {case['node'].done}"
         sigrok_winner(bus, t0, len(node_w) + 10, bitrate, node_frame)
-        log.append(("loss", L, chip_slots, case["rep"], delta_cyc))
+        # (6) the release: the loser drives no dominant in any bit after the bit it lost. In cycles on pin
+        # 11 (the chip's drive): the dominant run from the loss bit's sample point, and no dominant cycle
+        # from the start of bit L+1 to the winner's last bit, except the chip's own ACK bit.
+        half = bit // 2
+        dset = set(bus.dom)
+        c_loss = bus.trace[t0 + L][0]
+        run = 0
+        while (c_loss + 1 + run) in dset:
+            run += 1
+        start_next = c_loss - half + bit
+        ack_lo = bus.trace[t0 + ack_j][0] - half
+        end = bus.trace[t0 + len(node_w) - 1][0] + half
+        after = [c - c_loss for c in bus.dom if c_loss < c < end]
+        dut._log.info(f"release: lost bit {L} sampled at cycle {c_loss}; dominant run after the sample {run} cycles; "
+                      f"dominant cycles after the sample (relative): {after[:8]} ({len(after)} in all); "
+                      f"winner ends at +{end - c_loss}")
+        # the chip's ACK slot may start up to the ACK tolerance (bit // 10) early and last up to 6 cycles
+        # more than a bit (the ACK window test, NOTES: 120 +/- 6 cycles, plus the grid skew of the two nodes)
+        tol = bit // 10
+        bad = [c for c in bus.dom if start_next <= c < end and not (ack_lo - tol <= c < ack_lo + bit + tol)]
+        assert not bad, (f"chip drove dominant after its lost bit {L}: {len(bad)} cycles, first at "
+                         f"{bad[0]} (bit L+1 starts at {start_next}, the winner ends at {end})")
+        case["release_run"] = run
+        log.append(("loss", L, chip_slots, case["rep"], delta_cyc, case["release_run"]))
     else:
         log.append(("win", None, chip_slots, 0xFFFFFFFF, delta_cyc))
     return log
@@ -875,3 +892,72 @@ async def test_can_arbitration_loss_inside_the_sof_window(dut):
             assert case["rep"] == 0xFFFFFFFF, f"chip lost to a higher identifier: {case['rep']:08x}"
             log.append(("win", None, None, 0xFFFFFFFF, delta))
     dut._log.info(f"arbitration in window (kind, loss slot, chip slots, report, delta cycles): {log}")
+
+
+# The register fields the test reads back (RP2040 PIO layout, as proto_common and test.py use them).
+EXEC_SIDE_EN, EXEC_SIDE_PINDIR = (30, 1), (29, 1)
+SHIFT_OUT_SHIFTDIR, SHIFT_PULL_THRESH, SHIFT_PUSH_THRESH = (19, 1), (25, 5), (20, 5)
+SHIFT_FJOIN_RX_BIT = (31, 1)
+
+
+def _field(value, spec):
+    pos, width = spec
+    return (value >> pos) & ((1 << width) - 1)
+
+
+async def _read_sm(link, n):
+    """(CLKDIV, EXECCTRL, SHIFTCTRL, PINCTRL) of SM n, read back over the link."""
+    out = []
+    for off in (O_CLKDIV, O_EXECCTRL, O_SHIFTCTRL, O_PINCTRL):
+        _, (w,) = await link.read(sm(n, off))
+        out.append(w)
+    return out
+
+
+@can_test
+async def test_can_host_setup_registers_match_can_py(dut):
+    """After the product's CanNode.start() the SM registers hold what sw/host/can.py's init calls ask
+    for (lines 228 to 233 of that file), field by field:
+      SM0 (TX): CLKDIV the divider; EXECCTRL JMP_PIN 20 (the bus, PIN_RX), side-set off, wrap top and
+        bottom from can_tx; SHIFTCTRL out right (1), in left (0), autopull, pull threshold 32, no autopush;
+        PINCTRL OUT_BASE 11 (count 1), SET_BASE 9 (count 1), IN_BASE 11 (its own TX level).
+      SM1 (RX): CLKDIV the divider; EXECCTRL JMP_PIN 9 (TXING); SHIFTCTRL in right (0), autopush, push
+        threshold 32, FJOIN_RX; PINCTRL IN_BASE 26.
+      SM2 (ACK): CLKDIV the divider; PINCTRL OUT_BASE 11 (count 1).
+    The expected values are written here from the init arguments, not read from the program."""
+    link, div, chip, sc0 = await can_up(dut)
+    want_clkdiv = (div << 16)  # INT field; FRAC 0
+    tx = load_prog("can_tx")
+    sm0 = await _read_sm(link, 0)
+    assert sm0[0] == want_clkdiv, f"SM0 CLKDIV {sm0[0]:08x} want {want_clkdiv:08x}"
+    ex = sm0[1]
+    assert _field(ex, EXEC_JMP) == PIN_RX, f"SM0 JMP_PIN {_field(ex, EXEC_JMP)}, want {PIN_RX} (the bus)"
+    assert _field(ex, EXEC_SIDE_EN) == 0 and _field(ex, EXEC_SIDE_PINDIR) == 0, "SM0 side-set"
+    assert _field(ex, EXEC_WRAP_TOP) == tx["wrap"], f"SM0 wrap top {_field(ex, EXEC_WRAP_TOP)} want {tx['wrap']}"
+    assert _field(ex, EXEC_WRAP_BOTTOM) == tx["wrap_target"], "SM0 wrap bottom"
+    sc = sm0[2]
+    assert _field(sc, SHIFT_OUT_SHIFTDIR) == 1, "SM0 OUT shift right"
+    # can.py gives no in_shiftdir for SM0 (the library default is None: not written), so the reset
+    # value stands: IN shift right (1). SM0 IN is only pin reads into ISR.
+    assert _field(sc, SHIFT["IN_SHIFTDIR"]) == 1, "SM0 IN shift direction is the reset value (right)"
+    assert _field(sc, SHIFT["AUTOPULL"]) == 1 and _field(sc, SHIFT["AUTOPUSH"]) == 0, "SM0 autopull/push"
+    assert _field(sc, SHIFT_PULL_THRESH) in (0, 32), f"SM0 pull threshold {_field(sc, SHIFT_PULL_THRESH)}"
+    pc = sm0[3]
+    assert _field(pc, PINCTRL["OUT_BASE"]) == PIN_TX and _field(pc, PINCTRL["OUT_COUNT"]) == 1, "SM0 OUT"
+    assert _field(pc, PINCTRL["SET_BASE"]) == PIN_TXING and _field(pc, PINCTRL["SET_COUNT"]) == 1, "SM0 SET"
+    assert _field(pc, PINCTRL["IN_BASE"]) == PIN_TX, f"SM0 IN_BASE {_field(pc, PINCTRL['IN_BASE'])}, want 11"
+    sm1 = await _read_sm(link, 1)
+    assert sm1[0] == want_clkdiv, "SM1 CLKDIV"
+    assert _field(sm1[1], EXEC_JMP) == PIN_TXING, f"SM1 JMP_PIN {_field(sm1[1], EXEC_JMP)}, want 9"
+    sc1 = sm1[2]
+    assert _field(sc1, SHIFT["IN_SHIFTDIR"]) == 0 and _field(sc1, SHIFT["AUTOPUSH"]) == 1, "SM1 in/autopush"
+    assert _field(sc1, SHIFT_PUSH_THRESH) in (0, 32), "SM1 push threshold"
+    assert _field(sc1, SHIFT_FJOIN_RX_BIT) == 1, "SM1 FJOIN_RX"
+    assert _field(sm1[3], PINCTRL["IN_BASE"]) == 26, f"SM1 IN_BASE {_field(sm1[3], PINCTRL['IN_BASE'])}, want 26"
+    sm2 = await _read_sm(link, 2)
+    assert sm2[0] == want_clkdiv, "SM2 CLKDIV"
+    assert _field(sm2[3], PINCTRL["OUT_BASE"]) == PIN_TX and _field(sm2[3], PINCTRL["OUT_COUNT"]) == 1, "SM2 OUT"
+    dut._log.info(f"SM0 EXECCTRL {sm0[1]:08x} SHIFTCTRL {sm0[2]:08x} PINCTRL {sm0[3]:08x}; "
+                  f"SM1 EXECCTRL {sm1[1]:08x} SHIFTCTRL {sm1[2]:08x} PINCTRL {sm1[3]:08x}; "
+                  f"SM2 PINCTRL {sm2[3]:08x}")
+
