@@ -487,6 +487,39 @@ class ModelRules(unittest.TestCase):
             self.assertEqual(bits[6], 0, "stop")
             self.assertEqual(bits[7], 1, "park")
 
+    def test_intermission_after_a_good_frame_is_three_bits(self):
+        # ISO 11898-1: after the EOF of a frame that was received without error, the node has 3
+        # intermission bits before it is idle (the error path is checked above; this is the frame path).
+        rx = cn.CanNode("rx", ack=False)
+        body = cn.body_bits(0x321, [0x0F])
+        wire = [t[0] for t in cn.stuff(body, cn.field_kinds(1))] + [t[0] for t in cn.TAIL]
+        for b in wire:
+            rx.drive()
+            rx.sample(b)
+        self.assertEqual(rx.received, [(0x321, [0x0F])], "the frame is received")
+        counts = {}
+        for _ in range(64):
+            p = rx.phase
+            if p == cn.IDLE:
+                break
+            d = rx.drive()
+            rx.sample(d)
+            counts[p] = counts.get(p, 0) + 1
+        self.assertEqual(rx.phase, cn.IDLE, "the node reaches idle")
+        self.assertEqual(counts.get(cn.INTER), 3, "intermission length after a frame")
+
+    def test_swd_host_request_parity_is_checked(self):
+        # ADIv5: the request's parity bit is even over APnDP, RnW, A[2], A[3]. A request with the
+        # parity bit flipped is a protocol error in the model (the chip's header is wrong).
+        good = bm.SwdPhy()
+        good._request(bm.swd_request_bits(0, 1, 0x4))
+        self.assertEqual([e for e in good.errors if "bad request" in e], [], "good parity is no error")
+        bad_bits = bm.swd_request_bits(0, 1, 0x4)
+        bad_bits[5] ^= 1
+        bad = bm.SwdPhy()
+        bad._request(bad_bits)
+        self.assertTrue(any("bad request" in e for e in bad.errors), "flipped parity is an error")
+
     def test_jtag_tap_table_matches_ieee_1149_1(self):
         # IEEE 1149.1 state diagram, the next state for TMS = 0 and TMS = 1 from each of the 16 states
         table = {
