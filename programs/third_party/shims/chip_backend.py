@@ -325,7 +325,7 @@ def _make_cp_class(be):
         @property
         def frequency(self):
             div = be.chip._shadow.get(0x200 + 0x40 * self.id, 0x00010000)
-            return CHIP_HZ * 256.0 / (div >> 8)
+            return int(round(CHIP_HZ * 256.0 / (div >> 8)))  # CircuitPython: an int
 
         @frequency.setter
         def frequency(self, f):

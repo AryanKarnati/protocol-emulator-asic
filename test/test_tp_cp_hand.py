@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Block 7 ruling 5, third-party programs: the three Adafruit examples that need libraries outside the three pinned
+# trees (7seg_fader: ulab and asyncio-driven; neopixel_bg: adafruit_pixelbuf; pulsegroup: ulab, adafruit_ticks,
+# adafruit_motor). The script is NOT run. The assembly text is cut out of the vendored file, byte for byte, and
+# assembled by the vendored adafruit_pioasm; the StateMachine arguments and data are written by hand from the
+# script's own constructor and arithmetic. Rows are labelled "program unchanged; script not run".
+import array
+import re
+import struct
+
+import cocotb
+
+import tp_common as tp
+from tp_common import PadLog, run_thread, runs, start, tp_test, Wave, HZ, ws2812_frames
+from proto_common import ext_reset
+
+EX = tp.TP / "Adafruit_CircuitPython_PIOASM" / "examples"
+
+
+def program_text(fname, start_pat):
+    """The triple-quoted assembly string that follows start_pat in the vendored script (byte for byte)."""
+    src = open(EX / fname).read()
+    i = src.index(start_pat)
+    j = src.index('"""', i) + 3
+    k = src.index('"""', j)
+    return src[j:k]
+
+
+def run_window(be, cycles):
+    """Keep servicing background writes for `cycles`; the run's cycle budget ends it."""
+    from chip_backend import Stop
+    try:
+        be.sleep(cycles / HZ)
+    except Stop:
+        pass
+
+
+def sm_for(be, text, **kw):
+    import cp_shim
+    cp_shim.install(be)
+    import adafruit_pioasm
+    import rp2pio
+    prog = adafruit_pioasm.Program(text)
+    return rp2pio.StateMachine(prog.assembled, **prog.pio_kwargs, **kw), prog
+
+
+@tp_test(ms=40)
+async def test_tp_cp_neopixel_bg(dut):
+    """pioasm_neopixel_bg.py (program unchanged; script not run: needs adafruit_pixelbuf). Hand config from the script's
+    constructor: no autopull, shift left, pull threshold 32, side-set pin 8, 12.8 MHz. Data as its _transmit() sends
+    it: header (bit_count - 1, packed '>L' and byte-swapped by background_write(swap=True)), the pixel bytes (GRB order),
+    padding, trailer 3840. Three pixels. The pin carries 72 bits with the script's timing comment (0: 4 of 16 ticks high,
+    1: 9 of 16), decoded as GRB: 0a0000, 000a00, 00000a; then the long low (trailer)."""
+    link = await start(dut, sck_half=2, cs_high=2)
+    log = PadLog(dut)
+    text = program_text("pioasm_neopixel_bg.py", "_program = Program(")
+
+    def fn(be, sim):
+        sm, prog = sm_for(be, text, auto_pull=False, first_sideset_pin=8, out_shift_right=False,
+                          pull_threshold=32, frequency=12_800_000)
+        n, bpp = 3, 3
+        byte_count = bpp * n
+        bit_count = byte_count * 8
+        padding = -byte_count % 4
+        header = struct.pack(">L", bit_count - 1)
+        trailer = b"\0" * padding + struct.pack(">L", 3840)
+        pixels = bytes([0x0A, 0, 0, 0, 0x0A, 0, 0, 0, 0x0A])  # G R B per pixel
+        buf = header + pixels + trailer
+        sm.background_write(memoryview(bytearray(buf)).cast("I"), swap=True)
+        run_window(be, 26000)
+        return None
+
+    _, be, sim = await run_thread(dut, link, fn, max_cycles=30000, pinmap={8: 8})
+    assert be.chip._shadow[0x200] == (4 << 16) | (0xB0 << 8), hex(be.chip._shadow[0x200])
+    end = sim.cycle()
+    h = log.pin(8)
+    tick = HZ / 12.8e6
+    r = [x for x in runs(h, end) if x[0] == 1]
+    hi = [n for _, _, n in r][:72]
+    assert len(hi) == 72, len(hi)
+    assert all(abs(n - (9 * tick if n > 30 else 4 * tick)) <= 1.2 for n in hi), hi[:8]
+    fr = ws2812_frames(h, end, thr_cycles=30, reset_cycles=3000)
+    assert fr and len(fr[0]) >= 72, [len(f) for f in fr]
+    bits = fr[0][:72]
+    got = [int("".join(map(str, bits[24 * k:24 * k + 24])), 2) for k in range(3)]
+    assert got == [0x0A0000, 0x000A00, 0x00000A], [hex(g) for g in got]
+    sg = tp.sigrok_decode({"din": h}, end + 4000, "rgb_led_ws281x", "din=din", "rgb")
+    if sg is not None:
+        # sigrok's WS281x decoder reads the stream as G R B
+        assert sg[:3] == ["#000a00", "#0a0000", "#00000a"], sg[:3]
+    log.stop()
+
+
+@tp_test(ms=40)
+async def test_tp_cp_pulsegroup(dut):
+    """pioasm_pulsegroup.py (program unchanged; script not run: needs ulab, adafruit_ticks, adafruit_motor). Hand config
+    from PulseGroup.__init__: autopull 32, 2 output pins from pin 0, frequency round((1 + maxval) * 3 / period) with
+    maxval 255 and period 0.5 ms (the script's defaults are 65535 and 20 ms, 1.2 M cycles per period) = 1.536 MHz
+    (CLKDIV 39.0625). Stream as PulseGroup.update() builds it for two items (value 64 phase 0; value 128 phase 64), looped.
+    Expected from the script's own arithmetic: one count unit = 3 PIO ticks = 117.19 cycles; pin 0 high for turn_on..turn_off
+    = 64 units, pin 1 high for 128 units starting at unit 64."""
+    link = await start(dut, sck_half=2, cs_high=2)
+    log = PadLog(dut)
+    text = program_text("pioasm_pulsegroup.py", "_program = adafruit_pioasm.Program(")
+    maxval = 255
+    items = [(64, 0), (128, 64)]  # (value, phase)
+    changes = {0: [0, 0]}
+    for idx, (value, phase) in enumerate(items):
+        mask = 1 << idx
+        turn_on = phase % maxval
+        turn_off = (value + phase) % maxval
+        changes.setdefault(turn_on, [0, 0])[0] |= mask
+        if turn_off < turn_on:
+            changes[0][0] |= mask
+        changes.setdefault(turn_off, [0, 0])[1] |= mask
+    seq, old, value = [], 0, 0
+    for time, (on, off) in sorted(changes.items()):
+        if time != 0:
+            seq.append(time - old - 1)
+        old = time
+        value = (value | on) & ~off
+        seq.append(value)
+    seq.append(maxval - old)
+    buf = array.array("I", seq)
+
+    def fn(be, sim):
+        import cp_shim
+        sm, prog = sm_for(be, text, frequency=round((1 + maxval) * 3 / 0.0005), first_out_pin=0,
+                          out_pin_count=2, auto_pull=True, pull_threshold=32)
+        sm.background_write(loop=buf)
+        run_window(be, 110000)
+
+    _, be, sim = await run_thread(dut, link, fn, max_cycles=120000, pinmap={0: 0, 1: 1})
+    assert be.chip._shadow[0x200] == (39 << 16) | (0x10 << 8), hex(be.chip._shadow[0x200])
+    end = sim.cycle()
+    unit = 3 * 39.0625
+    r0 = [(c, n) for lv, c, n in runs(log.pin(0), end) if lv == 1]
+    r1 = [(c, n) for lv, c, n in runs(log.pin(1), end) if lv == 1]
+    assert len(r0) >= 3 and len(r1) >= 3, (r0, r1)
+    assert all(abs(n - 64 * unit) <= 4 for _, n in r0[2:5]), [n for _, n in r0[:5]]  # the first periods carry host refill jitter
+    assert all(abs(n - 128 * unit) <= 4 for _, n in r1[1:4]), [n for _, n in r1[:5]]
+    per = [b[0] - a[0] for a, b in zip(r0[2:5], r0[3:6])]
+    assert all(abs(p - 256 * unit) <= 4 for p in per), per  # period = (maxval + 1) units
+    off = r1[1][0] - r0[1][0]
+    assert abs((off % (256 * unit)) - 64 * unit) <= 4 or abs(((r1[1][0] - r0[2][0]) % (256 * unit)) - 64 * unit) <= 4, off
+    log.stop()
+
+
+@tp_test(ms=60)
+async def test_tp_cp_7seg_fader(dut):
+    """pioasm_7seg_fader.py (program unchanged; script not run: needs ulab and asyncio-driven LedFader). The program is
+    _pio_source.format(n=14); hand config from LedFader.__init__: autopull 32 is overridden by pull_threshold 14 with
+    auto_pull, 14 output pins from pin 0 (the script's pins 9..22 do not fit the chip's 15 outputs), frequency 125 MHz as written
+    (the chip clamps to 60 MHz, CLKDIV 1). Stream: LedFader's [cathode|anode, cathode, level] triples for two LEDs
+    plus the closing triple [0, 0, max_count - total]; the delay words are multiplied by 40 only so the host link keeps
+    ahead of the SM (the program is not changed). Expected from the program: each triple writes pindirs = word0, then
+    pins = word1; checked on the 8 bidirectional pads: output enable == word0 bits and the driven levels == word1."""
+    link = await start(dut, sck_half=2, cs_high=2)
+    ext_reset(dut, ui=0, uio=0xFF)
+    log = PadLog(dut)
+    src = program_text("pioasm_7seg_fader.py", "_pio_source = ")
+    text = src.format(n=14)
+    COM1, COM2 = 1 << 7, 1 << 10
+    SEGA, SEGB = 1 << 8, 1 << 12
+    # LedFader with cathode_weights (SEGA, SEGB) and anode_weights (COM1,): the script's own index arithmetic
+    cath, anod = [SEGA, SEGB], [COM1]
+    levels = [40, 24]
+    stream = []
+    total = len(cath) * len(anod)
+    for i, v in enumerate(levels):
+        c, r = i % len(cath), i // len(cath)
+        stream += [cath[c] | anod[r], cath[c], v]
+        total = total - 1 + v if i == 0 else total - 1 + v
+    max_count = 64 * len(levels)
+    stream += [0, 0, max_count - (sum(levels))]
+    scaled = [w * 40 if k % 3 == 2 else w for k, w in enumerate(stream)]
+    buf = array.array("I", scaled)
+
+    def fn(be, sim):
+        sm, prog = sm_for(be, text, frequency=125_000_000, first_out_pin=0, out_pin_count=14,
+                          auto_pull=True, pull_threshold=14)
+        sm.background_write(loop=buf)
+        run_window(be, 100000)
+
+    _, be, sim = await run_thread(dut, link, fn, max_cycles=110000, pinmap={k: k for k in range(14)})
+    assert be.chip._shadow[0x200] == (1 << 16), hex(be.chip._shadow[0x200])
+    rows = [(t, uo, uio, oe) for (t, uo, uio, oe) in log.rows]
+    # stable states: a row held for >= 30 cycles
+    stable = []
+    for a, b in zip(rows, rows[1:]):
+        if (b[0] - a[0]) / tp.CLK_PERIOD_PS >= 30:
+            stable.append((a[3] & 0xFF, a[2] & 0xFF, a[1] & 0x3F))
+    want = []
+    for k in range(0, len(stream), 3):
+        w0, w1 = stream[k], stream[k + 1]
+        want.append((w0 & 0xFF, ((w1 & w0) | (~w0)) & 0xFF, (w1 >> 8) & 0x3F))
+    # the settled states of the three triples (the intermediate states, after `mov pins, null` or the pindirs write,
+    # last while the SM waits for the host to refill the FIFO and are not part of the stream)
+    dd = [x for i, x in enumerate(stable) if i == 0 or x != stable[i - 1]]
+    keep = [x for x in dd if x in want]
+    i0 = next((i for i in range(len(keep)) if keep[i] == want[0]), None)
+    assert i0 is not None, (dd[:14], want)
+    seq = keep[i0:i0 + 6]
+    cyc = [want[j % len(want)] for j in range(len(seq))]
+    assert len(seq) >= 6 and seq == cyc, (seq, cyc)
+    # the output enables follow word0 on the 8 bidirectional pads: pindirs 0xFF..0 ramp seen once at start (mov pins
+    # null / the first pindirs write of 14 bits) is the program's own: pindirs = word0 for each triple
+    log.stop()
