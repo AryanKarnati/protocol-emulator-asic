@@ -36,12 +36,16 @@ unchanged and still pass their own tests; this node does not use them.
 | Signal | Pin | Pad | Notes |
 | --- | --- | --- | --- |
 | TX (`out`, `mov pins`) | 11 | uo_out[3] | As block 5. SM0 and SM2 drive it. |
-| RX (`wait gpio`, LCU `rx_pin`, `in pins`) | 20 | ui_in[4] | As block 5. |
+| RX (`wait gpio`, LCU `rx_pin`, SM0's `jmp pin`) | 20 | ui_in[4] | As block 5. SM0's JMP_PIN is this pin, the bus. |
 | TXING | 9 | uo_out[1] | Internal flag: SM0 sets it while it is sending, SM1 reads it with JMP_PIN. It is a pad: do not connect anything to it, or read it as a "transmitting" LED. |
 | ERR, IDLE (read only) | 26, 27 | virtual LCU pins | SM1 reads them: `in pins` from IN_BASE 26 and `wait 1 gpio 27`. |
 
-There is no adjacent TX and RX pair on the chip (pin 15 is MISO), so I kept the block 5 pins. Pin 11
-is read back by SM0 through JMP_PIN (the output pins 8 to 15 read back what they drive).
+There is no adjacent TX and RX pair on the chip (pin 15 is MISO), so I kept the block 5 pins. SM0
+reads its own TX level back with `in pins, 1` from IN_BASE 11 (the output pins 8 to 15 read back what
+they drive), and reads the bus with `jmp pin`, JMP_PIN 20. `sw/host/can.py` sets SM0 up this way
+(`in_base=PIN_TX`, `jmp_pin=PIN_RX`). With the two swapped, arbitration still resolves, because the
+compare is symmetric, but the idle check before SOF reads pin 11 instead of the bus, and the
+"sent dominant, read recessive" bit-error branch becomes the arbitration branch.
 
 ### Before the program starts: pin 11 is dominant (the board hazard)
 
@@ -86,8 +90,8 @@ in the program are in ticks). Per slot:
 
 1. tick 0: `out pins, 1` sends the next bit (or a stuff bit, when the LCU has one due: a coded OUT
    then does not shift the OSR).
-2. tick 90 (75 percent of the bit): `in pins, 1` reads the bus into the ISR; it is compared with
-   what SM0 is sending (the pin 11 read back, with JMP_PIN).
+2. tick 90 (75 percent of the bit): `in pins, 1` reads back what SM0 is sending (pin 11, IN_BASE 11)
+   into the ISR and then Y, and `jmp pin` reads the bus (JMP_PIN 20). The two are compared.
 3. If they differ, SM0 releases the bus (`mov pins, ~null`), reports and stops. Otherwise the next
    slot.
 
