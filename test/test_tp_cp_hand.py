@@ -163,14 +163,16 @@ async def test_tp_cp_pulsegroup(dut):
 
 @tp_test(ms=700, slow=True)
 async def test_tp_cp_pulsegroup_real(dut):
-    """Three periods of pioasm_pulsegroup.py at the script's defaults: rise to rise of pin 0 is 65536 units = 1 200 000 cycles
-    (the script's period of 20 ms), the pulse widths stay 64 and 128 units from the second period on."""
+    """Three periods of pioasm_pulsegroup.py at the script's defaults: rise to rise of pin 0 is 65536 units = 1 199 616 cycles
+    (the script's 20 ms = 1 200 000 cycles, to the 8-bit divider fraction), the pulse widths stay 64 and 128 units from the second period on."""
     log, end = await _pulsegroup(dut, 2_700_000)
     unit = 3 * (60e6 / 9830400)
     r0 = [(c, n) for lv, c, n in runs(log.pin(0), end) if lv == 1 and c > 0]
     assert len(r0) >= 3, r0
     # the first period carries the host's word latency (see the fast test); the later ones are the program's own
-    assert abs((r0[2][0] - r0[1][0]) - 1_200_000) <= 20, r0
+    # 60 MHz / 9 830 400 = 6.103515625 is not an 8-bit fraction: the neighbours are 6 + 26/256 and 6 + 27/256, so a period of
+    # 65536 units is 3 x 65536 x 6.1015625 = 1 199 616 or 3 x 65536 x 6.10546875 = 1 200 384 cycles (the script's 1 200 000 +- 0.03%)
+    assert (r0[2][0] - r0[1][0]) in (1_199_616, 1_200_384), r0
     assert all(abs(n - 64 * unit) <= 8 for _, n in r0[1:3]), r0
     r1 = [(c, n) for lv, c, n in runs(log.pin(1), end) if lv == 1 and c > 0]
     assert all(abs(n - 128 * unit) <= 8 for _, n in r1[:3]), r1
