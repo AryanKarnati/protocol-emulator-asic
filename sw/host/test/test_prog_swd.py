@@ -28,15 +28,18 @@ def _stepper(t, tgt, log):
             chip_drv = (uio_oe >> SWDIO_BIT) & 1
             bit = (uio_out >> SWDIO_BIT) & 1
             if clk != state["clk"]:
-                if clk == 0:  # falling edge: the target drives the next bit (or releases)
+                if clk == 0:  # falling edge: the target drives the next bit (or holds, or releases)
                     drive = tgt.falling()
                     log.append(("fall", drive))
-                    level = 0xFF if drive != 0 else 0xFF & ~(1 << SWDIO_BIT)
-                    t.ext(0, level)
                 else:  # rising edge: the chip's bit is sampled
                     log.append(("rise", state["n"]))
                     tgt.rising(chip_drv, bit)
+                # the pad level the target presents: low when it drives 0; a driven 1 or a release is high
+                # (the pull-up), and the contention check below uses tgt.drive, not the level
+                t.ext(0, 0xFF & ~(1 << SWDIO_BIT) if tgt.drive == 0 else 0xFF)
                 state["clk"] = clk
+            if chip_drv and tgt.drive is not None:  # both drive SWDIO in this cycle
+                tgt.contention.append(state["n"])
     return run_clocks
 
 
@@ -124,6 +127,75 @@ def test_wait_write_sends_no_data_phase_and_no_stray_request():
         assert s.read(0, 0x0)[0] == OK  # the next transaction is a clean read
     finally:
         t.close()
+
+
+def _traffic(s, tgt):
+    """DPIDR, a write and read-back, WAIT and FAULT on a read and on a write, and a parity-1 read."""
+    s.read_dpidr()
+    s.write(0, 0x4, 0x50000000)
+    s.read(0, 0x4)
+    for nack in (WAIT, FAULT):
+        tgt.nack = nack
+        s.read(0, 0x0)
+        tgt.nack = nack
+        s.write(0, 0x8, 0x1)
+    tgt.regs[8] = 0x00000001  # odd number of ones: the read parity bit is 1, the case that used to collide
+    s.read(0, 0x8)
+    tgt.regs[8] = 0x80000001  # parity bit 0
+    s.read(0, 0x8)
+
+
+@needs_pgsim
+@pytest.mark.parametrize("clkdiv", [2.0, 3.0])
+def test_host_and_target_never_drive_swdio_together(clkdiv):
+    """S1: the target holds its last bit (ACK[2] or the read parity) until the turnaround clock's rising edge
+    (silicon), and the host drives only after that clock. In no cycle do both drive SWDIO."""
+    tgt = SwdTarget()
+    t, s = _host(tgt, clkdiv)
+    try:
+        _traffic(s, tgt)
+        assert [e for e in tgt.log if e[0] == "read"][-1][3] == 0x80000001
+        assert tgt.contention == [], tgt.contention[:10]
+    finally:
+        t.close()
+
+
+@needs_pgsim
+def test_turnaround_check_has_teeth_old_host_collides():
+    """The old host drove SWDIO during the turnaround clock (a 1-bit write phase). The same target and check must
+    see contention on it, or the check above proves nothing."""
+    class OldHost(SWD.Swd):
+        def _turnaround(self):
+            self._write_phase(1, 0)
+
+    tgt = SwdTarget()
+    t, chip = make_chip(num_sms=3, imem_depth=64)
+    s = OldHost(chip, clkdiv=2.0, run_clocks=_stepper(t, tgt, []))
+    try:
+        s.read_dpidr()
+        s.read(0, 0x0)
+        assert len(tgt.contention) >= 2
+    finally:
+        t.close()
+
+
+@needs_pgsim
+def test_target_holds_last_bit_until_turnaround_rising_edge():
+    """The model itself: after the ACK[2] bit (or the read parity) it is still driven in the turnaround clock's low
+    phase, and released at that clock's rising edge."""
+    tgt = SwdTarget()
+    tgt.regs[0] = 0x2BA01477
+    tgt.swd = True
+    tgt._start([1, 0, 1, 0, 0, 1, 0, 1])  # DPIDR read request
+    tgt.rising(True, 0)  # the turnaround before the ACK
+    seen = []
+    for _ in range(3 + 33):  # ACK and data + parity
+        tgt.falling()
+        tgt.rising(False, 0)
+    assert tgt.drive is not None  # the last bit is still driven after its rising edge
+    assert tgt.falling() is not None  # held through the turnaround clock's falling edge
+    tgt.rising(False, 0)  # turnaround rising edge
+    assert tgt.drive is None
 
 
 @needs_pgsim

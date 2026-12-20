@@ -69,16 +69,20 @@ Each SWCLK period is 4 ticks (one tick is clkdiv cycles): low for 2 ticks, high 
 - Read phase: `set pindirs, 1` (release), then per bit SWCLK low (1 tick), `in pins, 1` on the rising edge
   (the target changes SWDIO after the falling edge), one tick high. The first bit ends at RX bit 0 after
   the host shifts right by 32 - count.
-- Turnaround: the host runs a 1-bit read phase (release) or a 1-bit write phase (drive, value 0).
+- Turnaround: always a 1-bit read phase (SWDIO released, the RX word discarded). A target holds its last bit (ACK[2],
+  or the read parity) until the rising edge of the turnaround clock, so the host must not drive during that clock
+  (checker finding S1: the old host drove a 0 in the low half of it, about 4 cycles of contention whenever the held
+  bit was 1). The host drives only in the next phase, 9 ticks or more (18 cycles, 300 ns at clkdiv 2) after that rising
+  edge. CMSIS-DAP SW_DP.c does the same: clock the turnaround with SWDIO an input, then enable the output.
 
 ## Host protocol
 
 - `line_reset()`: 56 host bits of 1 (32 + 24), then 2 zeros; the target treats 50 ones as a reset.
 - `jtag_to_swd()`: 16 host bits, 0xE79E LSB first.
 - `read(apndp, addr)`: request, turnaround (read 1), ACK (read 3), if OK: data (read 32) and parity (read 1),
-  then turnaround (write 1). Non-OK ACK: no data phase; the host turns the bus back. A parity mismatch
+  then a released turnaround clock. Non-OK ACK: no data phase; the host turns the bus back. A parity mismatch
   raises `ParityError`.
-- `write(apndp, addr, value)`: request, turnaround, ACK, turnaround (write 1). Only after an OK ACK: data
+- `write(apndp, addr, value)`: request, turnaround, ACK, released turnaround clock. Only after an OK ACK: data
   (write 32), parity (write 1). After WAIT or FAULT the host stops after its turnaround: no data phase
   (CMSIS-DAP SW_DP.c clocks the dummy data phase only when its `data_phase` setting is on, and that setting is
   what ORUNDETECT selects in ADIv5; see Sources).
@@ -93,9 +97,13 @@ From the closed loop with the target model (`test_prog_swd.py`):
 - DPIDR read and write-then-read-back (CTRL/STAT) return exact values;
 - SWCLK in-phase period is 4 x clkdiv cycles (8 at clkdiv 2, 48 at clkdiv 12; the shortest period is the
   in-phase one, and at least 80% of the periods are in-phase; gaps between phases are longer);
-- WAIT and FAULT ACKs are returned; no data phase for WAIT (the host turns the bus back); a FAULT write
+- WAIT and FAULT ACKs are returned; no data phase for WAIT (one released turnaround clock); a FAULT write
   is not stored;
 - a wrong data parity from the target raises `ParityError`;
+- the target model holds ACK[2] or the read parity until the turnaround clock's rising edge, and in no cycle do the host
+  and the target both drive SWDIO (`test_host_and_target_never_drive_swdio_together`, clkdiv 2 and 3, with OK, WAIT and
+  FAULT reads and writes and a parity-1 read); the same check on the old host (a driven turnaround clock) sees
+  contention, so the check has teeth (`test_turnaround_check_has_teeth_old_host_collides`);
 - request bytes match the examples above (0xA5 for DPIDR read, 0xA9 for CTRL/STAT write).
 
 ## Limits

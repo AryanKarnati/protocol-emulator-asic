@@ -31,11 +31,15 @@ class SwdTarget(object):
         self.req = None
         self.pending = (None, None)
         self.log = []  # (op, addr, ack, value) per transaction
+        self.drive = None  # what the target drives on SWDIO now: None (released), 0 or 1 (push-pull)
+        self.contention = []  # cycles in which the chip and the target both drove SWDIO
 
     def rising(self, chip_drives, bit):
         """SWCLK rising edge: the chip's SWDIO value is sampled here."""
         if self.sched:
             kind = self.sched.pop(0)
+            if kind != "T":  # as silicon does: the last driven bit (ACK[2] or the read parity) is held
+                self.drive = None  # through the turnaround clock's low phase and released at its rising edge
             if kind == "H":
                 self.hbits.append(bit)
             if not self.sched:
@@ -61,12 +65,14 @@ class SwdTarget(object):
             self._start(req)
 
     def falling(self):
-        """SWCLK falling edge: returns the bit to drive for the next rising edge, or None to release."""
+        """SWCLK falling edge: the target drives the next bit for the coming rising edge. During the turnaround
+        clock ('H' first) it keeps the last bit; it is released in rising(). Returns what is driven now."""
         if self.sched and self.sched[0] == "T":
-            v = self.tbits[self.ti]
+            self.drive = self.tbits[self.ti]
             self.ti += 1
-            return v
-        return None
+        elif not (self.sched and self.sched[0] == "H" and self.drive is not None):
+            self.drive = None
+        return self.drive
 
     def _start(self, b):
         if b[0] != 1 or b[6] != 0 or b[7] != 1 or (b[1] + b[2] + b[3] + b[4]) & 1 != b[5]:
