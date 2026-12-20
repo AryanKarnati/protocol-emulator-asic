@@ -345,10 +345,14 @@ async def chip_wait_on(dut, chip):
 
 
 async def chip_frame(dut, link, sc0, chip, bus, frame, budget=400_000):
-    """The chip sends one frame: flush, push, go. Returns (report word, own stream or None)."""
+    """The chip sends one frame: flush, push, go. Returns (report word, own stream or None).
+    A report that is not whole (0xFFFFFFFF) means the chip lost arbitration or the frame failed, so
+    no own stream is sent: None is returned at once and the winner is read with rx_frame."""
     await flush_tx(link, sc0)
     await chip_send_words(dut, link, tx_stream(frame))
     rep = await report_word(dut, link, timeout_cycles=budget)
+    if rep != 0xFFFFFFFF:
+        return rep, None
     # the chip's own stream is the one with its identifier; the others are stashed for rx_frame
     while True:
         f = await read_stream(dut, link, timeout_cycles=budget)
@@ -392,11 +396,15 @@ async def test_can_chip_sends_dlc0_to_8_and_remote_acked(dut):
     assert (0x2A5, "rtr", 3) in node.received, node.received
 
 
-def dump_trace(dut, bus, k):
-    """Log the first k bits of the bus trace: clk, the node drives, pin 11 and the bus at the sample
-    point (the first bits of the arbitration show who drove dominant and who released)."""
-    lines = [f"{n} drives={list(dr)} pin11={p11} bus={b}" for n, dr, p11, b in bus.trace[:k]]
-    dut._log.info("BUS TRACE (first %d bits):\n%s" % (min(k, len(bus.trace)), "\n".join(lines)))
+def dump_trace(dut, bus, k, start=None):
+    """Log k bits of the bus trace from index start (default: the last k bits): clk, the node drives,
+    pin 11 and the bus at the sample point."""
+    if start is None:
+        start = max(0, len(bus.trace) - k)
+    part = bus.trace[start:start + k]
+    lines = [f"{n} drives={list(dr)} pin11={p11} bus={b}" for n, dr, p11, b in part]
+    dut._log.info("BUS TRACE (%d bits from trace index %d of %d):\n%s"
+                  % (len(part), start, len(bus.trace), "\n".join(lines)))
 
 
 async def open_bus(dut, bitrate, nodes):
@@ -549,6 +557,7 @@ async def test_can_arbitration_won_and_lost_same_sof(dut):
     the node's 0x100, the chip reports the loss, receives the winner, and sends its frame again."""
     node = cn.CanNode("tx", ack=True)
     link, sc0, chip, bus = await open_bus(dut, 500_000, [node])
+    mark_b = None  # trace index where part (b) starts
     try:
         node.hold = True  # joins the chip's SOF (same bit)
         node.send(cn.Frame(0x200, [0x22]))
@@ -566,6 +575,7 @@ async def test_can_arbitration_won_and_lost_same_sof(dut):
         node.done.clear()
         node.events.clear()
         # (b) the chip loses: the node's 0x100 is the winner
+        mark_b = len(bus.trace)
         node.hold = True
         node.send(cn.Frame(0x100, [0x33]))
         rep, own = await chip_frame(dut, link, sc0, chip, bus, cn.Frame(0x200, [0x44]))
@@ -576,7 +586,10 @@ async def test_can_arbitration_won_and_lost_same_sof(dut):
         assert rep == 0xFFFFFFFF and own["ident"] == 0x200, f"(b) chip resend: report {rep:08x} {own}"
     finally:
         bus.stop = True
-        dump_trace(dut, bus, 45)
+        if mark_b is not None:
+            dump_trace(dut, bus, 60, start=mark_b)  # the bits of part (b), from its start
+        else:
+            dump_trace(dut, bus, 60)  # failure in part (a): the bits before the failure
 
 
 @can_test
