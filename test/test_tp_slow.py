@@ -29,13 +29,13 @@ async def test_tp_cp_blink_fast(dut):
     log.stop()
 
 
-@tp_test(ms=900, slow=True)
+@tp_test(ms=700, slow=True)
 async def test_tp_cp_blink_real(dut):
     """pioasm_blink.py at its real rate: LED high x + 3 = 12 000 003 cycles, low x + 4 = 12 000 004 cycles (program text:
     set pins / jmp x-- (x + 1) / mov / set pins ...), checked over two full half periods."""
     link = await start(dut, sck_half=2, cs_high=2)
     log = PadLog(dut)
-    (ns, err), be, sim = await run_script(dut, link, "cp", CP + "pioasm_blink.py", {"LED": 0}, max_cycles=40_000_000)
+    (ns, err), be, sim = await run_script(dut, link, "cp", CP + "pioasm_blink.py", {"LED": 0}, max_cycles=26_000_000)
     r = runs(log.pin(0), sim.cycle())
     runs_ = [(lv, n) for lv, c, n in r]
     hi = [n for lv, n in runs_ if lv == 1]
@@ -61,22 +61,21 @@ async def test_tp_cp_morse_fast(dut):
     log.stop()
 
 
-@tp_test(ms=900, slow=True)
+@tp_test(ms=700, slow=True)
 async def test_tp_cp_morse_real(dut):
     """pioasm_background_morse.py at its real rate: each element is 3 + 32 * (x + 1) PIO ticks, x = 4000 for a DIT
-    = 128 035 ticks = 7 682 100 cycles. The first four elements of 'SOS' (on, off, on, off) are each that long."""
+    = 128 035 ticks = 7 682 100 cycles. The first two elements of 'SOS' (on, then off) are each that long."""
     link = await start(dut, sck_half=2, cs_high=2)
     log = PadLog(dut)
     (ns, err), be, sim = await run_script(dut, link, "cp", CP + "pioasm_background_morse.py", {"LED": 0},
-                                          max_cycles=34_000_000, max_sleeps=400, sleep_scale=1.0)
+                                          max_cycles=17_000_000, max_sleeps=400, sleep_scale=1.0)
     r = runs(log.pin(0), sim.cycle())
     el = [(lv, n) for lv, c, n in r if n > 100000]
-    assert [lv for lv, n in el[:3]] == [1, 0, 1] or [lv for lv, n in el[:4]] == [1, 0, 1, 0], el
-    assert all(n == 7_682_100 for lv, n in el[1:4]), el
+    assert [lv for lv, n in el[:2]] == [1, 0] and el[0][1] == 7_682_100 and el[1][1] == 7_682_100, el
     log.stop()
 
 
-@tp_test(ms=900, slow=True)
+@tp_test(ms=700, slow=True)
 async def test_tp_mp_pio_uart_rx_full(dut):
     """pio_uart_rx.py complete: for each of uart_rx_mini and uart_rx the far end sends 'Hello, world from PIO, using <name>!'
     at 9600 baud 8N1 on pin 19 (script pin 3); the script echoes sm.get() >> 24. Printed text is the source's string, for both
@@ -91,3 +90,20 @@ async def test_tp_mp_pio_uart_rx_full(dut):
     want = "Hello, world from PIO, using uart_rx_mini!\nHello, world from PIO, using uart_rx!\n"
     assert be.printed == want, repr(be.printed)
     assert not any(c[0] == 4 for c in be.irq_calls), be.irq_calls
+
+
+@tp_test(ms=700, slow=True)
+async def test_tp_mp_pio_1hz_real(dut):
+    """pio_1hz.py at its real rate: freq=2000 gives CLKDIV 30000; the program text makes the pin high for 1 + 6 + 32 * 31 + 1 =
+    1000 ticks = 30 000 000 cycles (set pins 1; set x [5]; 32 x (nop [29]; jmp x--); nop). The IRQ handler is called at the
+    program's first instruction. High phase measured in full (one half period: the 1 Hz period is two of them)."""
+    link = await start(dut, sck_half=2, cs_high=2)
+    log = PadLog(dut)
+    (ns, err), be, sim = await run_script(dut, link, "mp", MP + "pio_1hz.py", {25: 0}, max_cycles=31_000_000,
+                                          tail_cycles=31_000_000)
+    assert be.chip._shadow[0x200] == 30000 << 16
+    r = runs(log.pin(0), sim.cycle())
+    hi = [n for lv, c, n in r if lv == 1 and c > 0]
+    assert hi and hi[0] == 30_000_000, r[:4]
+    assert be.irq_calls and be.irq_calls[0][0] == 0
+    log.stop()

@@ -14,7 +14,11 @@ for f in src/common/pico_scanvideo/scanvideo.pio src/rp2_common/pico_audio_i2s/a
 for f in src/rp2_common/pico_audio_i2s/audio_i2s.c src/rp2_common/pico_audio_pwm/audio_pwm.c \
          src/rp2_common/pico_audio_spdif/audio_spdif.c src/rp2_common/pico_sd_card/sd_card.c \
          src/rp2_common/pico_scanvideo_dpi/scanvideo.c src/rp2_common/pico_scanvideo_dbi/CMakeLists.txt \
-         src/rp2_common/CMakeLists.txt; do cp_to $P/$f $P/$f; done
+         src/rp2_common/CMakeLists.txt \
+         src/rp2_common/pico_audio_pwm/include/pico/audio_pwm/sample_encoding.h \
+         src/rp2_common/pico_audio_pwm/include/pico/audio_pwm.h \
+         src/common/pico_scanvideo/vga_modes.c \
+         src/common/pico_scanvideo/include/pico/scanvideo/scanvideo_base.h; do cp_to $P/$f $P/$f; done
 cp_to $P/LICENSE.TXT $P/LICENSE.TXT
 A=Adafruit_CircuitPython_PIOASM
 cp_to $A/adafruit_pioasm.py $A/adafruit_pioasm.py

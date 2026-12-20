@@ -63,6 +63,42 @@ jobs:
           make COCOTB_TEST_MODULES=test_prog_dmx512
           python -m cocotb_tools.check_results results.xml
 
+  # Third-party programs at their real rate (docs/third_party.md, POLYGLOT_SLOW=1): blink 26 M cycles, background_morse
+  # 17 M, pio_1hz 31 M, pio_uart_rx 7 M and pio_pwm 20 MHz, about 80 minutes of simulation measured with verilator
+  # (cocotb with verilator runs about 18 k cycles per second). They need verilator: iverilog would take about 4 times as long.
+  third-party-slow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: checkout repo
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install verilator and sigrok-cli
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y verilator sigrok-cli
+
+      - name: Setup python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install Python packages
+        shell: bash
+        run: pip install -r test/requirements.txt
+
+      - name: Real-rate third-party tests
+        shell: bash
+        env:
+          POLYGLOT_SLOW: "1"
+          REQUIRE_SIGROK: "1"
+        run: |
+          cd test
+          make clean
+          make SIM=verilator EXTRA_ARGS="--timing -Wno-fatal -Wno-lint -Wno-style -Wno-UNOPTFLAT" COCOTB_TEST_MODULES=test_tp_slow,test_tp_mp
+          python -m cocotb_tools.check_results results.xml
+
   lockstep:
     runs-on: ubuntu-24.04
     # The lockstep budget is 6600 s and the coverage closure about 15 minutes, so the job limit

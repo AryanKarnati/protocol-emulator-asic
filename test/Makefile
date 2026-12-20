@@ -43,7 +43,7 @@ VERILOG_SOURCES += $(PWD)/tb.v
 TOPLEVEL = tb
 
 # List test modules to run, separated by commas and without the .py suffix:
-COCOTB_TEST_MODULES = test,test_debug,test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la,test_proto_lcu,test_can_node,test_prog_owire,test_prog_jtag,test_prog_swd,test_prog_can,test_prog_dmx512,test_prog_ps2,test_proto_usb_host,test_proto_eth,test_proto_eth_tx,test_proto_usb_dev,test_host_bridge,test_eth_bridge,test_reset_path,test_eth_diff
+COCOTB_TEST_MODULES = test,test_debug,test_proto_uart,test_proto_ws2812,test_proto_uart_rx,test_proto_spi,test_proto_spi_target,test_proto_i2c,test_proto_i2c_target,test_proto_la,test_proto_lcu,test_can_node,test_prog_owire,test_prog_jtag,test_prog_swd,test_prog_can,test_prog_dmx512,test_prog_ps2,test_proto_usb_host,test_proto_eth,test_proto_eth_tx,test_proto_usb_dev,test_host_bridge,test_eth_bridge,test_reset_path,test_eth_diff,test_tp_cp_basic,test_tp_cp_proto,test_tp_cp_hand,test_tp_mp,test_tp_pe,test_tp_sd,test_tp_slow
 
 # COVERAGE_VCD=1 records the top-level inputs of each chip test to cov_vcd/<test>.vcd (cov_vcd.py).
 # Off by default; the runs are unchanged without it.
@@ -92,3 +92,8 @@ proto-sigrok:
 .PHONY: bus-models
 bus-models:
 	python3 -m unittest test_bus_models
+
+# Third-party programs (docs/third_party.md): simulator-free checks of the vendored sources and the triage.
+.PHONY: tp-static
+tp-static:
+	python3 -m unittest test_tp_static
