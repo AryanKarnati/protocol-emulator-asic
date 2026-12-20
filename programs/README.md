@@ -60,3 +60,5 @@ Each program's `host.py` loads the program and configures the SM and pins as the
 does, and offers the C helper functions. The FIFO word formats and every deviation from the C code are in
 the program's `NOTES.md`. They run on MicroPython with `sw/host/polyglot.py`, and on a PC against
 `pgsim chip-serve`. The tests are in `sw/host/test/` (`test_prog_*.py`).
+
+Third-party programs from three pinned code bases (pico-extras, Adafruit_CircuitPython_PIOASM, MicroPython), run unmodified, are in `third_party/` and reported in [docs/third_party.md](../docs/third_party.md).

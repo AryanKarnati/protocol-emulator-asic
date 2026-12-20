@@ -37,11 +37,11 @@ async def test_tp_cp_blink_real(dut):
     log = PadLog(dut)
     (ns, err), be, sim = await run_script(dut, link, "cp", CP + "pioasm_blink.py", {"LED": 0}, max_cycles=26_000_000)
     r = runs(log.pin(0), sim.cycle())
-    runs_ = [(lv, n) for lv, c, n in r]
-    hi = [n for lv, n in runs_ if lv == 1]
-    lo = [n for lv, n in runs_ if lv == 0]
-    assert hi[0] == 12_000_003 and hi[1] == 12_000_003, hi
-    assert lo[-1] == 12_000_004 or 12_000_004 in lo, lo
+    # r holds (level, start cycle, length); the pad is high (pulled up) before the SM starts (c = 0) and the last run is cut off
+    hi = [n for lv, c, n in r if lv == 1 and c > 0]
+    lo = [n for lv, c, n in r if lv == 0]
+    assert hi[0] == 12_000_003, hi
+    assert lo[0] == 12_000_004, lo
     log.stop()
 
 

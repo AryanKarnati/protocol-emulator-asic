@@ -77,6 +77,7 @@ AI tools wrote all the code, the tests and the documentation, under the directio
 - [COMPETITION.md](COMPETITION.md): rules, deadline and judging.
 - [DESIGN.md](DESIGN.md): the architectures considered and the full Polyglot specification.
 - [docs/PLAN.md](docs/PLAN.md): the build plan, in eight blocks.
+- [docs/third_party.md](docs/third_party.md): PIO programs written by other people (pico-extras, Adafruit CircuitPython PIOASM, MicroPython), run unmodified, with every result.
 - [docs/chip.md](docs/chip.md), [docs/engine.md](docs/engine.md), [docs/protocols.md](docs/protocols.md): the contracts the RTL, the model and the tests are written against.
 - [sw/host/README.md](sw/host/README.md): the MicroPython host library that drives the chip from the demo board's RP2350.
 
