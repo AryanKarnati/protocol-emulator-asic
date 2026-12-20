@@ -21,6 +21,9 @@ import cocotb
 from cocotb.triggers import ClockCycles, FallingEdge
 
 import can_node as cn
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "sw" / "host"))
+import can as hc  # the host decoder: flags only (ST_CRC, ST_STUFF, ST_FORM), see NOTES
 from proto_common import ExtBit, enable, force, pull_rx, push_tx, start, load_program, configure_sm  # noqa: F401
 from test import GATES, GL_SUBSET, O_EXT, sm  # noqa: F401
 
@@ -237,7 +240,9 @@ async def read_stream(dut, link, timeout_cycles=200_000):
         if len(words) >= 1:
             q = stream_frame_len(words[0])
             if len(words) >= q:
-                return stream_frame(words[:q])
+                f = stream_frame(words[:q])
+                f["words"] = words[:q]  # the raw stream, for the host decoder (can.parse_stream)
+                return f
 
 
 def stream_frame_len(first):
@@ -271,6 +276,7 @@ class CanBus:
         self.bit_cyc = bit_cyc
         self.stop = False
         self.ack_windows = []  # clk cycle where a bit that a receiver acknowledges starts
+        self.trace = []  # per bit: (clk, node drives, pin 11 at the sample, bus at the sample)
         self.n = 0
         self.dom = []  # clk cycles where pin 11 was dominant (chip-driven)
         self.tx_prev = 1
@@ -310,11 +316,15 @@ class CanBus:
             pad = ExtBit(d, "ext_ui", 4)
             # always write: can_up sets ext_ui directly, so the shadow may not match the pin
             pad.value = 0 if min(drives) == 0 else 1
+            sample = None
             if any(x.phase == cn.FRAME and x.part == "tail" and x.tail_i == 1 for x in self.nodes):
                 self.ack_windows.append(self.n)
             for i in range(self.bit_cyc):
                 if i == self.bit_cyc // 2:
                     bus = self.bus()
+                    sample = (self.n, tuple(drives), _bit(d.uo_out, 3), bus)
+                    if len(self.trace) < 4000:
+                        self.trace.append(sample)
                     for x in self.nodes:
                         x.sample(bus)
                 await FallingEdge(d.clk)
@@ -380,6 +390,13 @@ async def test_can_chip_sends_dlc0_to_8_and_remote_acked(dut):
     got = [(r[0], list(r[1])) for r in node.received if len(r) == 2]
     assert got == want, f"node received {got}"
     assert (0x2A5, "rtr", 3) in node.received, node.received
+
+
+def dump_trace(dut, bus, k):
+    """Log the first k bits of the bus trace: clk, the node drives, pin 11 and the bus at the sample
+    point (the first bits of the arbitration show who drove dominant and who released)."""
+    lines = [f"{n} drives={list(dr)} pin11={p11} bus={b}" for n, dr, p11, b in bus.trace[:k]]
+    dut._log.info("BUS TRACE (first %d bits):\n%s" % (min(k, len(bus.trace)), "\n".join(lines)))
 
 
 async def open_bus(dut, bitrate, nodes):
@@ -487,6 +504,9 @@ async def test_can_chip_flags_bad_crc_without_ack(dut):
         # NOTES: a bad frame's status is ERR alone (tail bits 10:1 are zero by design), so the tail
         # is not read for it; the ACK slot is judged from the bus: no dominant clock in the window
         assert own["status"] >> 1 == 0, f"bad-CRC status tail bits not zero: {own['status']:#x}"
+        decoded = hc.parse_stream(own["words"])  # the decoded Frame: CRC error flag, no ACK
+        assert decoded.status & hc.ST_CRC, f"decoded status {decoded.status:#x}: CRC error not flagged"
+        assert not decoded.ack_seen, "decoded frame reports an ACK for a bad CRC"
         assert dom_in_ack == [], f"chip drove the ACK slot of a bad CRC: {len(dom_in_ack)} clk"
         for _ in range(400):
             await FallingEdge(dut.clk)
@@ -556,6 +576,7 @@ async def test_can_arbitration_won_and_lost_same_sof(dut):
         assert rep == 0xFFFFFFFF and own["ident"] == 0x200, f"(b) chip resend: report {rep:08x} {own}"
     finally:
         bus.stop = True
+        dump_trace(dut, bus, 45)
 
 
 @can_test

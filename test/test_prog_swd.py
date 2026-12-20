@@ -139,6 +139,18 @@ async def swd_write(dut, link, apndp, addr, value):
     return ack
 
 
+async def swd_write_nok(dut, link, apndp, addr, idle=8):
+    """A write the host ends after a NOK ACK: the request, the ACK, the turnaround, then only idle
+    clocks (SWDIO low). No data phase is sent (ADIv5: the data phase is sent after OK, or after
+    FAULT/WAIT only when ORUNDETECT is set; this target has ORUNDETECT clear). Returns the ACK."""
+    await phase_write(dut, link, 8, request_value(apndp, 0, addr))
+    await phase_read(dut, link, 1)
+    ack = await phase_read(dut, link, 3)
+    await phase_write(dut, link, 1, 0)  # turnaround
+    await phase_write(dut, link, idle, 0)  # idle clocks, low
+    return ack
+
+
 async def swd_up(dut, wait_acks=()):
     link = await start(dut)
     await install(link, 0, "swd")
@@ -226,16 +238,19 @@ async def test_swd_wait_ack_has_no_data_phase(dut):
 
 @swd_test
 async def test_swd_fault_ack_and_write_not_stored(dut):
-    """The target answers FAULT to the first transaction, a CTRL/STAT write. The host reads ACK 4,
-    sends the write's data phase anyway, and the target does not store it. The retry is OK and
-    stores the value."""
+    """The target answers FAULT to the first transaction, a CTRL/STAT write. The host reads ACK 4 and
+    sends no data phase (only idle clocks); the target stores nothing. The retry is OK and stores
+    the value. check_phy asserts from the captured SWDIO bits that no data phase was sent after the
+    FAULT: the first 1 after the turnaround starts a valid header."""
     link, phy, bus = await swd_up(dut, wait_acks=["FAULT"])
     try:
         await line_reset(dut, link)
         await jtag_to_swd(dut, link)
         await line_reset(dut, link)
         value = 0x50000000
-        ack = await swd_write(dut, link, 0, 4, value)
+        # the FAULT write: the value sent later would be 0x00000001 (its low bits cannot parse as a
+        # header), but the host sends no data phase here, so the value never reaches the bus
+        ack = await swd_write_nok(dut, link, 0, 4)
         assert ack == FAULT, f"FAULT write: ACK {ack}"
         assert phy.ctrl == 0, f"a FAULT write was stored: {phy.ctrl:08x}"
         ack = await swd_write(dut, link, 0, 4, value)

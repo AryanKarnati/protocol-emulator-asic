@@ -715,14 +715,10 @@ class SwdPhy:
         return None
 
     def _idle(self, oe, bit):
-        if self.nok_mode:
-            # after WAIT or FAULT with ORUNDETECT clear, the host's clocks are line traffic: a
-            # data phase (32 bits and parity) there is a host error
-            self.nok_bits += 1
-            if self.nok_bits == 33:
-                self.errors.append("host sent a data phase after WAIT or FAULT (ORUNDETECT clear)")
-                self.nok_mode = False
-            return None
+        # after WAIT or FAULT with ORUNDETECT clear the host's clocks are line traffic: idle lows, then
+        # a header or a line reset. No window is counted here: the first 1 after the turnaround starts a
+        # request, and _request flags a request whose start, stop or park is wrong (a data phase whose
+        # low bits cannot parse as a header is therefore an error, as the coordinator specified).
         if oe != 1:
             self.errors.append("the chip released SWDIO outside a transaction")
             return None
@@ -794,5 +790,5 @@ class SwdPhy:
         self.log.append(t)
         self.txn = None
         if not t["rnw"] and t["ack"] != "OK":
-            self.nok_mode, self.nok_bits = True, 0
+            self.nok_bits = 0  # no data phase is expected: the next 1 must start a valid header
         self.armed = True  # the next 1 after the host's bits starts a request
