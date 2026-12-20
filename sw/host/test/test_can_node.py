@@ -544,20 +544,25 @@ def test_rx_overrun_is_reported():
         w.close()
 
 
-@pytest.mark.parametrize("delay", [30, 36])
+@pytest.mark.parametrize("delay", [30, 36, 44])
 def test_compare_point_is_75_percent(delay):
     """Pin the compare at tick 90. The model sees the chip's pad `delay` cycles late and its drive
     reaches the chip `delay` cycles late, so a dominant bit the model drives for the chip's bit
-    arrives about 2 x delay (60 to 72) cycles into the slot, plus the input synchroniser (3) and the
+    arrives about 2 x delay (60 to 88) cycles into the slot, plus the input synchroniser (3) and the
     2 cycle chunk. A compare at tick 90 sees it; one at 64 sees the old recessive bit and the chip
     would carry on sending: its frame and the model's would be corrupted, no LOST. 75 percent of 120
-    is 90: the margin is 90 - (2 x delay + about 6) = 24 and 12 cycles."""
+    is 90: the margin is 90 - (2 x delay + about 6) = 24, 12 and 0 to -4 cycles (d = 44 is near
+    the limit; the checker found the compare itself good to about 44 cycles each way). The chip's
+    receiver, not the compare, limits the bus: see NOTES."""
     w = World(delay=delay)
     try:
         w.model.send(0x100, b"\x55\x66", start="sof")  # lower identifier: wins at the chip's id bit 3
         w.send(0x101, b"\xaa")
         r = w.wait_result()
         assert r.status == can.SendResult.LOST, (r.status, r.slot, w.model.events)
+        # the true loss is at slot 12. A compare near tick 64 sees the model's previous dominant bit
+        # still on the bus and reports a false loss at slot 3 (d = 36, 44, 50 under that plant).
+        assert r.slot == 12, r.slot
         # the chip drove nothing dominant after the bit it lost, up to the CRC delimiter. (Its own
         # receiver sees edges 2 x delay late, so the winner's frame is not asserted here, nor its ACK.)
         wire = cm.wire_frame(0x100, b"\x55\x66")
