@@ -5,7 +5,10 @@
 # bits LSB first in slots 4..27, V, U, C, P in slots 28..31, even parity over slots 4..31, a frame is two subframes, a block
 # is 192 frames) is IEC 60958-1 (primary: the layout; the standard's text itself was not available, so the preamble half-cell
 # patterns below are SECONDARY: the S/PDIF table in Wikipedia and sigrok's spdif decoder source, which agree).
-# Preamble B (block start, channel 1), M (channel 1), W (channel 2); each is 8 half-cells, patterns for a preceding level
+# Preamble B (block start, channel 1): SECONDARY, UNVERIFIED against IEC 60958 (the stimulus builder in test_tp_pe.py takes the
+# same table, and sigrok's spdif decoder cannot be used as a second source for B: it mislearns the pulse widths when a capture starts
+# at a B preamble and labels the first subframes wrongly; M and W are cross-checked by sigrok's annotations).
+# Preamble B, M (channel 1), W (channel 2); each is 8 half-cells, patterns for a preceding level
 # of 0 (they are inverted when the preceding level is 1).
 PREAMBLE = {"B": (1, 1, 1, 0, 1, 0, 0, 0), "M": (1, 1, 1, 0, 0, 0, 1, 0), "W": (1, 1, 1, 0, 0, 1, 0, 0)}
 

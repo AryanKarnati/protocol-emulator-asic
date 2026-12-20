@@ -346,8 +346,9 @@ async def _spdif(dut, join):
     print("SPDIF %s: first bad subframe %s of %d" % ("join" if join else "no join", bad[0][0] if bad else None, len(subs)))
     if not join:
         t_start = marks["start"]
-        print("SPDIF feed: SM enabled at", t_start, "last word written at", marks["pushed"], "; the SM needs the last word by",
-              t_start + 312.5 * (len(words) - 4))
+        need = t_start + 312.5 * (len(words) - 1)  # the SM takes word i from the FIFO at about start + 312.5 * i
+        print("SPDIF feed: SM enabled at", t_start, "last word written at", marks["pushed"], "; the SM needs word 47 by", need,
+              "; margin", need - marks["pushed"])
     if bad:
         print("SPDIF underrun: first bad subframe", bad[0][0], "= word", 2 * bad[0][0], "of 48; SM enabled at", marks.get("start"))
     assert not bad, (len(bad), bad[:2], marks)
