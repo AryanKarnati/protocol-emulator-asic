@@ -222,8 +222,9 @@ async def test_jtag_bypass_delays_by_one_clock(dut):
 
 @jtag_test
 async def test_jtag_tck_period_at_clkdiv_2_and_12(dut):
-    """TCK is 60 MHz / (4 x clkdiv): a period of 4 x clkdiv clk cycles. At clkdiv 2 the period is 8
-    cycles (7.5 MHz); at clkdiv 12, 48 cycles (1.25 MHz). IDCODE is read exactly at both."""
+    """TCK is 60 MHz / (6 x clkdiv) (programs/jtag b7-nd2): a period of 6 x clkdiv clk cycles. At clkdiv
+    2 the period is 12 cycles (5 MHz); at clkdiv 12, 72 cycles (0.83 MHz). IDCODE is read exactly at
+    both."""
     link, bus = await jtag_up(dut, clkdiv=2)
     try:
         await tap_reset(dut, link)
@@ -231,7 +232,7 @@ async def test_jtag_tck_period_at_clkdiv_2_and_12(dut):
         # the gaps between transfers (the state machine is off while the host pushes) are longer;
         # the period is the shortest gap, and it must be the most common one
         diffs = [b - a for a, b in zip(bus.rises, bus.rises[1:])]
-        assert min(diffs) == 8 and diffs.count(8) >= 30, f"clkdiv 2 TCK spacing {sorted(set(diffs))}"
+        assert min(diffs) == 12 and diffs.count(12) >= 30, f"clkdiv 2 TCK spacing {sorted(set(diffs))}"
         await enable(link, 0)
         await install(link, 0, "jtag", clkdiv=12)
         bus.rises.clear()
@@ -239,14 +240,14 @@ async def test_jtag_tck_period_at_clkdiv_2_and_12(dut):
         await tap_reset(dut, link)
         assert await shift_dr(dut, link, 0, 32) == bm.JtagTap.IDCODE, "IDCODE at clkdiv 12"
         diffs = [b - a for a, b in zip(bus.rises, bus.rises[1:])]
-        assert min(diffs) == 48 and diffs.count(48) >= 30, f"clkdiv 12 TCK spacing {sorted(set(diffs))}"
+        assert min(diffs) == 72 and diffs.count(72) >= 30, f"clkdiv 12 TCK spacing {sorted(set(diffs))}"
     finally:
         bus.stop = True
 
 
 @jtag_test
 async def test_jtag_tdo_clock_to_out_delay_at_default_clock(dut):
-    """The program's default clock (clkdiv 2, TCK 7.5 MHz, half period 4 clk cycles). A TAP whose TDO
+    """The program default clock (clkdiv 2, TCK 5 MHz, half period 6 clk cycles; TDO margin 5 x clkdiv - 4 = 6). A TAP whose TDO
     changes 5 to 25 ns after TCK falls, plus about 10 ns of pad delay (15 to 35 ns), must still be
     read correctly: 1 clk cycle (17 ns) and 2 cycles (33 ns). IDCODE and a BYPASS shift are exact."""
     for delay in (1, 2):
