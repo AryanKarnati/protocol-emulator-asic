@@ -51,6 +51,39 @@ class ThirdPartyStatic(unittest.TestCase):
             if p.get("assembles"):
                 self.assertEqual(p["pio_version"], 0, p["program"])
 
+    def test_sd_checker_crcs_against_known_vectors(self):
+        """tp_sd_check.py's CRCs (the checker shares no code with the card model or the host port): CMD0 and CMD8 command
+        CRC7 (0x4A, 0x43: the well-known 0x95 and 0x87 command bytes), and the CCITT CRC16 against the standard library's."""
+        import binascii
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import tp_sd_check as c
+        bits = lambda b: [int(x) for x in "".join(format(v, "08b") for v in b)]
+        self.assertEqual(c.crc7(bits([0x40, 0, 0, 0, 0])), 0x4A)
+        self.assertEqual(c.crc7(bits([0x48, 0, 0, 1, 0xAA])), 0x43)
+        for data in (b"\x12\x34", bytes(range(64)), bytes((i * 7 + 3) & 0xFF for i in range(512))):
+            self.assertEqual(c.crc16(bits(data)), binascii.crc_hqx(data, 0))
+
+    def test_spdif_decoder_on_a_hand_built_subframe(self):
+        """tp_spdif.py on a subframe written out by hand from the standard's layout (preamble M after a low level, audio
+        0x000001, V = U = C = 0, parity 1 so the 28 bits are even): biphase-mark, a 1 has a mid-cell transition."""
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import tp_spdif
+        levels = []
+        cur = 1  # the level before the subframe; the M preamble's first half-cell must differ from it
+        pre = (0, 0, 0, 1, 1, 1, 0, 1)  # M after a high level: the table's (1,1,1,0,0,0,1,0) inverted
+        levels += list(pre)
+        cur = pre[-1]
+        bits = [1] + [0] * 23 + [0, 0, 0] + [1]  # audio LSB first, V, U, C, P (even parity over the 28 bits)
+        for b in bits:
+            cur = 1 - cur
+            levels.append(cur)
+            if b:
+                cur = 1 - cur
+            levels.append(cur)
+        t_first_rise = levels.index(1)
+        got = tp_spdif.decode(lambda t: levels[int(t)], t_first_rise, 1.0, 1)[0]
+        self.assertEqual(got, {"pre": "M", "audio": 1, "v": 0, "u": 0, "c": 0, "parity_ok": True, "bmc_ok": True})
+
 
 if __name__ == "__main__":
     unittest.main()
