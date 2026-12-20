@@ -1,0 +1,84 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "pwm_one_bit_dither",
+			"pioVersion": 0,
+			"wrapTarget": 1,
+			"wrap": 9,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+				"entry_point": 7
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": {"size": 2, "optional": true, "pindirs": false},
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "A242", "instruction": "nop                           [2]"},
+				{"hex": "6001", "instruction": "out    pins, 1"},
+				{"hex": "B826", "instruction": "mov    x, isr          side 1"},
+				{"hex": "0043", "instruction": "jmp    x--, 3"},
+				{"hex": "B022", "instruction": "mov    x, y            side 0"},
+				{"hex": "0045", "instruction": "jmp    x--, 5"},
+				{"hex": "00E0", "instruction": "jmp    !osre, 0"},
+				{"hex": "80A0", "instruction": "pull   block"},
+				{"hex": "60C7", "instruction": "out    isr, 7"},
+				{"hex": "6047", "instruction": "out    y, 7"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		},
+		{
+			"name": "pwm_two_bit_dither",
+			"pioVersion": 0,
+			"wrapTarget": 1,
+			"wrap": 11,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": {"size": 2, "optional": true, "pindirs": false},
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "A242", "instruction": "nop                           [2]"},
+				{"hex": "6001", "instruction": "out    pins, 1"},
+				{"hex": "6001", "instruction": "out    pins, 1"},
+				{"hex": "6001", "instruction": "out    pins, 1"},
+				{"hex": "B826", "instruction": "mov    x, isr          side 1"},
+				{"hex": "0045", "instruction": "jmp    x--, 5"},
+				{"hex": "B022", "instruction": "mov    x, y            side 0"},
+				{"hex": "0047", "instruction": "jmp    x--, 7"},
+				{"hex": "00E0", "instruction": "jmp    !osre, 0"},
+				{"hex": "80A0", "instruction": "pull   block"},
+				{"hex": "60C7", "instruction": "out    isr, 7"},
+				{"hex": "6047", "instruction": "out    y, 7"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

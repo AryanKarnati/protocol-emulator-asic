@@ -9,7 +9,8 @@ from cocotb.triggers import ClockCycles
 
 import tp_common as tp
 from tp_common import PadLog, run_script, run_thread, load_cp, runs, start, uart_decode, ws2812_frames, bits_to_bytes
-from proto_common import proto_test, ExtBit, ext_reset
+from proto_common import ExtBit, ext_reset
+from tp_common import tp_test
 
 EX = "Adafruit_CircuitPython_PIOASM/examples/"
 
@@ -18,7 +19,7 @@ def tol(n, want, t=3):
     return abs(n - want) <= t
 
 
-@proto_test
+@tp_test(ms=40)
 async def test_tp_cp_simpletest(dut):
     """pioasm_simpletest.py: `set pins 1; set pins 0` at frequency=2000 on D13. CLKDIV is 60e6/2000 = 30000.
     The pin is high for one PIO cycle and low for one (30000 chip cycles each)."""
@@ -36,7 +37,7 @@ async def test_tp_cp_simpletest(dut):
     log.stop()
 
 
-@proto_test
+@tp_test(ms=40)
 async def test_tp_cp_hello(dut):
     """pioasm_hello.py (pull; out pins,1): the pin follows the written byte, 1 then 0. frequency=4000 (CLKDIV 15000).
     Host sleeps (0.5 s) are scaled by 1/1000."""
@@ -50,7 +51,7 @@ async def test_tp_cp_hello(dut):
     log.stop()
 
 
-@proto_test
+@tp_test(ms=40)
 async def test_tp_cp_led_brightness(dut):
     """pioasm_led_brightness.py: three programs at frequency=10000 (CLKDIV 6000). Duty cycles are 1/4
     (`set pins 0 [2]; set pins 1`), 1/2 and always on. Host sleeps (1 s) scaled by 1/1000."""
@@ -82,7 +83,7 @@ def _wrap_hand(be, sim):
     return list(prog.assembled)
 
 
-@proto_test
+@tp_test(ms=40)
 async def test_tp_cp_wrap(dut):
     """pioasm_wrap.py (assembler demo, no host code): `set pindirs,1` then a wrapped `set pins 0; set pins 1`.
     Program unchanged, run by the test through the script's own `program` object at 1 MHz (hand config,
@@ -113,7 +114,7 @@ def _print_c_hand(be, sim):
     return printed, list(prog.assembled)
 
 
-@proto_test
+@tp_test(ms=40)
 async def test_tp_cp_print_c_program(dut):
     """pioasm_print_c_program.py: the printed C words equal the assembled words, and the program (a WS2812
     bit stream at 6 PIO cycles per bit: 1 = 4 high, 0 = 2 high, per its comment: 2/3 and 1/3 duty) run on the chip
@@ -144,7 +145,7 @@ def _txuart(be, sim):
         cp_shim.uninstall()
 
 
-@proto_test
+@tp_test(ms=40)
 async def test_tp_cp_txuart(dut):
     """pioasm_txuart.py, through its own TXUART class at 115200 baud on pin 12: 8n1 frames decoded by
     sigrok's uart decoder and by the test's decoder. baudrate reads 115200 (frequency 8x baud)."""
@@ -173,7 +174,7 @@ def _rxuart(be, sim):
         cp_shim.uninstall()
 
 
-@proto_test
+@tp_test(ms=40)
 async def test_tp_cp_rxuart(dut):
     """pioasm_rxuart.py, through its own RXUART class at 115200 baud on pin 19: bytes sent by cocotbext-uart's
     UartSource are read back in order by RXUART.read(5)."""

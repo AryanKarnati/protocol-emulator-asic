@@ -100,7 +100,7 @@ def install(backend):
             return self._b.sm_tx_fifo(self.id)
 
         def irq(self, handler=None, trigger=1, hard=False):
-            return self._b.sm_irq(self.id, handler, trigger)
+            return self._b.sm_irq(self.id, (lambda: handler(self)) if handler is not None else None, trigger)
 
     rp.PIO = PIO
     rp.StateMachine = StateMachine
@@ -160,7 +160,7 @@ def install(backend):
 
 
 def run_script(path, backend):
-    """Run the script at path, unmodified, as __main__. Returns the namespace."""
+    """Run the script at path, unmodified, as __main__. Returns (namespace, None)."""
     install(backend)
     src = open(path).read()
     ns = {"__name__": "__main__", "__file__": path}
@@ -170,4 +170,4 @@ def run_script(path, backend):
         pass
     finally:
         uninstall()
-    return ns
+    return ns, None

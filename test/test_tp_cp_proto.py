@@ -11,12 +11,13 @@ from cocotb.triggers import ClockCycles, Edge, FallingEdge, RisingEdge
 import tp_common as tp
 from tp_common import (PadLog, run_script, run_thread, load_cp, runs, start, ws2812_frames, bits_to_bytes,
                        pad_word, Wave, HZ, CLK_PERIOD_PS)
-from proto_common import proto_test, ExtBit, ext_reset
+from proto_common import ExtBit, ext_reset
+from tp_common import tp_test
 
 EX = "Adafruit_CircuitPython_PIOASM/examples/"
 
 
-@proto_test
+@tp_test(ms=40)
 async def test_tp_cp_neopixel(dut):
     """pioasm_neopixel.py: 12.8 MHz PIO clock (CLKDIV 4.6875), side-set pin, shift left, autopull 8. Three writes
     (0a 00 00, 00 0a 00, 00 00 0a) come out as three 24-bit frames. Bit timing from the script's comment:
@@ -47,7 +48,7 @@ async def test_tp_cp_neopixel(dut):
     log.stop()
 
 
-@proto_test
+@tp_test(ms=40)
 async def test_tp_cp_i2sout(dut):
     """pioasm_i2sout.py: 440 Hz sine, 18 samples at 'sample rate' 8 kHz, 16-bit, written as an 'h' array; PIO
     clock 800 kHz x 6 = 4.8 MHz (CLKDIV 12.5). Pins: data 8, BCLK 9, LRCLK 10 (side-set bit0 = BCLK, bit1 = LRCLK as
@@ -123,7 +124,7 @@ async def pdm_mic(dut, bits):
         last = v
 
 
-@proto_test
+@tp_test(ms=40)
 async def test_tp_cp_pdm(dut):
     """pioasm_pdm.py: `in pins 1 side 1; push iffull noblock side 0` at 1.536 MHz (CLKDIV 39.0625), data on pin 16,
     clock on pin 8. A PRBS-7 microphone (bit k valid at rising clock edge k) feeds the chip. readinto() fills an 'H'
@@ -176,7 +177,7 @@ def lut_model(lut, states):
     return counter
 
 
-@proto_test
+@tp_test(ms=40)
 async def test_tp_cp_rotaryencoder(dut):
     """pioasm_rotaryencoder.py: A on pin 16, B on pin 17, 160 kHz PIO clock (CLKDIV 375). The far end walks the Gray
     code 3 -> 1 -> 0 -> 2 -> 3 ... eight steps one way and four back, 6000 cycles per state. The script's own
@@ -202,7 +203,7 @@ def _digits_expect(ns):
     return [ns["DIGITS_WT"][0] & ~ns["COM_WT"][i] for i in range(4)]
 
 
-@proto_test
+@tp_test(ms=40)
 async def test_tp_cp_7seg(dut):
     """pioasm_7seg.py: `out pins, 14` at 4 kHz (CLKDIV 15000), autopull 14, 14 pins from pin 0, fed by background_write
     (loop) from a live 4-word buffer. The pins step through the four multiplexed words, one per 15000 cycles, in
@@ -234,7 +235,7 @@ async def test_tp_cp_7seg(dut):
     log.stop()
 
 
-@proto_test
+@tp_test(ms=40)
 async def test_tp_cp_i2s_codec(dut):
     """pioasm_i2s_codec.py with its own prompts answered 16 bits, 48000 Hz, 2 channels, 2 sample sets: out pin 8,
     in pin 1 (looped back by the far end), BCLK 9, LRCLK 10; PIO clock 4 x 1.536 MHz (CLKDIV 9.765625).

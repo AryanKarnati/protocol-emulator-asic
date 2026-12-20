@@ -159,6 +159,14 @@ def _thread_run(kind, path, backend, extra):
         else:
             import cp_shim
             res = cp_shim.run_script(path, backend, **extra)
+        tail = getattr(backend, "tail_until", None)
+        if tail is not None:  # keep servicing IRQ handlers and background writes until the window ends
+            from chip_backend import Stop
+            try:
+                while backend.sim.cycle() < tail:
+                    backend.sleep(max(2000, min(20000, tail - backend.sim.cycle())) / HZ * backend.sleep_scale)
+            except Stop:
+                pass
     backend.printed = buf.getvalue()
     return res
 
@@ -189,8 +197,10 @@ def load_cp(be, script):
 
 
 async def run_script(dut, link, kind, script, pinmap, *, max_cycles, sleep_scale=1.0, max_sleeps=None,
-                     freq_scale=1.0, hooks=None, stdin_lines=None, after_install=None, chunk=20000):
-    """Run an unmodified script in a bridge thread. Returns (ns, backend, sim, err)."""
+                     freq_scale=1.0, hooks=None, stdin_lines=None, after_install=None, chunk=20000,
+                     tail_cycles=None):
+    """Run an unmodified script in a bridge thread. Returns (script result, backend, sim). tail_cycles: after
+    the script ends, keep the chip servicing (IRQ handlers, background writes) until this cycle."""
     from chip_backend import ChipBackend
     sim = SimSide(dut, get_sim_time("ps"))
     if hooks:
@@ -198,6 +208,7 @@ async def run_script(dut, link, kind, script, pinmap, *, max_cycles, sleep_scale
     tr = TimedTransport(link, sim)
     be = ChipBackend(tr, sim, pinmap, sleep_scale=sleep_scale, freq_scale=freq_scale,
                      max_cycles=max_cycles, max_sleeps=max_sleeps, chunk=chunk)
+    be.tail_until = tail_cycles
     extra = {"stdin_lines": stdin_lines, "after_install": after_install} if kind == "cp" else {}
     path = str(TP / script)
     res = await run_on_host(_thread_run, kind, path, be, extra)
@@ -358,3 +369,17 @@ def pad_word(log, pins, cyc):
         lv = (row[2] >> p) & 1 if p < 8 else (row[1] >> (p - 8)) & 1
         v |= lv << k
     return v
+
+
+# ---------------------------------------------------------------------------------------------
+# Test decorator: a simulated-time bound on every test (a hung script ends at the bound), skipped at gate
+# level (these runs are RTL-only), and POLYGLOT_SLOW tests skipped unless POLYGLOT_SLOW=1.
+# ---------------------------------------------------------------------------------------------
+GATES = os.environ.get("GATES") == "yes"
+
+
+def tp_test(ms=20, slow=False):
+    """cocotb test with a sim-time timeout of `ms` milliseconds (1 ms = 60000 chip cycles)."""
+    def deco(fn):
+        return cocotb.test(skip=GATES or (slow and not SLOW), timeout_time=ms * 1_000_000, timeout_unit="ns")(fn)
+    return deco

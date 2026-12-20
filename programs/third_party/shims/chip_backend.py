@@ -93,9 +93,7 @@ class ChipBackend(object):
                 if fl & (1 << sm_id):
                     self.chip.irq_clear(1 << sm_id)
                     self.irq_calls.append((sm_id, self.sim.cycle()))
-                    h(self.mp_sms.get(sm_id, sm_id))
-
-    mp_sms = {}
+                    h()
 
     # ---- pins ---------------------------------------------------------------------------
     def chip_pin(self, p):

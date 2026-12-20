@@ -1,0 +1,42 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "audio_spdif",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 3,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+				"output_low": 0
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": {"size": 1, "optional": false, "pindirs": false},
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "6021", "instruction": "out    x, 1            side 0"},
+				{"hex": "0020", "instruction": "jmp    !x, 0           side 0"},
+				{"hex": "7021", "instruction": "out    x, 1            side 1"},
+				{"hex": "1022", "instruction": "jmp    !x, 2           side 1"}
+			],
+			"codeBlocks": [
+				{
+					"lang": "c-sdk",
+					"contents": "void spdif_program_init(PIO pio, uint sm, uint offset, uint pin) {\n    pio_sm_config sm_config = audio_spdif_program_get_default_config(offset);\n    sm_config_set_out_shift(&sm_config, true, true, 32);\n    sm_config_set_sideset(&sm_config, 1, false, false);\n    sm_config_set_sideset_pins(&sm_config, pin);\n    pio_sm_init(pio, sm, offset, &sm_config);\n    pio_sm_set_consecutive_pindirs(pio, sm, pin, 1, true);\n    pio_sm_set_pins(pio, sm, 0);\n    pio_sm_exec(pio, sm, pio_encode_jmp(offset + audio_spdif_offset_output_low));\n}\n"
+				}
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

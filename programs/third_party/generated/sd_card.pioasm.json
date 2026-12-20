@@ -1,0 +1,89 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "sd_clk",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 1,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": {"size": 1, "optional": false, "pindirs": false},
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "D007", "instruction": "irq    nowait 7        side 1"},
+				{"hex": "C047", "instruction": "irq    clear 7         side 0"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		},
+		{
+			"name": "sd_cmd_or_dat",
+			"pioVersion": 0,
+			"wrapTarget": 8,
+			"wrap": 15,
+			"origin": 0,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+				"no_arg_state_wait_high": 0,
+				"no_arg_state_waiting_for_cmd": 2,
+				"state_send_bits": 3,
+				"state_inline_instruction": 7,
+				"state_receive_bits": 9,
+				"wrap_for_4bit_receive": 14,
+				"wrap_target_for_4bit_receive": 16
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "E00F", "instruction": "set    pins, 15"},
+				{"hex": "E08F", "instruction": "set    pindirs, 15"},
+				{"hex": "60F0", "instruction": "out    exec, 16"},
+				{"hex": "6030", "instruction": "out    x, 16"},
+				{"hex": "2047", "instruction": "wait   0 irq, 7"},
+				{"hex": "6001", "instruction": "out    pins, 1"},
+				{"hex": "0045", "instruction": "jmp    x--, 5"},
+				{"hex": "60F0", "instruction": "out    exec, 16"},
+				{"hex": "60F0", "instruction": "out    exec, 16"},
+				{"hex": "6030", "instruction": "out    x, 16"},
+				{"hex": "E080", "instruction": "set    pindirs, 0"},
+				{"hex": "20A0", "instruction": "wait   1 pin, 0"},
+				{"hex": "2020", "instruction": "wait   0 pin, 0"},
+				{"hex": "2047", "instruction": "wait   0 irq, 7"},
+				{"hex": "4001", "instruction": "in     pins, 1"},
+				{"hex": "004E", "instruction": "jmp    x--, 14"},
+				{"hex": "4004", "instruction": "in     pins, 4"},
+				{"hex": "0050", "instruction": "jmp    x--, 16"},
+				{"hex": "60F0", "instruction": "out    exec, 16"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}
