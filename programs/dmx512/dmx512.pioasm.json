@@ -7,7 +7,7 @@
 			"name": "dmx512",
 			"pioVersion": 0,
 			"wrapTarget": 2,
-			"wrap": 17,
+			"wrap": 21,
 			"origin": -1,
 			"usedGPIORanges": 0,
 			"publicSymbols": {
@@ -39,7 +39,11 @@
 				{"hex": "008D", "instruction": "jmp    y--, 13"},
 				{"hex": "EF03", "instruction": "set    pins, 3                [15]"},
 				{"hex": "EE03", "instruction": "set    pins, 3                [14]"},
-				{"hex": "004A", "instruction": "jmp    x--, 10"}
+				{"hex": "004A", "instruction": "jmp    x--, 10"},
+				{"hex": "E024", "instruction": "set    x, 4"},
+				{"hex": "E05F", "instruction": "set    y, 31"},
+				{"hex": "1F94", "instruction": "jmp    y--, 20                [31]"},
+				{"hex": "0053", "instruction": "jmp    x--, 19"}
 			],
 			"codeBlocks": [
 

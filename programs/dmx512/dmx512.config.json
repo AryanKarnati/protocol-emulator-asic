@@ -2,6 +2,6 @@
   "clkdiv": "0x000F0000",
   "pinctrl": "0x08100108",
   "shiftctrl": "0x00080000",
-  "execctrl": "0x00011100",
+  "execctrl": "0x00015100",
   "entry": 0
 }
