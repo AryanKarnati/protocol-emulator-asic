@@ -10,7 +10,8 @@ Slave behaviour (plain English from AN126, not from the program):
     starts 30 us after release and lasts 120 us (presence is sampled at 60 to 240 us).
   - A low of 15 us or more, released, is a write-0 slot. The slave reads 0.
   - A low shorter than 15 us is a write-1 slot, or a read slot. In a read slot (read_queue not
-    empty) the slave pulls the bus low from the release for 50 us if the next bit is 0.
+    empty) the slave pulls the bus low from the release until 30 us after the master's falling edge (real slaves
+    release 15 to 60 us after it; AN126, DS18B20) if the next bit is 0.
 """
 
 CYCLES_PER_US = 60
@@ -29,6 +30,8 @@ class SlaveModel(object):
         self.low_since = None
         self.last_bus = 1
         self.resets = 0
+        self.slot_bit = None  # the bit of the read slot in progress
+        self.release_after_us = 30.0  # a 0 bit: the slave holds the bus low until this long after the fall
 
     def _rom_bits(self):
         bits = []
@@ -42,6 +45,10 @@ class SlaveModel(object):
         self.t = t_us
         if bus_low and self.last_bus:
             self.low_since = t_us  # falling edge
+            if self.read_queue:  # a read slot: the slave answers from the falling edge, overlapping the master's low
+                self.slot_bit = self.read_queue.pop(0)
+                if self.slot_bit == 0:  # holds the bus until release_after_us after the fall (15 to 60 us)
+                    self.pulse_t = (t_us + 1.0, t_us + self.release_after_us)
         if (not bus_low) and not self.last_bus:
             pass
         if (not bus_low) and self.last_bus and self.low_since is not None:
@@ -53,10 +60,8 @@ class SlaveModel(object):
             elif d >= 15:
                 self.written.append((self.low_since, 0))
             else:
-                if self.read_queue:
-                    bit = self.read_queue.pop(0)
-                    if bit == 0:
-                        self.pulse_t = (t_us, t_us + 50.0)
+                if self.slot_bit is not None:
+                    self.slot_bit = None  # the read slot is over
                 else:
                     self.written.append((self.low_since, 1))
             self.low_since = None

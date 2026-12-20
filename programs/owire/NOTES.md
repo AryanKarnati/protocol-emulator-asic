@@ -44,7 +44,7 @@ The TX word is an entry address in bits [4:0]. `pull block; out pc, 5` jumps to 
 | reset (19) | low 482 us (AN126 H >= 480 us); release; sample DQ at 70 us (I); wait 410 us (J) to a 960 us slot; push 1 if DQ was low | `set pindirs,1`, loop of 15 x 32 us, release, `nop` 70 us, `mov x,!pins`, `in x,1`, `push`, loop of 12 x 32 us + 26 us |
 | write 0 (2) | low 60 us (C), release 10 us (D); slot 70 us | `set pindirs,1`, `nop [26]`, `nop [31]`, release `[9]` |
 | write 1 (7) | low 6 us (A), release 64 us (B); slot 70 us | `set pindirs,1 [5]`, release `[31]`, `nop [31]` |
-| read (11) | low 6 us (A), release, sample at 9 us (E), release until 71 us (F); push the bit | `set pindirs,1 [5]`, release `[2]`, `mov x,pins`, `in x,1`, `push`, `nop [31]`, `nop [26]` |
+| read (11) | low 6 us (A), release, sample at 13 us (E), release until 71 us (F); push the bit | `set pindirs,1 [5]`, release `[2]`, `mov x,pins`, `in x,1`, `push`, `nop [31]`, `nop [22]` |
 
 The op word is pulled at the start of the slot, so each slot starts 2 us after the previous one ends
 (`pull`, `out pc`, `jmp main`). The slot-to-slot period is therefore 73 us for a write 1 (70 us
@@ -69,7 +69,7 @@ From pgsim VCD (`pad_oe` and `sm0.x` per cycle, 60 cycles per us), in `test_prog
 
 - reset low 482 us (asserted 480 to 500 us);
 - write 1 low 6 us; write 0 low 60 us; slot starts 70 to 75 us apart;
-- read low 6 us, and the sample (first change of `sm0.x`) 9 us after the falling edge (within 0.5 us).
+- read low 6 us, and the sample (first change of `sm0.x`) 13 us after the falling edge (within 0.5 us).
 
 Closed loop, against the slave model (`owire_model.py`):
 
@@ -83,7 +83,17 @@ Closed loop, against the slave model (`owire_model.py`):
 ## Limits
 
 - Standard speed only (AN126 section on standard speed). No overdrive: the 1 us tick is too coarse.
-- Read sample at 9 us: the input synchroniser adds about 3 cycles (0.05 us) and is not an issue.
+- Read sample at 13 us after the falling edge (it was 9 us). A DS18B20 holds the line low for a 0 until at least 15 us
+  after the fall (data valid 15 us), so 13 us is inside that window and gives a weak pull-up 7 us (not 3) to rise
+  after the master's release at 6 us. The input synchroniser adds about 3 cycles (0.05 us) and is not an issue.
+- The slave model releases a 0 bit 30 us after the master's falling edge (real slaves: 15 to 60 us) and starts to pull
+  at the falling edge, overlapping the master's low, so the bus has no glitch. With the old model (bus held 50 us after the
+  release, pulled 0.5 us after it) sigrok's `onewire_link` decoder printed "Time slot not long enough" on every read
+  slot; the run of reset, 0x33 and an 8-byte ROM read through `sigrok-cli -P onewire_link:owr=dq,onewire_network` now has
+  no warnings and decodes ROM 0xa200000001b81c02 (the same bytes, MSB first).
+- No per-cycle stepper is used for the 1-Wire host calls, and none can be: a host register access costs 344 cycles inside
+  the transport, which no stepper can split. The tests lane runs a real-time cocotb slave against the chip netlist, which
+  covers that case.
 - Presence and reads depend on the host link only through the TX FIFO: the program waits for the host.
   A host that is late delays the next slot, and the bus stays released (high) meanwhile, which is
   allowed by AN126 (recovery time), so it is not a timing error.

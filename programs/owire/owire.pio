@@ -5,7 +5,7 @@
 ; Each TX word is an entry address (bits 4:0), the host's op choice: `out pc, 5`.
 ; Timing (AN126 standard speed): reset low 482 us, presence sampled 70 us after release, the
 ; slot ends 410 us later; write 1 = 6 low + 64 high; write 0 = 60 low + 10 high; read = 6 low,
-; sample at 9, slot 71 us.
+; sample at 13 us after the falling edge (inside the 15 us data-valid window of the DS18B20), slot 71 us.
 .program owire
 
 public main:   pull block              ; op word from TX: entry address in [4:0]
@@ -23,12 +23,12 @@ public w1:     set pindirs, 1 [5]      ; write 1: drive low 6 us
                jmp main
 
 public rd:     set pindirs, 1 [5]      ; read: drive low 6 us
-               set pindirs, 0 [2]      ; release (tick 6), sample at tick 9
+               set pindirs, 0 [6]      ; release (tick 6), sample at tick 13
                mov x, pins             ; bit 0 = DQ
                in x, 1                 ; ISR bit 0 = the bit
                push block              ; RX: the bit (0 or 1)
                nop [31]                ; slot end at 71 us
-               nop [26]
+               nop [22]
                jmp main
 
 public reset:  set pindirs, 1          ; reset: drive low 482 us
