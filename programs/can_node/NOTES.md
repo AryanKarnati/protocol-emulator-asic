@@ -117,8 +117,10 @@ reads the bus (JMP_PIN is pin 20, the bus) and a dominant level cancels the star
 to waiting for a token (the frame stays in the OSR and the FIFO), and SM1 receives the frame that
 started. So the bus has been recessive through the whole wait up to the SOF, whether the host's go
 came before EOF 7 or long after the last frame (the token stays set until the next SOF, so a late
-go still waits the 420 ticks). Measured (`test_frame_spacing_is_eof_plus_intermission`): the SOF is 10.13 bit times after the end of the ACK delimiter, 16 cycles later than the nominal 10, from the token latency and the wait loop. A start by another node less than one pass (14 ticks) before the
-SOF is not seen: the two SOFs are 14 cycles apart at most, 12 percent of a bit, and arbitration
+go still waits the 420 ticks). Measured (`test_frame_spacing_is_eof_plus_intermission`): the SOF is 10.13 bit times after the end of the ACK delimiter, 16 cycles later than the nominal 10, from the token latency and the wait loop. A start by another node up to about 19 ticks (0.16 bit) at 500 kbit/s, about 16 ticks at
+125 kbit/s, before the SOF is not seen (one 14 tick pass plus the input synchroniser, as the checker
+measured): the two SOFs are that far apart at most, and the compare can then fall up to about 91
+percent into the model's bit, still inside it, and arbitration
 goes on as for a same-edge start (the compare at 75 percent). To have JMP_PIN on the bus, SM0
 reads its TX level back with `in pins, 1` (IN_BASE 11) and the bus with `jmp pin`: the compare in
 the bit loop is the same code with the roles swapped. The wait costs the 2 words that were free on
@@ -223,12 +225,16 @@ Every program timing is in ticks, 120 to a bit. At 500 kbit/s the SM clock divid
   small against the 90 of the 75 percent point. `test_compare_point_is_75_percent` delays the model's
   view and its drive by 30 and 36 cycles each way: the loss is still found at tick 90 and a compare at
   tick 64 would miss it.
-- **Bus length (an estimate, not measured).** The compare at tick 90 must see a contender's
-  dominant bit: twice the one-way propagation delay, plus the transceiver loop delays at both ends
-  and the synchroniser, must fit in the 90 cycles (1.5 us at 500 kbit/s). With about 5 ns per metre,
-  and an assumed 150 to 250 ns of transceiver loop delay per node, that gives about 60 to 70 m at
-  500 kbit/s (the checker's figure). At 125 kbit/s the 75 percent point is 6 us and the bus can be
-  several times longer, with the same assumptions. A real bus has to respect the same figure.
+- **Bus length (an estimate, from the checker's measurements and the stated assumptions).** The
+  receive side binds, not the compare. The chip receives and ACKs the winner after a same-edge
+  loss only while 2d < 0.5 bit, d being the one-way delay: up to d = 28 to 29 cycles (480 ns) at
+  500 kbit/s (it fails at 32), and up to d = 114 to 115 cycles (1.9 us) at 125 kbit/s (fails at
+  134). The cause is the 50 percent sample with resync on every edge: a contender's bits arrive
+  2d late and shorten the recessive bits the LCU sees until a bit is gone before its sample. With a
+  250 ns transceiver loop and 5 ns/m this is about 45 m at 500 kbit/s and about 330 m at 125 kbit/s.
+  The compare at tick 90 is good to about 44 cycles each way (about 60 m at 500 kbit/s): it is not
+  the binding limit (`test_compare_point_is_75_percent`, d = 30, 36, 44, pins the true loss at slot
+  12, where a compare near tick 64 gives a false loss at slot 3).
 
 ## Limits (what this node does not do)
 
@@ -256,8 +262,10 @@ Every program timing is in ticks, 120 to a bit. At 500 kbit/s the SM clock divid
   there on the same edge still arbitrates (tested).
 - **Not compared in the tail:** SM0 does not read the bus in the ACK slot, ACK delimiter or EOF. The
   host judges the ACK slot from the own-frame stream.
-- **Overrun:** if the host does not drain SM1's FIFO (8 words), frames are lost: `ST_OVERRUN` is set
-  on the next frame, from FDEBUG.
+- **Overrun:** if the host does not drain SM1's FIFO (8 words), SM1 stalls and frames are lost.
+  `ST_OVERRUN` (from FDEBUG RXSTALL) lands on the first frame of the batch the host polls next, not
+  at the gap where frames were lost. The frames lost while the FIFO was full are not delivered, and
+  their senders see an ACK error for them.
 - **One frame in flight** for the transmit side. SM0's TX FIFO is 4 words (8 joined is not used,
   since the RX FIFO is SM0's report path).
 - **Pin 11 hazard** (above). `CanNode.stop()` disables the SMs and then forces `mov pins, ~null`
