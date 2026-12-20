@@ -182,7 +182,24 @@ None of these is a chip finding. They are properties of the upstream code that t
 
 ## Run record
 
-RUN_RECORD_PLACEHOLDER
+iverilog, as in CI (`make`, modules `test_tp_cp_basic`, `test_tp_cp_proto`, `test_tp_cp_hand`, `test_tp_mp`, `test_tp_pe`, `test_tp_sd`, `test_tp_slow`, plus `test_proto_uart` as an existing protocol module): 45 tests, 39 PASS, 0 FAIL, 6 SKIP (the `POLYGLOT_SLOW` ones), 3837 s wall, one simulation under a 700 MB cap. The fast tests of `test_tp_slow` were changed after that run and rerun on iverilog separately (see the commit log).
+
+Verilator, `POLYGLOT_SLOW=1` (real rate), measured wall times:
+
+| Test | Result | Wall |
+| --- | --- | --- |
+| `test_tp_cp_blink_real` (one full period, rise to rise 24 000 007 cycles) | PASS | 1265 s |
+| `test_tp_cp_morse_real` (two elements of 7 682 100 cycles and the third's rise) | PASS | 745 s |
+| `test_tp_cp_pulsegroup_real` (three periods, 2.7 M cycles) | PASS | 118 s |
+| `test_tp_mp_pio_1hz_real` (30 000 000 cycles high) | PASS | part of a 3843 s module run |
+| `test_tp_mp_pio_uart_rx_full` (both programs, full texts) | PASS | part of the same run |
+| `test_tp_mp_pio_pwm` | PASS | about 70 s |
+
+Verilator, fast tests: `test_tp_sd` 5 tests PASS in 120 s; `test_tp_cp_hand` 3 PASS; `test_tp_slow` fast tests 2 PASS.
+
+`make tp-static`: 7 tests pass, also from a clean `git archive` of the head with `python3 -B -m unittest test_tp_static`. `dune build --root .` rc 0.
+
+Plants run against these tests: swapping the X and Y preamble patterns in the S/PDIF stimulus builder makes both S/PDIF tests fail (23 of 24 subframes differ in preamble, decoded from the pad by `tp_spdif.py`); the Ncr sweep fails if the expected minima are shifted by one.
 
 ## How to run
 
