@@ -68,7 +68,10 @@ the program pulls a word before every fifth, ninth, ... slot. It never pulls aft
 falls through after the count is used up, and the wrap returns to the packet loop, which pulls the next
 count word. (The earlier layout pulled in stop bit 1 of every slot: after a packet whose slot count was a
 multiple of 4 it read the next packet's count word as data. Fixed; `test_back_to_back_*` in
-`test_prog_dmx512.py` covers slot counts mod 4 back to back.)
+`test_prog_dmx512.py` covers slot counts mod 4 back to back. Checked against the old placement: with the old program
+(`git show 2a1b7b1^:programs/dmx512/dmx512.pio`, assembled into a scratch `dmx512.json`) `test_back_to_back_packets_for_each_slot_count_mod_4[3-4]` and
+`test_back_to_back_511_then_512_channels` fail (a packet of 4 or 512 slots reads the next count word as data), and the other
+9 tests pass; with the fix all pass.)
 
 The MAB is 49 ticks: 48 in the mark instruction and `nop`, plus the `pull block` tick. The break is
 386 ticks: the `set pins, 2`, the `set y`, and the 12 passes of 32 ticks.
