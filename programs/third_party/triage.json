@@ -1,0 +1,1174 @@
+{
+ "pico-extras": [
+  {
+   "file": "pico-extras/src/common/pico_scanvideo/scanvideo.pio",
+   "assembles": true,
+   "program": "video_24mhz_composable_default",
+   "words": 16,
+   "pio_version": 0,
+   "side_set": null,
+   "origin": 0,
+   "wrap_target": 11,
+   "wrap": 13,
+   "hex": [
+    "6060",
+    "20C4",
+    "60B0",
+    "6010",
+    "6030",
+    "0045",
+    "60B0",
+    "6010",
+    "6030",
+    "6010",
+    "0049",
+    "6010",
+    "60B0",
+    "6010",
+    "6000",
+    "60B0"
+   ],
+   "pgasm_identical_file": true,
+   "pgasm_rc": 0,
+   "pgasm_err": []
+  },
+  {
+   "file": "pico-extras/src/common/pico_scanvideo/scanvideo.pio",
+   "assembles": true,
+   "program": "video_24mhz_composable_raw1p_2cycle",
+   "words": 16,
+   "pio_version": 0,
+   "side_set": null,
+   "origin": 0,
+   "wrap_target": 11,
+   "wrap": 13,
+   "hex": [
+    "6060",
+    "20C4",
+    "60B0",
+    "6010",
+    "6030",
+    "0045",
+    "60B0",
+    "6010",
+    "6030",
+    "6010",
+    "0049",
+    "6010",
+    "60B0",
+    "6010",
+    "6010",
+    "60B0"
+   ],
+   "pgasm_identical_file": true,
+   "pgasm_rc": 0,
+   "pgasm_err": []
+  },
+  {
+   "file": "pico-extras/src/rp2_common/pico_audio_i2s/audio_i2s.pio",
+   "assembles": true,
+   "program": "audio_i2s",
+   "words": 8,
+   "pio_version": 0,
+   "side_set": {
+    "size": 2,
+    "optional": false,
+    "pindirs": false
+   },
+   "origin": -1,
+   "wrap_target": 0,
+   "wrap": 7,
+   "hex": [
+    "7001",
+    "1840",
+    "6001",
+    "E82E",
+    "6001",
+    "0844",
+    "7001",
+    "F82E"
+   ],
+   "pgasm_identical_file": true,
+   "pgasm_rc": 0,
+   "pgasm_err": []
+  },
+  {
+   "file": "pico-extras/src/rp2_common/pico_audio_i2s/audio_i2s.pio",
+   "assembles": true,
+   "program": "audio_i2s_swapped",
+   "words": 8,
+   "pio_version": 0,
+   "side_set": {
+    "size": 2,
+    "optional": false,
+    "pindirs": false
+   },
+   "origin": -1,
+   "wrap_target": 0,
+   "wrap": 7,
+   "hex": [
+    "6801",
+    "1840",
+    "6001",
+    "F02E",
+    "6001",
+    "1044",
+    "6801",
+    "F82E"
+   ],
+   "pgasm_identical_file": true,
+   "pgasm_rc": 0,
+   "pgasm_err": []
+  },
+  {
+   "file": "pico-extras/src/rp2_common/pico_audio_pwm/audio_pwm.pio",
+   "assembles": true,
+   "program": "pwm_one_bit_dither",
+   "words": 10,
+   "pio_version": 0,
+   "side_set": {
+    "size": 2,
+    "optional": true,
+    "pindirs": false
+   },
+   "origin": -1,
+   "wrap_target": 1,
+   "wrap": 9,
+   "hex": [
+    "A242",
+    "6001",
+    "B826",
+    "0043",
+    "B022",
+    "0045",
+    "00E0",
+    "80A0",
+    "60C7",
+    "6047"
+   ],
+   "pgasm_identical_file": true,
+   "pgasm_rc": 0,
+   "pgasm_err": []
+  },
+  {
+   "file": "pico-extras/src/rp2_common/pico_audio_pwm/audio_pwm.pio",
+   "assembles": true,
+   "program": "pwm_two_bit_dither",
+   "words": 12,
+   "pio_version": 0,
+   "side_set": {
+    "size": 2,
+    "optional": true,
+    "pindirs": false
+   },
+   "origin": -1,
+   "wrap_target": 1,
+   "wrap": 11,
+   "hex": [
+    "A242",
+    "6001",
+    "6001",
+    "6001",
+    "B826",
+    "0045",
+    "B022",
+    "0047",
+    "00E0",
+    "80A0",
+    "60C7",
+    "6047"
+   ],
+   "pgasm_identical_file": true,
+   "pgasm_rc": 0,
+   "pgasm_err": []
+  },
+  {
+   "file": "pico-extras/src/rp2_common/pico_audio_spdif/audio_spdif.pio",
+   "assembles": true,
+   "program": "audio_spdif",
+   "words": 4,
+   "pio_version": 0,
+   "side_set": {
+    "size": 1,
+    "optional": false,
+    "pindirs": false
+   },
+   "origin": -1,
+   "wrap_target": 0,
+   "wrap": 3,
+   "hex": [
+    "6021",
+    "0020",
+    "7021",
+    "1022"
+   ],
+   "pgasm_identical_file": true,
+   "pgasm_rc": 0,
+   "pgasm_err": []
+  },
+  {
+   "file": "pico-extras/src/rp2_common/pico_scanvideo_dbi/control.pio",
+   "assembles": false,
+   "error": [
+    "/home/aryan/protocol-emulator-asic/.claude/worktrees/agent-a9d9863b8c4e7feb2/programs/third_party/pico-extras/src/rp2_common/pico_scanvideo_dbi/control.pio:12.1-7: unknown directive .extern",
+    "   12 | .extern data_run_out",
+    "      | ^~~~~~~"
+   ]
+  },
+  {
+   "file": "pico-extras/src/rp2_common/pico_scanvideo_dpi/timing.pio",
+   "assembles": true,
+   "program": "video_htiming",
+   "words": 6,
+   "pio_version": 0,
+   "side_set": {
+    "size": 1,
+    "optional": false,
+    "pindirs": false
+   },
+   "origin": -1,
+   "wrap_target": 1,
+   "wrap": 5,
+   "hex": [
+    "80A0",
+    "70F0",
+    "702D",
+    "6003",
+    "B042",
+    "0044"
+   ],
+   "pgasm_identical_file": true,
+   "pgasm_rc": 0,
+   "pgasm_err": []
+  },
+  {
+   "file": "pico-extras/src/rp2_common/pico_scanvideo_dpi/timing.pio",
+   "assembles": true,
+   "program": "video_htiming_states",
+   "words": 4,
+   "pio_version": 0,
+   "side_set": {
+    "size": 1,
+    "optional": false,
+    "pindirs": false
+   },
+   "origin": -1,
+   "wrap_target": 0,
+   "wrap": 3,
+   "hex": [
+    "C000",
+    "C001",
+    "C004",
+    "C044"
+   ],
+   "pgasm_identical_file": true,
+   "pgasm_rc": 0,
+   "pgasm_err": []
+  },
+  {
+   "file": "pico-extras/src/rp2_common/pico_sd_card/sd_card.pio",
+   "assembles": true,
+   "program": "sd_clk",
+   "words": 2,
+   "pio_version": 0,
+   "side_set": {
+    "size": 1,
+    "optional": false,
+    "pindirs": false
+   },
+   "origin": -1,
+   "wrap_target": 0,
+   "wrap": 1,
+   "hex": [
+    "D007",
+    "C047"
+   ],
+   "pgasm_identical_file": true,
+   "pgasm_rc": 0,
+   "pgasm_err": []
+  },
+  {
+   "file": "pico-extras/src/rp2_common/pico_sd_card/sd_card.pio",
+   "assembles": true,
+   "program": "sd_cmd_or_dat",
+   "words": 19,
+   "pio_version": 0,
+   "side_set": null,
+   "origin": 0,
+   "wrap_target": 8,
+   "wrap": 15,
+   "hex": [
+    "E00F",
+    "E08F",
+    "60F0",
+    "6030",
+    "2047",
+    "6001",
+    "0045",
+    "60F0",
+    "60F0",
+    "6030",
+    "E080",
+    "20A0",
+    "2020",
+    "2047",
+    "4001",
+    "004E",
+    "4004",
+    "0050",
+    "60F0"
+   ],
+   "pgasm_identical_file": true,
+   "pgasm_rc": 0,
+   "pgasm_err": []
+  }
+ ],
+ "Adafruit_CircuitPython_PIOASM": [
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_7seg.py",
+   "error": null,
+   "programs": [
+    {
+     "words": 1,
+     "hex": [
+      "600e"
+     ],
+     "kw": {
+      "sideset_enable": 0
+     }
+    }
+   ],
+   "state_machines": [
+    {
+     "frequency": 4000,
+     "kw": {
+      "first_out_pin": "GP9",
+      "out_pin_count": 14,
+      "auto_pull": true,
+      "pull_threshold": 14,
+      "sideset_enable": 0
+     },
+     "words": 1
+    }
+   ]
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_7seg_fader.py",
+   "error": "AttributeError(\"module 'time' has no attribute 'localtime'\")",
+   "programs": [],
+   "state_machines": []
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_background_morse.py",
+   "error": null,
+   "programs": [
+    {
+     "words": 4,
+     "hex": [
+      "6021",
+      "a001",
+      "602f",
+      "1f43"
+     ],
+     "kw": {
+      "sideset_enable": 0
+     }
+    }
+   ],
+   "state_machines": [
+    {
+     "frequency": 1000000,
+     "kw": {
+      "first_out_pin": "LED",
+      "pull_threshold": 16,
+      "auto_pull": true,
+      "out_shift_right": false,
+      "sideset_enable": 0
+     },
+     "words": 4
+    }
+   ]
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_blink.py",
+   "error": "TypeError(\"'CPStateMachine' object does not support the context manager protocol\")",
+   "programs": [
+    {
+     "words": 9,
+     "hex": [
+      "80a0",
+      "6040",
+      "a022",
+      "e001",
+      "0044",
+      "a022",
+      "e000",
+      "0047",
+      "0002"
+     ],
+     "kw": {
+      "sideset_enable": 0
+     }
+    }
+   ],
+   "state_machines": [
+    {
+     "frequency": 125000000,
+     "kw": {
+      "first_set_pin": "LED",
+      "wait_for_txstall": false
+     },
+     "words": 9
+    }
+   ]
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_hello.py",
+   "error": null,
+   "programs": [
+    {
+     "words": 3,
+     "hex": [
+      "80a0",
+      "6001",
+      "0000"
+     ],
+     "kw": {
+      "sideset_enable": 0
+     }
+    }
+   ],
+   "state_machines": [
+    {
+     "frequency": 4000,
+     "kw": {
+      "first_out_pin": "LED"
+     },
+     "words": 3
+    }
+   ]
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_i2s_codec.py",
+   "error": "ValueError('Precision not allowed in integer format specifier')",
+   "programs": [
+    {
+     "words": 20,
+     "hex": [
+      "8080",
+      "8080",
+      "8080",
+      "8080",
+      "6060",
+      "80a0",
+      "a027",
+      "6160",
+      "a941",
+      "6001",
+      "4001",
+      "0989",
+      "7001",
+      "5001",
+      "b941",
+      "7001",
+      "5001",
+      "198f",
+      "6001",
+      "4001"
+     ],
+     "kw": {
+      "sideset_enable": false,
+      "sideset_pin_count": 2
+     }
+    }
+   ],
+   "state_machines": [
+    {
+     "frequency": 6144000,
+     "kw": {
+      "first_out_pin": "D9",
+      "first_in_pin": "D10",
+      "first_sideset_pin": "D5",
+      "sideset_pin_count": 2,
+      "auto_pull": true,
+      "auto_push": true,
+      "out_shift_right": false,
+      "in_shift_right": false,
+      "pull_threshold": 16,
+      "push_threshold": 16,
+      "wait_for_txstall": false,
+      "wrap_target": 8
+     },
+     "words": 20
+    }
+   ]
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_i2sout.py",
+   "error": null,
+   "programs": [
+    {
+     "words": 10,
+     "hex": [
+      "8880",
+      "a827",
+      "e84e",
+      "7201",
+      "1a83",
+      "7201",
+      "fa4e",
+      "6201",
+      "0a87",
+      "6201"
+     ],
+     "kw": {
+      "sideset_enable": false,
+      "sideset_pin_count": 2
+     }
+    }
+   ],
+   "state_machines": [
+    {
+     "frequency": 4800000,
+     "kw": {
+      "first_out_pin": "D12",
+      "first_sideset_pin": "D10",
+      "sideset_pin_count": 2,
+      "auto_pull": false,
+      "out_shift_right": false,
+      "pull_threshold": 32,
+      "wait_for_txstall": false
+     },
+     "words": 10
+    }
+   ]
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_led_brightness.py",
+   "error": null,
+   "programs": [
+    {
+     "words": 2,
+     "hex": [
+      "e200",
+      "e001"
+     ],
+     "kw": {
+      "sideset_enable": 0
+     }
+    },
+    {
+     "words": 2,
+     "hex": [
+      "e000",
+      "e001"
+     ],
+     "kw": {
+      "sideset_enable": 0
+     }
+    },
+    {
+     "words": 1,
+     "hex": [
+      "e001"
+     ],
+     "kw": {
+      "sideset_enable": 0
+     }
+    }
+   ],
+   "state_machines": [
+    {
+     "frequency": 10000,
+     "kw": {
+      "first_set_pin": "LED"
+     },
+     "words": 2
+    }
+   ]
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_neopixel.py",
+   "error": null,
+   "programs": [
+    {
+     "words": 4,
+     "hex": [
+      "6621",
+      "1323",
+      "1400",
+      "a442"
+     ],
+     "kw": {
+      "sideset_enable": false,
+      "sideset_pin_count": 1,
+      "wrap": 3,
+      "wrap_target": 0
+     }
+    }
+   ],
+   "state_machines": [
+    {
+     "frequency": 12800000,
+     "kw": {
+      "first_sideset_pin": "NEOPIXEL",
+      "auto_pull": true,
+      "out_shift_right": false,
+      "pull_threshold": 8
+     },
+     "words": 4
+    }
+   ]
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_neopixel_bg.py",
+   "error": "ModuleNotFoundError(\"No module named 'adafruit_pixelbuf'\")",
+   "programs": [],
+   "state_machines": []
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_pdm.py",
+   "error": null,
+   "programs": [
+    {
+     "words": 2,
+     "hex": [
+      "5001",
+      "8040"
+     ],
+     "kw": {
+      "sideset_enable": false,
+      "sideset_pin_count": 1
+     }
+    }
+   ],
+   "state_machines": [
+    {
+     "frequency": 1536000,
+     "kw": {
+      "first_in_pin": "D12",
+      "first_sideset_pin": "D11",
+      "auto_push": false,
+      "in_shift_right": true,
+      "push_threshold": 32
+     },
+     "words": 2
+    }
+   ]
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_print_c_program.py",
+   "error": null,
+   "programs": [
+    {
+     "words": 4,
+     "hex": [
+      "6121",
+      "1123",
+      "1100",
+      "a142"
+     ],
+     "kw": {
+      "sideset_enable": false,
+      "sideset_pin_count": 1,
+      "wrap": 3,
+      "wrap_target": 0
+     }
+    },
+    {
+     "words": 4,
+     "hex": [
+      "6121",
+      "1123",
+      "1100",
+      "a142"
+     ],
+     "kw": {
+      "sideset_enable": false,
+      "sideset_pin_count": 1,
+      "wrap": 3,
+      "wrap_target": 0
+     }
+    }
+   ],
+   "state_machines": []
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_pulsegroup.py",
+   "error": "ModuleNotFoundError(\"No module named 'adafruit_ticks'\")",
+   "programs": [],
+   "state_machines": []
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_rotaryencoder.py",
+   "error": "TypeError('can only concatenate str (not \"int\") to str')",
+   "programs": [
+    {
+     "words": 7,
+     "hex": [
+      "4002",
+      "a026",
+      "00a5",
+      "a0c3",
+      "0000",
+      "8020",
+      "a041"
+     ],
+     "kw": {
+      "sideset_enable": 0
+     }
+    },
+    {
+     "words": 1,
+     "hex": [
+      "e05f"
+     ],
+     "kw": {
+      "sideset_enable": 0
+     }
+    }
+   ],
+   "state_machines": []
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_rp2350_fifo.py",
+   "error": "TypeError(\"'function' object does not support item assignment\")",
+   "programs": [
+    {
+     "words": 8,
+     "hex": [
+      "8098",
+      "a027",
+      "e001",
+      "0043",
+      "8099",
+      "a027",
+      "e000",
+      "0047"
+     ],
+     "kw": {
+      "sideset_enable": 0,
+      "pio_version": 1,
+      "fifo_type": "txget",
+      "set_pin_count": 1
+     }
+    }
+   ],
+   "state_machines": [
+    {
+     "frequency": 10000000,
+     "kw": {
+      "first_set_pin": "GP25",
+      "sideset_enable": 0,
+      "pio_version": 1,
+      "fifo_type": "txget",
+      "set_pin_count": 1
+     },
+     "words": 8
+    }
+   ]
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_rxuart.py",
+   "error": null,
+   "programs": [
+    {
+     "words": 4,
+     "hex": [
+      "2020",
+      "ea27",
+      "4001",
+      "0642"
+     ],
+     "kw": {
+      "sideset_enable": 0
+     }
+    }
+   ],
+   "state_machines": []
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_simpletest.py",
+   "error": null,
+   "programs": [
+    {
+     "words": 2,
+     "hex": [
+      "e001",
+      "e000"
+     ],
+     "kw": {
+      "sideset_enable": 0
+     }
+    }
+   ],
+   "state_machines": [
+    {
+     "frequency": 2000,
+     "kw": {
+      "first_set_pin": "D13"
+     },
+     "words": 2
+    }
+   ]
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_txuart.py",
+   "error": null,
+   "programs": [
+    {
+     "words": 4,
+     "hex": [
+      "9fa0",
+      "f727",
+      "6001",
+      "0642"
+     ],
+     "kw": {
+      "sideset_enable": true,
+      "sideset_pin_count": 1
+     }
+    }
+   ],
+   "state_machines": []
+  },
+  {
+   "file": "Adafruit_CircuitPython_PIOASM/examples/pioasm_wrap.py",
+   "error": null,
+   "programs": [
+    {
+     "words": 3,
+     "hex": [
+      "e081",
+      "e000",
+      "e001"
+     ],
+     "kw": {
+      "sideset_enable": 0,
+      "wrap": 2,
+      "wrap_target": 1
+     }
+    }
+   ],
+   "state_machines": []
+  }
+ ],
+ "micropython": [
+  {
+   "file": "micropython/examples/rp2/pio_1hz.py",
+   "programs": {
+    "blink_1hz": {
+     "words": 10,
+     "hex": [
+      "c010",
+      "e001",
+      "e53f",
+      "bd42",
+      "0043",
+      "a042",
+      "e000",
+      "e53f",
+      "bd42",
+      "0048"
+     ],
+     "execctrl": "0x9000",
+     "shiftctrl": "0x0",
+     "out_init": null,
+     "set_init": 2,
+     "sideset_init": null
+    }
+   },
+   "state_machines": [
+    {
+     "id": 0,
+     "kw": {
+      "freq": 2000,
+      "set_base": 25
+     }
+    }
+   ]
+  },
+  {
+   "file": "micropython/examples/rp2/pio_exec.py",
+   "programs": {
+    "prog": {
+     "words": 0,
+     "hex": [],
+     "execctrl": "0x0",
+     "shiftctrl": "0x0",
+     "out_init": null,
+     "set_init": 2,
+     "sideset_init": null
+    }
+   },
+   "state_machines": [
+    {
+     "id": 0,
+     "kw": {
+      "set_base": 25
+     }
+    }
+   ]
+  },
+  {
+   "file": "micropython/examples/rp2/pio_pinchange.py",
+   "programs": {
+    "wait_pin_low": {
+     "words": 3,
+     "hex": [
+      "2020",
+      "c030",
+      "20a0"
+     ],
+     "execctrl": "0x2000",
+     "shiftctrl": "0x0",
+     "out_init": null,
+     "set_init": null,
+     "sideset_init": null
+    }
+   },
+   "state_machines": [
+    {
+     "id": 0,
+     "kw": {
+      "in_base": 16
+     }
+    },
+    {
+     "id": 1,
+     "kw": {
+      "in_base": 17
+     }
+    }
+   ]
+  },
+  {
+   "file": "micropython/examples/rp2/pio_pwm.py",
+   "programs": {
+    "pwm_prog": {
+     "words": 6,
+     "hex": [
+      "9080",
+      "a027",
+      "a046",
+      "00a5",
+      "b842",
+      "0083"
+     ],
+     "execctrl": "0x40005000",
+     "shiftctrl": "0x0",
+     "out_init": null,
+     "set_init": null,
+     "sideset_init": 2
+    }
+   },
+   "state_machines": [
+    {
+     "id": 0,
+     "kw": {
+      "freq": 20000000,
+      "sideset_base": 25
+     }
+    }
+   ]
+  },
+  {
+   "file": "micropython/examples/rp2/pio_quadrature_encoder.py",
+   "programs": {
+    "pio_quadrature": {
+     "words": 8,
+     "hex": [
+      "4002",
+      "a026",
+      "00a5",
+      "a0c3",
+      "0000",
+      "8020",
+      "c030",
+      "a041"
+     ],
+     "execctrl": "0x7000",
+     "shiftctrl": "0x0",
+     "out_init": null,
+     "set_init": null,
+     "sideset_init": null
+    }
+   },
+   "state_machines": [
+    {
+     "id": 0,
+     "kw": {
+      "freq": 160000,
+      "in_base": 2
+     }
+    }
+   ]
+  },
+  {
+   "file": "micropython/examples/rp2/pio_uart_rx.py",
+   "programs": {
+    "uart_rx_mini": {
+     "words": 4,
+     "hex": [
+      "2020",
+      "ea27",
+      "4001",
+      "0642"
+     ],
+     "execctrl": "0x3000",
+     "shiftctrl": "0x80850000",
+     "out_init": null,
+     "set_init": null,
+     "sideset_init": null
+    },
+    "uart_rx": {
+     "words": 9,
+     "hex": [
+      "2020",
+      "ea27",
+      "4001",
+      "0642",
+      "00c8",
+      "c024",
+      "20a0",
+      "0000",
+      "8020"
+     ],
+     "execctrl": "0x8000",
+     "shiftctrl": "0x40000",
+     "out_init": null,
+     "set_init": null,
+     "sideset_init": null
+    }
+   },
+   "state_machines": [
+    {
+     "id": 0,
+     "kw": {
+      "freq": 76800,
+      "in_base": 3,
+      "jmp_pin": 3
+     }
+    }
+   ]
+  },
+  {
+   "file": "micropython/examples/rp2/pio_uart_tx.py",
+   "programs": {
+    "uart_tx": {
+     "words": 5,
+     "hex": [
+      "80a0",
+      "f727",
+      "6601",
+      "0042",
+      "be42"
+     ],
+     "execctrl": "0x40004000",
+     "shiftctrl": "0x80000",
+     "out_init": 3,
+     "set_init": null,
+     "sideset_init": 3
+    }
+   },
+   "state_machines": [
+    {
+     "id": 0,
+     "kw": {
+      "freq": 921600,
+      "sideset_base": 10,
+      "out_base": 10
+     }
+    },
+    {
+     "id": 1,
+     "kw": {
+      "freq": 921600,
+      "sideset_base": 11,
+      "out_base": 11
+     }
+    },
+    {
+     "id": 2,
+     "kw": {
+      "freq": 921600,
+      "sideset_base": 12,
+      "out_base": 12
+     }
+    },
+    {
+     "id": 3,
+     "kw": {
+      "freq": 921600,
+      "sideset_base": 13,
+      "out_base": 13
+     }
+    },
+    {
+     "id": 4,
+     "kw": {
+      "freq": 921600,
+      "sideset_base": 14,
+      "out_base": 14
+     }
+    },
+    {
+     "id": 5,
+     "kw": {
+      "freq": 921600,
+      "sideset_base": 15,
+      "out_base": 15
+     }
+    },
+    {
+     "id": 6,
+     "kw": {
+      "freq": 921600,
+      "sideset_base": 16,
+      "out_base": 16
+     }
+    },
+    {
+     "id": 7,
+     "kw": {
+      "freq": 921600,
+      "sideset_base": 17,
+      "out_base": 17
+     }
+    }
+   ]
+  },
+  {
+   "file": "micropython/examples/rp2/pio_ws2812.py",
+   "programs": {
+    "ws2812": {
+     "words": 4,
+     "hex": [
+      "6221",
+      "1123",
+      "1400",
+      "a442"
+     ],
+     "execctrl": "0x3000",
+     "shiftctrl": "0x30020000",
+     "out_init": null,
+     "set_init": null,
+     "sideset_init": 2
+    }
+   },
+   "state_machines": [
+    {
+     "id": 0,
+     "kw": {
+      "freq": 8000000,
+      "sideset_base": 22
+     }
+    }
+   ]
+  },
+  {
+   "file": "micropython/examples/rp2/pwm_fade.py",
+   "not_pio": true
+  }
+ ]
+}
