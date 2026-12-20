@@ -35,7 +35,12 @@ OP_IDCODE, OP_BYPASS = 0x1, 0xF
 
 
 class TapModel(object):
-    def __init__(self, idcode=IDCODE_VALUE):
+    def __init__(self, idcode=IDCODE_VALUE, tco_cycles=0):
+        # tco_cycles: extra sysclk cycles between the TCK falling edge at the pad and TDO changing at the pad
+        # (the TAP's clock-to-out plus the pad delay; real TAPs: 5 to 25 ns, plus about 10 ns, so 1 to 3 cycles
+        # at 60 MHz). The stepper itself adds one cycle between a pad change and the model's answer.
+        self.tco = tco_cycles
+        self.pending = []  # [cycles left, TDO value]
         self.idcode = idcode
         self.state = TLR
         self.ir = OP_IDCODE
@@ -52,6 +57,10 @@ class TapModel(object):
     def step(self, tck, tms, tdi):
         """Advance by one sysclk cycle with the pins as the chip drives them. Returns TDO."""
         self.clock += 1
+        for item in self.pending:
+            item[0] -= 1
+        while self.pending and self.pending[0][0] <= 0:
+            self.tdo = self.pending.pop(0)[1]
         if tck and not self.last_tck:  # rising edge: sample TMS and TDI, act, change state
             self.edges.append(self.clock)
             st = self.state
@@ -72,9 +81,10 @@ class TapModel(object):
                 self.ir = OP_IDCODE
             self.state = nxt
         if (not tck) and self.last_tck:  # falling edge: TDO changes
-            if self.state in (SHIFT_DR, SHIFT_IR):
-                self.tdo = self.sr & 1
+            new = (self.sr & 1) if self.state in (SHIFT_DR, SHIFT_IR) else 0
+            if self.tco <= 0:
+                self.tdo = new
             else:
-                self.tdo = 0
+                self.pending.append([self.tco, new])
         self.last_tck = tck
         return self.tdo
