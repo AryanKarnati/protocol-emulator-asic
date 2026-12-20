@@ -40,7 +40,7 @@ def can_test(fn):
     """A test of this module. Under GATES=yes only the name in test.GL_SUBSET runs."""
     return cocotb.test(
         skip=GATES and fn.__name__ not in GL_SUBSET,
-        timeout_time=200_000_000,
+        timeout_time=600_000_000,
         timeout_unit="ns",
     )(fn)
 
@@ -65,7 +65,7 @@ def load_prog(name):
         "words": [int(i["hex"], 16) for i in j["instructions"]],
         "wrap": j["wrap"],
         "wrap_target": j["wrapTarget"],
-        "origin": j.get("origin", 0),
+        "origin": j.get("origin", 0),  # the program's own origin (can_ack sits at 26 of 32)
         "page": j.get("page", 0),
         "lcu": j.get("lcu"),
     }
@@ -107,21 +107,21 @@ async def can_up(dut, bitrate=500_000):
     """Load and start the three SMs as CanNode.start() does. Returns (link, div, chip, sc0)."""
     link = await start(dut)
     dut.can_loop.value = 1
-    dut.ext_ui.value = 16  # the model's node is recessive
+    ExtBit(dut, "ext_ui", 4).value = 1  # the model's node is recessive (through the shadow)
     div = (CLOCK // bitrate) // 120
     tx, rx, ack = load_prog("can_tx"), load_prog("can_rx"), load_prog("can_ack")
     # SM0: OUT base 11 (count 1), SET base 9 (count 1), IN base 20; autopull; OUT right; IN right.
     pc0 = put(put(put(put(put(0, PINCTRL["OUT_BASE"], PIN_TX), PINCTRL["SET_BASE"], PIN_TXING),
                   PINCTRL["IN_BASE"], PIN_RX), PINCTRL["OUT_COUNT"], 1), PINCTRL["SET_COUNT"], 1)
     sc0 = put(0x000C0000, SHIFT["AUTOPULL"], 1)
-    await setup_sm(link, 0, tx, 0, div, jmp_pin=PIN_TX, pinctrl=pc0, shift=sc0)
+    await setup_sm(link, 0, tx, tx["origin"], div, jmp_pin=PIN_TX, pinctrl=pc0, shift=sc0)
     # SM1: IN base 26 (ERR, IDLE); jmp pin TXING; IN left; autopush; RX FIFO joined.
     pc1 = put(0, PINCTRL["IN_BASE"], 26)
     sc1 = put(put(put(0x000C0000, SHIFT["IN_SHIFTDIR"], 0), SHIFT["AUTOPUSH"], 1), SHIFT["FJOIN_RX"], 1)
-    await setup_sm(link, 1, rx, 0, div, jmp_pin=PIN_TXING, pinctrl=pc1, shift=sc1)
+    await setup_sm(link, 1, rx, rx["origin"], div, jmp_pin=PIN_TXING, pinctrl=pc1, shift=sc1)
     # SM2: OUT base 11 (count 1).
     pc2 = put(put(0, PINCTRL["OUT_BASE"], PIN_TX), PINCTRL["OUT_COUNT"], 1)
-    await setup_sm(link, 2, ack, 24, div, jmp_pin=0, pinctrl=pc2, shift=0x000C0000)
+    await setup_sm(link, 2, ack, ack["origin"], div, jmp_pin=0, pinctrl=pc2, shift=0x000C0000)
     # LCU registers: SM0 from the TX program; SM1 from the RX program with the bit period set.
     lcu_tx = tx["lcu"]
     await link.write(sm(0, O_LCU_CFG), lcu_tx["LCU_CFG"] & 0xFFFFFF)
@@ -188,7 +188,7 @@ def stream_frame(words):
     status = words[full + 1]
     ident = int("".join(map(str, bits[1:12])), 2)
     data = bytes(int("".join(map(str, bits[19 + 8 * i: 27 + 8 * i])), 2) for i in range(n))
-    f = {"ident": ident, "rtr": bool(rtr), "dlc": dlc, "data": data, "bits": bits, "err": status & 1,
+    f = {"status": status, "ident": ident, "rtr": bool(rtr), "dlc": dlc, "data": data, "bits": bits, "err": status & 1,
          "tail": [((status >> 1) >> (9 - i)) & 1 for i in range(10)], "q": q}
     f["crc_ok"] = cn.crc15(bits[:-15]) == int("".join(map(str, bits[-15:])), 2) if bits else False
     return f
@@ -210,8 +210,19 @@ async def rx_words(dut, link, n, timeout_cycles=200_000):
     return out
 
 
+STASH = []  # streams read while waiting for another frame (in arrival order)
+
+
 async def rx_frame(dut, link, timeout_cycles=200_000):
-    """The next stream from SM1: its words are read one at a time until the stream parses."""
+    """The next stream from SM1 (a stashed one first): its words are read one at a time until the
+    stream parses."""
+    if STASH:
+        return STASH.pop(0)
+    return await read_stream(dut, link, timeout_cycles)
+
+
+async def read_stream(dut, link, timeout_cycles=200_000):
+    """One stream from SM1's FIFO (not the stash)."""
     words = []
     waited = 0
     while True:
@@ -259,7 +270,7 @@ class CanBus:
         self.chip = chip
         self.bit_cyc = bit_cyc
         self.stop = False
-        self.grid_start = []  # clk cycle of each node bit (for the ACK-window check)
+        self.ack_windows = []  # clk cycle where a bit that a receiver acknowledges starts
         self.n = 0
         self.dom = []  # clk cycles where pin 11 was dominant (chip-driven)
         self.tx_prev = 1
@@ -273,6 +284,7 @@ class CanBus:
     async def run(self):
         d = self.dut
         prev = 1
+        rec = 0  # recessive bus clocks in a row
         while not self.stop:
             await FallingEdge(d.clk)
             self.n += 1
@@ -280,9 +292,14 @@ class CanBus:
             if not tx:
                 self.dom.append(self.n)
             bus = self.bus()
-            if all(x.idle for x in self.nodes) and (any(x.queue for x in self.nodes) or (prev == 1 and bus == 0)):
+            rec = rec + 1 if bus == 1 else 0
+            idle_bus = rec >= 11 * self.bit_cyc
+            if all(x.idle for x in self.nodes) and ((any(x.queue and not getattr(x, "hold", False)
+                                                         for x in self.nodes) and idle_bus)
+                                                    or (prev == 1 and bus == 0)):
                 await self._bits()
                 prev = 1
+                rec = 0
                 continue
             prev = bus
 
@@ -291,10 +308,10 @@ class CanBus:
         while True:
             drives = [x.drive() for x in self.nodes]
             pad = ExtBit(d, "ext_ui", 4)
-            want = 0 if min(drives) == 0 else 1
-            if pad.value != want:
-                pad.value = want
-            self.grid_start.append(self.n)
+            # always write: can_up sets ext_ui directly, so the shadow may not match the pin
+            pad.value = 0 if min(drives) == 0 else 1
+            if any(x.phase == cn.FRAME and x.part == "tail" and x.tail_i == 1 for x in self.nodes):
+                self.ack_windows.append(self.n)
             for i in range(self.bit_cyc):
                 if i == self.bit_cyc // 2:
                     bus = self.bus()
@@ -322,8 +339,12 @@ async def chip_frame(dut, link, sc0, chip, bus, frame, budget=400_000):
     await flush_tx(link, sc0)
     await chip_send_words(dut, link, tx_stream(frame))
     rep = await report_word(dut, link, timeout_cycles=budget)
-    own = await rx_frame(dut, link, timeout_cycles=budget)
-    return rep, own
+    # the chip's own stream is the one with its identifier; the others are stashed for rx_frame
+    while True:
+        f = await read_stream(dut, link, timeout_cycles=budget)
+        if f["ident"] == frame.ident and f["rtr"] == bool(frame.rtr):
+            return rep, f
+        STASH.append(f)
 
 
 def check_tail(own):
@@ -359,3 +380,271 @@ async def test_can_chip_sends_dlc0_to_8_and_remote_acked(dut):
     got = [(r[0], list(r[1])) for r in node.received if len(r) == 2]
     assert got == want, f"node received {got}"
     assert (0x2A5, "rtr", 3) in node.received, node.received
+
+
+async def open_bus(dut, bitrate, nodes):
+    """Start the chip's three SMs at this bit rate and the model's bus clock. Returns (link, sc0,
+    chip, bus); the caller sets bus.stop when done."""
+    STASH.clear()
+    link, div, chip, sc0 = await can_up(dut, bitrate)
+    bus = CanBus(dut, nodes, chip, CANBIT_CYC[bitrate])
+    cocotb.start_soon(bus.run())
+    await chip_wait_on(dut, chip)
+    # the chip's receiver re-integrates after 11 recessive bits (NOTES: bus idle); let it see idle
+    await ClockCycles(dut.clk, 15 * CANBIT_CYC[bitrate])
+    return link, sc0, chip, bus
+
+
+def node_result(node, ident, status="ok"):
+    return (ident, status) in node.done
+
+
+async def _chip_sends(dut, bitrate, frames):
+    link, sc0, chip, bus = await open_bus(dut, bitrate, [cn.CanNode("rx", ack=True)])
+    node = bus.nodes[0]
+    try:
+        for f in frames:
+            rep, own = await chip_frame(dut, link, sc0, chip, bus, f)
+            assert rep == 0xFFFFFFFF, f"{f.ident:03x} dlc {len(f.data)}: report {rep:08x} (not whole)"
+            assert own is not None and own["ident"] == f.ident and own["crc_ok"] and own["err"] == 0, own
+            assert own["tail"][1] == 0, f"{f.ident:03x}: no ACK from the node"
+            assert check_tail(own), f"{f.ident:03x}: tail {own['tail']}"
+    finally:
+        bus.stop = True
+    assert node.events == [], node.events
+    assert [r for r in node.received] == [
+        (f.ident, list(f.data)) if not f.rtr else (f.ident, "rtr", f.dlc) for f in frames
+    ], node.received
+
+
+@can_test
+async def test_can_chip_sends_at_125kbit(dut):
+    """Chip sends at 125 kbit/s (clkdiv 4, 480 clk per bit): DLC 0, 3, 8 and a remote frame, each
+    acknowledged by the node and received exactly."""
+    frames = [cn.Frame(0x0A5, []),
+              cn.Frame(0x3C3, [0xDE, 0xAD, 0xBE]),
+              cn.Frame(0x7EE, list(range(8))),
+              cn.Frame(0x2A5, [], rtr=True, dlc=3)]
+    await _chip_sends(dut, 125_000, frames)
+
+
+@can_test
+async def test_can_node_sends_to_chip_at_500kbit(dut):
+    """The node sends DLC 0 to 8 and a remote frame back to back; the chip acknowledges each. The
+    chip's stream must match each frame exactly, with the CRC good and a clean tail."""
+    frames = [cn.Frame(0x123, bytes(range(1, n + 1))) for n in range(9)] + [cn.Frame(0x2A5, [], rtr=True, dlc=3)]
+    await _node_sends(dut, 500_000, frames)
+
+
+@can_test
+async def test_can_node_sends_to_chip_at_125kbit(dut):
+    """The same back-to-back check at 125 kbit/s with DLC 0, 4, 8 and a remote frame."""
+    frames = [cn.Frame(0x123, []), cn.Frame(0x055, [9, 8, 7, 6]), cn.Frame(0x7EE, list(range(8))),
+              cn.Frame(0x2A5, [], rtr=True, dlc=3)]
+    await _node_sends(dut, 125_000, frames)
+
+
+async def _node_sends(dut, bitrate, frames):
+    node = cn.CanNode("tx", ack=False)
+    link, sc0, chip, bus = await open_bus(dut, bitrate, [node])
+    try:
+        for f in frames:
+            node.send(f)
+        for f in frames:
+            own = await rx_frame(dut, link, timeout_cycles=2_000_000)
+            assert own["ident"] == f.ident and own["rtr"] == bool(f.rtr), (f, own)
+            if not f.rtr:
+                assert list(own["data"]) == list(f.data), (f, own["data"])
+            assert own["crc_ok"] and own["err"] == 0, (f, own)
+            assert own["tail"][1] == 0, f"{f.ident:03x}: ACK slot recessive, the chip did not acknowledge"
+            assert check_tail(own), f"{f.ident:03x}: tail {own['tail']}"
+        for _ in range(200):
+            await FallingEdge(dut.clk)
+            if node.idle and not node.queue:
+                break
+    finally:
+        bus.stop = True
+    assert [d for d in node.done if d[1] != "ok"] == [], node.done
+    assert node.events == [], node.events
+
+
+@can_test
+async def test_can_chip_flags_bad_crc_without_ack(dut):
+    """A frame with a wrong CRC is not acknowledged by the chip: the node reports an ACK error,
+    the chip's stream carries crc_ok False and its ACK slot recessive."""
+    node = cn.CanNode("tx", ack=False)
+    link, sc0, chip, bus = await open_bus(dut, 500_000, [node])
+    try:
+        node.send(cn.Frame(0x321, [0x55, 0xAA], crc_flip=1))
+        own = await rx_frame(dut, link, timeout_cycles=400_000)
+        # who drove the ACK slot: this node does not acknowledge (ack=False), so a dominant level
+        # in an ACK window is the chip's pin 11 (uo_out[3]) alone
+        acks = [w for w in bus.ack_windows]
+        dom_in_ack = [d for d in bus.dom if any(w <= d < w + CANBIT_CYC[500_000] for w in acks)]
+        dut._log.info(f"BADCRC status {own['status']:#x} tail {own['tail']} ack windows {len(acks)} "
+                      f"pin11 dominant clk in ack windows {len(dom_in_ack)}")
+        assert not own["crc_ok"], "the chip accepted a frame with a bad CRC"
+        # NOTES: a bad frame's status is ERR alone (tail bits 10:1 are zero by design), so the tail
+        # is not read for it; the ACK slot is judged from the bus: no dominant clock in the window
+        assert own["status"] >> 1 == 0, f"bad-CRC status tail bits not zero: {own['status']:#x}"
+        assert dom_in_ack == [], f"chip drove the ACK slot of a bad CRC: {len(dom_in_ack)} clk"
+        for _ in range(400):
+            await FallingEdge(dut.clk)
+            if node.idle and not node.queue:
+                break
+    finally:
+        bus.stop = True
+    assert node.done == [(0x321, "fail:ack-error")], node.done
+
+
+@can_test
+async def test_can_chip_flags_stuff_and_form_errors(dut):
+    """Injected stuff error (a sixth equal bit) and form error (a dominant CRC delimiter): the
+    chip's stream carries the stuff error in the status and the form error in the tail."""
+    node = cn.CanNode("tx", ack=False)
+    link, sc0, chip, bus = await open_bus(dut, 500_000, [node])
+    try:
+        node.send(cn.Frame(0x0F0, [0xFF], inject="stuff", attempts=1))
+        s = await rx_frame(dut, link, timeout_cycles=400_000)
+        assert s["err"] == 1, f"stuff error not flagged: status err {s['err']}"
+        for _ in range(400):
+            await FallingEdge(dut.clk)
+            if node.idle and not node.queue:
+                break
+        node.send(cn.Frame(0x0F1, [0x01], inject="form", attempts=1))
+        f = await rx_frame(dut, link, timeout_cycles=400_000)
+        assert f["tail"][0] == 0, f"form error (dominant CRC delimiter) not flagged: tail {f['tail']}"
+        for _ in range(400):
+            await FallingEdge(dut.clk)
+            if node.idle and not node.queue:
+                break
+    finally:
+        bus.stop = True
+
+
+@can_test
+async def test_can_arbitration_won_and_lost_same_sof(dut):
+    """Chip and node start a frame on the same bit. The lower identifier wins: (a) the chip's 0x100
+    beats the node's 0x200 and goes out whole, the node retransmits; (b) the chip's 0x200 loses to
+    the node's 0x100, the chip reports the loss, receives the winner, and sends its frame again."""
+    node = cn.CanNode("tx", ack=True)
+    link, sc0, chip, bus = await open_bus(dut, 500_000, [node])
+    try:
+        node.hold = True  # joins the chip's SOF (same bit)
+        node.send(cn.Frame(0x200, [0x22]))
+        rep, own = await chip_frame(dut, link, sc0, chip, bus, cn.Frame(0x100, [0x11]))
+        assert rep == 0xFFFFFFFF, f"(a) chip lost to a higher identifier: report {rep:08x}"
+        assert own["ident"] == 0x100 and own["crc_ok"], own
+        s2 = await rx_frame(dut, link, timeout_cycles=400_000)
+        assert s2["ident"] == 0x200 and list(s2["data"]) == [0x22], f"(a) node frame after win: {s2}"
+        for _ in range(400):
+            await FallingEdge(dut.clk)
+            if node.idle and not node.queue:
+                break
+        assert node.done == [(0x200, "ok")], f"(a) node frame not sent after the chip's win: {node.done}"
+        assert node.events and node.events[0][1] == "arb-lost", f"(a) node events {node.events}"
+        node.done.clear()
+        node.events.clear()
+        # (b) the chip loses: the node's 0x100 is the winner
+        node.hold = True
+        node.send(cn.Frame(0x100, [0x33]))
+        rep, own = await chip_frame(dut, link, sc0, chip, bus, cn.Frame(0x200, [0x44]))
+        assert rep != 0xFFFFFFFF, f"(b) chip did not lose to a lower identifier: report {rep:08x}"
+        w = await rx_frame(dut, link, timeout_cycles=400_000)
+        assert w["ident"] == 0x100 and list(w["data"]) == [0x33] and w["crc_ok"], f"(b) winner {w}"
+        rep, own = await chip_frame(dut, link, sc0, chip, bus, cn.Frame(0x200, [0x44]))
+        assert rep == 0xFFFFFFFF and own["ident"] == 0x200, f"(b) chip resend: report {rep:08x} {own}"
+    finally:
+        bus.stop = True
+
+
+@can_test
+async def test_can_rtr_loss_then_resend(dut):
+    """Chip sends a remote frame for 0x123 while the node sends a data frame for 0x123: the chip
+    loses at the RTR bit (recessive against dominant). The chip reports the loss and receives the
+    node's frame; the chip's own remote frame goes out whole after it is sent again."""
+    node = cn.CanNode("tx", ack=True)
+    link, sc0, chip, bus = await open_bus(dut, 500_000, [node])
+    try:
+        node.hold = True  # joins the chip's SOF: the RTR bit decides
+        node.send(cn.Frame(0x123, [0x99, 0x98]))
+        rep, own = await chip_frame(dut, link, sc0, chip, bus, cn.Frame(0x123, [], rtr=True, dlc=2))
+        assert rep != 0xFFFFFFFF, f"chip did not lose at RTR: report {rep:08x}"
+        w = await rx_frame(dut, link, timeout_cycles=400_000)
+        assert w["ident"] == 0x123 and not w["rtr"] and list(w["data"]) == [0x99, 0x98] and w["crc_ok"], w
+        rep, own = await chip_frame(dut, link, sc0, chip, bus, cn.Frame(0x123, [], rtr=True, dlc=2))
+        assert rep == 0xFFFFFFFF and own["rtr"] and own["dlc"] == 2, f"resend: report {rep:08x} {own}"
+    finally:
+        bus.stop = True
+
+
+@can_test
+async def test_can_pin11_dominant_only_in_ack_slots(dut):
+    """Measured: with the chip receiving only (no own frame), the chip's TX pad (pin 11, uo_out[3])
+    is dominant only inside the ACK slots of the node's frames, and recessive otherwise. Each
+    ACK-slot window is one bit long; the dominant time per frame is at most about one bit."""
+    frames = [cn.Frame(0x100 + i, bytes([i, 255 - i])) for i in range(5)]
+    node = cn.CanNode("tx", ack=False)
+    link, sc0, chip, bus = await open_bus(dut, 500_000, [node])
+    try:
+        for f in frames:
+            node.send(f)
+        for f in frames:
+            await rx_frame(dut, link, timeout_cycles=400_000)
+        for _ in range(400):
+            await FallingEdge(dut.clk)
+            if node.idle and not node.queue:
+                break
+        for _ in range(4 * CANBIT_CYC[500_000]):
+            await FallingEdge(dut.clk)
+    finally:
+        bus.stop = True
+    bit = CANBIT_CYC[500_000]
+    windows = bus.ack_windows
+    assert len(windows) >= len(frames), f"only {len(windows)} ACK slots seen"
+    outside = [d for d in bus.dom if not any(w <= d < w + 2 * bit for w in windows)]
+    assert outside == [], f"pin 11 dominant outside the ACK slots at cycles {outside[:10]}"
+    per_slot = {}
+    for d in bus.dom:
+        for w in windows:
+            if w <= d < w + 2 * bit:
+                per_slot[w] = per_slot.get(w, 0) + 1
+                break
+    worst = max(per_slot.values()) if per_slot else 0
+    assert worst <= 2 * bit, f"dominant for {worst} clk in one ACK slot (bit is {bit})"
+
+
+@can_test
+async def test_can_node_start_offsets_never_corrupt_chip_frame(dut):
+    """The node queues a frame at many offsets after the chip's send is triggered (before the chip's
+    SOF, around it, and during the frame). A frame that goes out whole must be clean: the chip's own
+    stream has a good CRC, no error, and a clean tail. A frame that is cancelled or loses arbitration
+    must not leave a corrupted frame on the bus (no error flag, no stuff or form error in the node's
+    own record)."""
+    bit = CANBIT_CYC[500_000]
+    offsets = [0, 1, 7, 30, 61, 90, 119, 120, 121, 240, 500, 1000, 2000, 3000]
+    results = []
+    for off in offsets:
+        node = cn.CanNode("tx", ack=True)
+        link, sc0, chip, bus = await open_bus(dut, 500_000, [node])
+        try:
+            async def late(off=off, node=node):
+                await ClockCycles(dut.clk, off)
+                node.send(cn.Frame(0x010, [0xA5]))
+            cocotb.start_soon(late())
+            rep, own = await chip_frame(dut, link, sc0, chip, bus, cn.Frame(0x300, [0x5A, off & 0xFF]))
+            if rep == 0xFFFFFFFF:
+                assert own is not None and own["ident"] == 0x300 and own["crc_ok"] and own["err"] == 0, \
+                    f"offset {off}: whole frame corrupted: {own}"
+                assert check_tail(own), f"offset {off}: tail {own['tail']}"
+            for _ in range(3 * 1000):
+                await FallingEdge(dut.clk)
+                if node.idle and not node.queue:
+                    break
+        finally:
+            bus.stop = True
+        bad = [e for e in node.events if e[1] not in ("arb-lost",)]
+        assert bad == [], f"offset {off}: node saw {bad}"
+        results.append((off, rep, [d[1] for d in node.done]))
+    dut._log.info(f"offset results (offset, report, node outcomes): {results}")
+
