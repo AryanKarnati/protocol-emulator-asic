@@ -41,7 +41,6 @@ Files here are copies, byte for byte, of the pinned upstream files (tools/vendor
 | path | sha256 |
 |---|---|
 | LICENSE | 56822b55ae6db43d26896a7fe861194f60aa2cad613c831f6d41c85e2db9eaa0 |
-| __pycache__/adafruit_pioasm.cpython-312.pyc | 299e96e9dddbcdfd8f7b0c7c9a56ea1868c23ce09bff93b5c26a5d3397c26896 |
 | adafruit_pioasm.py | 7973801e44b25f1d16b6af0bb8b35f3caed018f5bfd516fa9c8cda4a1a5f0d19 |
 | examples/pioasm_7seg.py | b24afde71e8cad68d17127ca25272a5c9408f1dcb7677fc030d54d69b60d04a8 |
 | examples/pioasm_7seg_fader.py | e0b3ab3b24ecc058aef0b94f4993e7089c3473f2697df19ef10024490cc25213 |
@@ -82,5 +81,4 @@ Files here are copies, byte for byte, of the pinned upstream files (tools/vendor
 | examples/rp2/pio_uart_tx.py | ae4ec43b4fd76b9eb981de22e5ee8bb911e9fec67c3445f630afa57a7debdc0e |
 | examples/rp2/pio_ws2812.py | 423860110f82b85ae62a5063d5c1c2cb7ad02df442bb1e841ab77f32fc953e2f |
 | examples/rp2/pwm_fade.py | 6b266735cec0b1549cdc6530e44365cc96960d4097f2c25cd2938b6839022cd3 |
-| ports/rp2/modules/__pycache__/rp2.cpython-312.pyc | 2555d1c7c54701cc54057ec5482cc0ebc61e6f7d6fa64f042bd8a8bd394ffea8 |
 | ports/rp2/modules/rp2.py | 5a9dc4e48ce272395768ac7273cf5e5ee48b36af5323f457c0d0c99e1ebcaf68 |

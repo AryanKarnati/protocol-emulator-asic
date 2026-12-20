@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+import sys
+sys.dont_write_bytecode = True
 #
 # Simulator-free checks of the third-party programs (docs/third_party.md): the vendored files are the pinned ones
 # (MANIFEST.md in sync), every pico-extras .pio that pioasm 2.3.1 assembles has its JSON on file, and the static triage
@@ -14,7 +16,7 @@ TP = Path(__file__).resolve().parent.parent / "programs" / "third_party"
 
 class ThirdPartyStatic(unittest.TestCase):
     def test_manifest_in_sync(self):
-        r = subprocess.run([sys.executable, str(TP / "tools" / "manifest.py"), "--check"])
+        r = subprocess.run([sys.executable, "-B", str(TP / "tools" / "manifest.py"), "--check"])
         self.assertEqual(r.returncode, 0, "MANIFEST.md differs from the vendored files: run tools/manifest.py")
 
     def test_pioasm_json_present(self):

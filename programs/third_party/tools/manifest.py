@@ -28,7 +28,7 @@ def build():
         out += [f"## {d}", "", f"- repository: {url}", f"- tag: {tag}", f"- commit: {commit}", f"- licence: {lic}", "",
                 "| path | sha256 |", "|---|---|"]
         for p in sorted((ROOT / d).rglob("*")):
-            if p.is_file():
+            if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
                 out.append(f"| {p.relative_to(ROOT / d)} | {sha(p)} |")
         out.append("")
     return "\n".join(out)

@@ -96,4 +96,4 @@ bus-models:
 # Third-party programs (docs/third_party.md): simulator-free checks of the vendored sources and the triage.
 .PHONY: tp-static
 tp-static:
-	python3 -m unittest test_tp_static
+	PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest test_tp_static
