@@ -1,0 +1,60 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "ps2",
+			"pioVersion": 0,
+			"wrapTarget": 12,
+			"wrap": 14,
+			"origin": -1,
+			"usedGPIORanges": 1,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+				"done": 11
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": {"size": 1, "optional": false, "pindirs": true},
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "00A4", "instruction": "jmp    x != y, 4       side 0"},
+				{"hex": "8080", "instruction": "pull   noblock         side 0"},
+				{"hex": "A047", "instruction": "mov    y, osr          side 0"},
+				{"hex": "006C", "instruction": "jmp    !y, 12          side 0"},
+				{"hex": "A0E2", "instruction": "mov    osr, y          side 0"},
+				{"hex": "E02A", "instruction": "set    x, 10           side 0"},
+				{"hex": "A242", "instruction": "nop                    side 0 [2]"},
+				{"hex": "6281", "instruction": "out    pindirs, 1      side 0 [2]"},
+				{"hex": "00CA", "instruction": "jmp    pin, 10         side 0"},
+				{"hex": "000C", "instruction": "jmp    12              side 0"},
+				{"hex": "1646", "instruction": "jmp    x--, 6          side 1 [6]"},
+				{"hex": "A043", "instruction": "mov    y, null         side 0"},
+				{"hex": "E080", "instruction": "set    pindirs, 0      side 0"},
+				{"hex": "2A86", "instruction": "wait   1 gpio, 6       side 0 [10]"},
+				{"hex": "00CF", "instruction": "jmp    pin, 15         side 0"},
+				{"hex": "A0E0", "instruction": "mov    osr, pins       side 0"},
+				{"hex": "6021", "instruction": "out    x, 1            side 0"},
+				{"hex": "0040", "instruction": "jmp    x--, 0          side 0"},
+				{"hex": "E029", "instruction": "set    x, 9            side 0"},
+				{"hex": "B642", "instruction": "nop                    side 1 [6]"},
+				{"hex": "4501", "instruction": "in     pins, 1         side 0 [5]"},
+				{"hex": "0053", "instruction": "jmp    x--, 19         side 0"},
+				{"hex": "E081", "instruction": "set    pindirs, 1      side 0"},
+				{"hex": "8020", "instruction": "push   block           side 0"},
+				{"hex": "160C", "instruction": "jmp    12              side 1 [6]"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

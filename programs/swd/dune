@@ -1,0 +1,55 @@
+; Checks for swd (see NOTES.md). `dune test --root .` runs them.
+
+; 1. pgasm assembles swd.pio to the committed swd.json.
+(rule
+ (target swd.actual.json)
+ (deps swd.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} swd.pio))))
+
+(rule
+ (alias runtest)
+ (deps swd.json swd.actual.json)
+ (action
+  (diff swd.json swd.actual.json)))
+
+; 2. The committed pgasm JSON equals the JSON the official pioasm 2.3.1 wrote.
+(rule
+ (alias runtest)
+ (deps swd.json swd.pioasm.json)
+ (action
+  (diff swd.pioasm.json swd.json)))
+
+; 3. pgsim with the fixed configuration, the pin directions (set pindirs, 3), two TX words and
+;    SWDIO held low: the trace equals the committed one.
+(rule
+ (target swd.actual.trace)
+ (deps swd.json swd.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{exe:../../sw/pgsim/cli/pgsim_cli.exe}
+    --program
+    swd.json
+    --config
+    swd.config.json
+    --init-instr
+    e083
+    --tx
+    0x4
+    --tx
+    0x12345678
+    --pins
+    0:0
+    --cycles
+    120
+    --trace))))
+
+(rule
+ (alias runtest)
+ (deps swd.trace swd.actual.trace)
+ (action
+  (diff swd.trace swd.actual.trace)))

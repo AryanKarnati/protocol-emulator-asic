@@ -1,0 +1,35 @@
+; can_tx: CAN 2.0A node, transmitter (SM0, page 0). NOTES.md in this directory has the design.
+; A bit slot is 120 ticks at every bit rate (clkdiv 1 at 500 kbit/s, 4 at 125 kbit/s).
+.program can_tx
+.page 0
+.origin 0
+.lcu tx=nrz stuff_n=5 stuff_same=1 clock=60M bitrate=500k
+.wrap_target
+start:
+    mov pins, ~null           ; TX recessive (pin 11)
+    set pins, 0               ; TXING (pin 9) low
+    set lcu, 22               ; CLR, STUFF_EN, TXCODE_EN
+    wait 1 irq 4              ; go: the host has loaded the frame
+    pull block                ; word 0: the slot count - 1 (SOF to CRC delimiter, stuff bits
+    out x, 8                  ; counted) in its low 8 bits, then the frame bits
+tok: wait 1 irq 6             ; token: the bus is idle (RX program)
+    set y, 29
+ifs: jmp pin, ok              ; JMP_PIN = pin 20, the bus: recessive, go on
+    jmp tok                   ; dominant: another node started. Cancel, wait for the next token
+ok: jmp y--, ifs [12]         ; 14 ticks a pass, 420 ticks: the rest of EOF 7 and the intermission
+    set pins, 1               ; TXING (pin 9) high
+bit: out pins, 1 [31]         ; tick 0: a data bit, or a stuff bit when one is due
+    mov isr, null [31]
+    mov y, y [25]
+    in pins, 1                ; tick 90: the TX level read back (pin 11), IN_BASE 11
+    mov y, isr
+    jmp pin, t1               ; JMP_PIN = pin 20, the bus, at tick 90 (75 percent of the bit)
+    jmp y--, mm               ; bus dominant, sent recessive
+    jmp nxt
+t1: jmp y--, nxt [1]          ; bus recessive, sent recessive
+mm: mov pins, ~null           ; mismatch: release the bus
+    jmp rep
+nxt: jmp x--, bit [24]
+rep: mov isr, x               ; report: the slots left (0xFFFFFFFF when the frame went out whole)
+    push noblock
+.wrap

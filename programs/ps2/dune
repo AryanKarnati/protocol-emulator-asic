@@ -1,0 +1,61 @@
+; Checks for ps2 (see NOTES.md). `dune test --root .` runs them.
+
+; 1. pgasm assembles ps2.pio to the committed ps2.json.
+(rule
+ (target ps2.actual.json)
+ (deps ps2.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} ps2.pio))))
+
+(rule
+ (alias runtest)
+ (deps ps2.json ps2.actual.json)
+ (action
+  (diff ps2.json ps2.actual.json)))
+
+; 2. The committed pgasm JSON equals the JSON the official pioasm 2.3.1 wrote.
+(rule
+ (alias runtest)
+ (deps ps2.json ps2.pioasm.json)
+ (action
+  (diff ps2.pioasm.json ps2.json)))
+
+; 3. pgsim with the fixed configuration (clkdiv 1, so the trace is short: the instruction sequence does not depend on
+;    the divider) and a bus held by the PC: a queued frame (0x1C) is sent on an idle bus; at cycle 600 the PC pulls
+;    CLK low (an inhibit or the start of a request to send), at 800 it pulls DATA low, at 900 it releases CLK and at 1060 DATA: the
+;    device receives a command (all zero bits here, since the pins are fixed) and ACKs. The trace equals the committed one.
+(rule
+ (target ps2.actual.trace)
+ (deps ps2.json ps2.config.json)
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{exe:../../sw/pgsim/cli/pgsim_cli.exe}
+    --program
+    ps2.json
+    --config
+    ps2.config.json
+    --tx
+    0x3c7
+    --pins
+    0:0xc0
+    --pins
+    600:0x80
+    --pins
+    800:0x00
+    --pins
+    900:0x40
+    --pins
+    1060:0xc0
+    --cycles
+    1500
+    --trace))))
+
+(rule
+ (alias runtest)
+ (deps ps2.trace ps2.actual.trace)
+ (action
+  (diff ps2.trace ps2.actual.trace)))

@@ -1,0 +1,44 @@
+; can_rx: CAN 2.0A node, receiver (SM1, page 1). NOTES.md has the design.
+; Every frame on the bus, our own included, goes to the host as words: the frame bits after
+; unstuffing (SOF to the end of the CRC) packed MSB first, 32 to a word with the last word partial
+; and right-aligned, then one status word (the 10 tail bits and ERR for a good frame, ERR alone
+; for a bad one).
+.program can_rx
+.page 1
+.origin 0
+.lcu rx=nrz stuff_n=5 stuff_same=1 crc_poly=0x4599 crc_width=15 crc_refin=0 crc_refout=0 crc_init=0 crc_dir=rx rx_pin=20 rx_resync=1 idle_bits=5 clock=60M bitrate=500k
+.wrap_target
+start:
+    set lcu, 24               ; CLR, RX_EN: the DPLL counts quiet bit times
+    wait 1 gpio 27            ; IDLE: 12 bit times with no edge (bus integration)
+    irq nowait 6              ; token: the bus is idle
+arm: wait 0 gpio 20           ; SOF
+    irq clear 6
+    set lcu, 27               ; CLR, CRC_EN, STUFF_EN, RX_EN
+    in lcu, 24                ; SOF, identifier, RTR, IDE, r0, DLC and 5 more bits
+    mov osr, isr
+    out null, 5
+    out x, 4                  ; DLC
+    out null, 2
+    out y, 1                  ; RTR
+    jmp !y, byte
+    set x, 0                  ; a remote frame has no data
+byte: in lcu, 8               ; 8n + 10 bits are left (data, CRC): n + 1 bytes, then 2 bits
+    jmp x--, byte
+    in lcu, 2
+    mov x, crc                ; 0 for a good frame
+    push block                ; the partial word of the frame bits
+    jmp !x, good
+fin: in pins, 1               ; ERR (pin 26)
+    push block                ; the status word
+    jmp !x, ok
+    jmp start
+ok: irq nowait 6
+    jmp arm
+good: in lcu, 1               ; CRC delimiter
+    jmp pin, own              ; JMP_PIN = pin 9, TXING: our own frame is not acknowledged
+    irq nowait 5
+own: set lcu, 8               ; RX_EN only: no unstuffing or CRC in the tail
+    in lcu, 9                 ; ACK slot, ACK delimiter, EOF
+    jmp fin
+.wrap

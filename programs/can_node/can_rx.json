@@ -1,0 +1,68 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "can_rx",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 31,
+			"origin": 0,
+			"page": 1,
+			"usedGPIORanges": 2,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"lcu": {"LCU_CFG": 11653536, "LCU_POLY": 2335309824, "LCU_RXCFG": 491540},
+			"instructions": [
+				{"hex": "E078", "instruction": "set    lcu, 24"},
+				{"hex": "209B", "instruction": "wait   1 gpio, 27"},
+				{"hex": "C006", "instruction": "irq    nowait 6"},
+				{"hex": "2014", "instruction": "wait   0 gpio, 20"},
+				{"hex": "C046", "instruction": "irq    clear 6"},
+				{"hex": "E07B", "instruction": "set    lcu, 27"},
+				{"hex": "4098", "instruction": "in     lcu, 24"},
+				{"hex": "A0E6", "instruction": "mov    osr, isr"},
+				{"hex": "6065", "instruction": "out    null, 5"},
+				{"hex": "6024", "instruction": "out    x, 4"},
+				{"hex": "6062", "instruction": "out    null, 2"},
+				{"hex": "6041", "instruction": "out    y, 1"},
+				{"hex": "006E", "instruction": "jmp    !y, 14"},
+				{"hex": "E020", "instruction": "set    x, 0"},
+				{"hex": "4088", "instruction": "in     lcu, 8"},
+				{"hex": "004E", "instruction": "jmp    x--, 14"},
+				{"hex": "4082", "instruction": "in     lcu, 2"},
+				{"hex": "A024", "instruction": "mov    x, crc"},
+				{"hex": "8020", "instruction": "push   block"},
+				{"hex": "003A", "instruction": "jmp    !x, 26"},
+				{"hex": "4001", "instruction": "in     pins, 1"},
+				{"hex": "8020", "instruction": "push   block"},
+				{"hex": "0038", "instruction": "jmp    !x, 24"},
+				{"hex": "0000", "instruction": "jmp    0"},
+				{"hex": "C006", "instruction": "irq    nowait 6"},
+				{"hex": "0003", "instruction": "jmp    3"},
+				{"hex": "4081", "instruction": "in     lcu, 1"},
+				{"hex": "00DD", "instruction": "jmp    pin, 29"},
+				{"hex": "C005", "instruction": "irq    nowait 5"},
+				{"hex": "E068", "instruction": "set    lcu, 8"},
+				{"hex": "4089", "instruction": "in     lcu, 9"},
+				{"hex": "0014", "instruction": "jmp    20"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

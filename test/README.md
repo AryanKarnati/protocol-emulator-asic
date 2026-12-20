@@ -48,6 +48,92 @@ The gate-level subset for protocol tests is `GL_PROTO_SUBSET` in `proto_common.p
   decodes the frame `programs/lcu_manch_tx` sends on pin 11 (1 Mbit/s here: no 10 Mbit/s
   transmitter exists yet). The pin is single-ended, so TD- is taken as its complement.
 
+## Block 7 checks (tests lane B): sigrok decoders, citations, 1-Wire, JTAG, SWD
+
+**sigrok builds.** sigrok-cli 0.7.2 with libsigrok 0.5.2 and libsigrokdecode 0.5.3/6:1:2
+(Ubuntu 24.04 debs, `~/.local/sigrok`, via `polyglot-bin/sigrok-cli`). Decoder sources used as
+evidence (sha256 of `pd.py`): dmx512 `58dc6746...395364`, ps2 `a9e76649...300aea8`, uart
+`51a29d0e...e97da62`.
+
+**DMX512 slots: decoded by uart, not dmx512.** On the model's packet (break 100 us, MAB 12 us,
+start code 0x00, data 0xA5 0x5A 0x01) the uart decoder (250 kbit/s, 8 data bits, no parity, LSB
+first, idle high) reads `00 A5 5A 01`, the model's slots, and the model's own receiver agrees. The
+dmx512 decoder reports each data slot one bit late (0x55 as 0xAA, 0xA5 as 0xD2). Its source samples
+each slot at `run_start + (bit + 1) * skip_per_bit` (pd.py, READ BYTE, lines 107 to 113), one bit
+period after the start of the bit it is reading. That matches the shift; it was not separately
+proven by instrumenting the decoder. dmx512 is still used for the break, MAB and start-code checks,
+which agree. The uart `stop_bits` option accepts 0.0, 0.5, 1.0 and 1.5 in the list sigrok prints;
+the test uses 1.0 (the start-bit edge is all the decoder needs). 2 stop bits gave the same output.
+Test: `test_bus_models.DmxCheck.test_slot_values_by_uart_decode`.
+
+**PS/2 back-to-back frames: a decoder limit, per-slice decodes are exact.** A capture of two frames
+with two flush pulses after each (0x1C, then 0xF0 after an idle gap) decodes exactly in one run. The
+limit shows when a frame's start bit falls on the first clock edge after the previous frame's stop bit
+(no clock pulse between them): sigrok reads `0 0 0 0 1 1 1 1 1 1 1` for 0xF0 where the frame is
+`0 0 0 0 0 1 1 1 1 1 1`. The ps2 decoder emits a word on the first falling edge after its 11th bit
+and discards that edge (pd.py, lines 85 to 93 and 115), so a frame that starts on that edge loses its
+start bit. The model's receiver reads both frames. The test cuts each frame from the capture at the
+idle gap (`bus_models.cut_wave`) and decodes it alone; every slice decodes exactly.
+
+**Expected failures: none.** The two `expectedFailure` tests are replaced by the two checks above.
+
+**tb.v CAN latch.** `can_tx_seen` (the pin 11 pad's first TX, which sets the bus recessive until then)
+was never cleared, so a CAN test's bus level depended on earlier tests. `proto_common.start()` now
+pulses `can_tx_clr` before each protocol test; the latch is cleared there. Gate runs: see the report.
+
+**Citations, and what could not be verified.** Clause numbers were removed from the code comments
+and replaced with topic names. The sources were not reachable from this lane:
+- ANSI E1.11 (DMX512-A, tsp.esta.org): HTTP 403 to WebFetch. The transmitter minimums (break, MAB,
+  slot) of E1.11's timing table are not verified. The chip-side DMX model (`dmx_packet_wave`) uses a
+  100 us break and a 12 us MAB, above the receiver minimums of 88 us and 8 us the code had from
+  memory. The table reference is not given.
+- Analog Devices / Maxim AN126 (1-Wire standard-speed slots): the fetch timed out. The reset low
+  (480 to 500 us), write-1 low (6 us), write-0 low (60 us), read low (6 us), sample time and the
+  slot minimum (60 us) are from memory, and the `owire` program's NOTES cite the same values.
+  `test_prog_owire.test_owire_slot_timing` checks the chip against them.
+- DS18B20 datasheet (1-Wire timing table): the fetch timed out. Not checked.
+- ARM IHI 0031 (ADIv5 SWD): developer.arm.com redirects to support.arm.com, whose page gives the
+  title only (ADIv5.0 to ADIv5.2); no clause text. The request byte values (DPIDR read 0xA5, CTRL/STAT
+  write 0xA9), the ACK encodings (OK 001, WAIT 010, FAULT 100 read LSB first), the 56-clock line
+  reset and the 0xE79E switch are from memory; the program's NOTES give the same values. The
+  request address fields were checked by hand (A[2:3] are address bits 2 and 3, found and fixed in
+  `bus_models.swd_request_bits`).
+- IEEE 1149.1 (JTAG): not free, and not opened here. Only topics are cited (TAP state machine, IR
+  capture 0001, BYPASS, IDCODE). The TAP state table is from memory.
+- Bosch CAN 2.0 Part A and ISO 11898-1 (CAN): not opened in this session. Topics only.
+- The PS/2 device clock range (10 to 16.7 kHz) and frame layout are from a public description, not
+  the IBM technical reference.
+
+**1-Wire, JTAG and SWD end to end (phase 2 part A).** `test_prog_owire.py`, `test_prog_jtag.py`,
+`test_prog_swd.py` run the programs of `programs/owire`, `programs/jtag` and `programs/swd` on
+`src/polyglot.v`, against `bus_models.OneWireSlave`, `JtagTap` and `SwdPhy` (reactive models on the
+pads, changing their inputs only at falling clk edges). `prog_load.py` loads a program's words and
+its pgsim register config at page 0. The host sequences follow the programs' NOTES; the programs'
+`host.py` runs on MicroPython and against `polyglot`, so it was mirrored, not run. Pads the program
+does not drive: JTAG pins 1 to 3 are set as outputs with the forced instruction 0xE087 (the host does
+this at init); SWD sets its own directions in each phase.
+
+**Block 7 sources (phase 2 part B).** The modules and what they check:
+- `test_prog_dmx512.py`: DMX512 transmitter (break, MAB, 44 us slots, mark between slots,
+  break-to-break from 1204 us to 1 s, DE level from reset release) and receiver. Slot counts 1, 3,
+  4, 23, 24 and 512 are run. The 1204 us minimum is from secondary sources only (OpenLighting wiki
+  DMX page, Microchip PIC DMX application note; ESTA E1.11 unreachable). Break 92 us, MAB 12 us and
+  slot 44 us are the same secondary sources.
+- `test_prog_can.py` and `can_node.py`: CAN 2.0A node on pin 11 and RX on pin 20, at 125 and 500
+  kbit/s. Frame layout and CRC checks use the ST_* flags of `sw/host/can.py`. Bosch CAN 2.0 and
+  ISO 11898-1 were not opened; topics only.
+- `test_prog_ps2.py`: PS/2 link layer (device frames, inhibit, request-to-send, ACK, replies, bad
+  parity). Timing is from the Chapweske page (fetched via WebFetch, verified). Command replies (0xFF,
+  0xEE, 0xFE) are from the standard keyboard command set, which that page does not cover.
+- `test_prog_swd.py`: FAULT write sends no data phase (host.py); header check flags a data phase.
+  ARM IHI 0031: landing page only.
+- `test_prog_jtag.py`: TCK period 6 x clkdiv, TDO delay 5 to 25 ns plus pad. IEEE 1149.1 not free;
+  topics only.
+- `test_prog_owire.py`: AN126 and DS18B20 timeouts (datasheet topics; not opened as PDFs).
+
+Unverified items are listed in the sources note above. A failing test stays failing (no expected
+failures) and is reported with stimulus and values.
+
 ## Host bridge and USB device tests (block 6, phase 2)
 
 - `host_bridge.py` runs the real host library (`sw/host/polyglot.py`, `usbdev.py`) unmodified

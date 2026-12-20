@@ -1,0 +1,46 @@
+; owire: a 1-Wire bus master, standard speed (own program, not from pico-examples).
+; One state machine, 32 words (the whole page). One PIO tick is 1 us (clkdiv 60 at 60 MHz).
+; Pin: DQ = pin 0 (uio[0]), open drain: the pad level is always 0, the pin direction drives
+; (1 = drive low, 0 = release). The bus pull-up is on the board or the testbench.
+; Each TX word is an entry address (bits 4:0), the host's op choice: `out pc, 5`.
+; Timing (AN126 standard speed): reset low 482 us, presence sampled 70 us after release, the
+; slot ends 410 us later; write 1 = 6 low + 64 high; write 0 = 60 low + 10 high; read = 6 low,
+; sample at 13 us after the falling edge (inside the 15 us data-valid window of the DS18B20), slot 71 us.
+.program owire
+
+public main:   pull block              ; op word from TX: entry address in [4:0]
+               out pc, 5               ; jump to the op
+
+public w0:     set pindirs, 1          ; write 0: drive low 60 us
+               nop [26]
+               nop [31]
+               set pindirs, 0 [9]      ; release 10 us
+               jmp main
+
+public w1:     set pindirs, 1 [5]      ; write 1: drive low 6 us
+               set pindirs, 0 [31]     ; release 64 us
+               nop [31]
+               jmp main
+
+public rd:     set pindirs, 1 [5]      ; read: drive low 6 us
+               set pindirs, 0 [6]      ; release (tick 6), sample at tick 13
+               mov x, pins             ; bit 0 = DQ
+               in x, 1                 ; ISR bit 0 = the bit
+               push block              ; RX: the bit (0 or 1)
+               nop [31]                ; slot end at 71 us
+               nop [22]
+               jmp main
+
+public reset:  set pindirs, 1          ; reset: drive low 482 us
+               set x, 14
+rl:            jmp x-- rl [31]
+               set pindirs, 0         ; release; presence sampled 70 us later
+               nop [31]
+               nop [31]
+               nop [4]
+               mov x, !pins           ; bit 0 = presence (DQ low)
+               in x, 1
+               push block             ; RX: 1 = device present
+               set y, 11 [25]         ; rest of the 960 us slot: 410 us
+ry:            jmp y-- ry [31]
+               jmp main
