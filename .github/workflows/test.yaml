@@ -25,6 +25,12 @@ jobs:
         shell: bash
         run: pip install -r test/requirements.txt
 
+      - name: Third-party sources and triage (static)
+        shell: bash
+        run: |
+          cd test
+          make tp-static
+
       - name: Run tests
         env:
           REQUIRE_SIGROK: "1"

@@ -1,0 +1,130 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "video_24mhz_composable_default",
+			"pioVersion": 0,
+			"wrapTarget": 11,
+			"wrap": 13,
+			"origin": 0,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+				"end_of_scanline_skip_ALIGN": 0,
+				"end_of_scanline_ALIGN": 1,
+				"entry_point": 1,
+				"nop_raw": 2,
+				"delay_h_0": 3,
+				"color_run": 3,
+				"delay_a_1": 5,
+				"nop_extra1": 6,
+				"delay_b_1": 6,
+				"raw_run": 7,
+				"delay_c_0": 7,
+				"delay_d_0": 9,
+				"raw_1p": 11,
+				"delay_e_0": 11,
+				"raw_2p": 13,
+				"delay_f_1": 13,
+				"raw_1p_skip_ALIGN": 14,
+				"nop_extra0": 15,
+				"delay_g_0": 15
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "6060", "instruction": "out    null, 32"},
+				{"hex": "20C4", "instruction": "wait   1 irq, 4"},
+				{"hex": "60B0", "instruction": "out    pc, 16"},
+				{"hex": "6010", "instruction": "out    pins, 16"},
+				{"hex": "6030", "instruction": "out    x, 16"},
+				{"hex": "0045", "instruction": "jmp    x--, 5"},
+				{"hex": "60B0", "instruction": "out    pc, 16"},
+				{"hex": "6010", "instruction": "out    pins, 16"},
+				{"hex": "6030", "instruction": "out    x, 16"},
+				{"hex": "6010", "instruction": "out    pins, 16"},
+				{"hex": "0049", "instruction": "jmp    x--, 9"},
+				{"hex": "6010", "instruction": "out    pins, 16"},
+				{"hex": "60B0", "instruction": "out    pc, 16"},
+				{"hex": "6010", "instruction": "out    pins, 16"},
+				{"hex": "6000", "instruction": "out    pins, 32"},
+				{"hex": "60B0", "instruction": "out    pc, 16"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		},
+		{
+			"name": "video_24mhz_composable_raw1p_2cycle",
+			"pioVersion": 0,
+			"wrapTarget": 11,
+			"wrap": 13,
+			"origin": 0,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+				"end_of_scanline_skip_ALIGN": 0,
+				"end_of_scanline_ALIGN": 1,
+				"entry_point": 1,
+				"nop_raw": 2,
+				"color_run": 3,
+				"delay_h_0": 3,
+				"delay_a_1": 5,
+				"nop_extra1": 6,
+				"delay_b_1": 6,
+				"raw_run": 7,
+				"delay_c_0": 7,
+				"delay_d_0": 9,
+				"raw_1p": 11,
+				"delay_e_0": 11,
+				"raw_2p": 13,
+				"delay_f_1": 13,
+				"raw_1p_2cycle": 14,
+				"delay_g_0": 14
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": null,
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "6060", "instruction": "out    null, 32"},
+				{"hex": "20C4", "instruction": "wait   1 irq, 4"},
+				{"hex": "60B0", "instruction": "out    pc, 16"},
+				{"hex": "6010", "instruction": "out    pins, 16"},
+				{"hex": "6030", "instruction": "out    x, 16"},
+				{"hex": "0045", "instruction": "jmp    x--, 5"},
+				{"hex": "60B0", "instruction": "out    pc, 16"},
+				{"hex": "6010", "instruction": "out    pins, 16"},
+				{"hex": "6030", "instruction": "out    x, 16"},
+				{"hex": "6010", "instruction": "out    pins, 16"},
+				{"hex": "0049", "instruction": "jmp    x--, 9"},
+				{"hex": "6010", "instruction": "out    pins, 16"},
+				{"hex": "60B0", "instruction": "out    pc, 16"},
+				{"hex": "6010", "instruction": "out    pins, 16"},
+				{"hex": "6010", "instruction": "out    pins, 16"},
+				{"hex": "60B0", "instruction": "out    pc, 16"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}

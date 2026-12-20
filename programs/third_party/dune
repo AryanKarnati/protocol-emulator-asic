@@ -1,0 +1,87 @@
+; Cross-check (block 7 ruling 5): pgasm assembles each vendored pico-extras .pio to the same JSON as the official
+; pioasm 2.3.1 (generated/*.pioasm.json, written by: pioasm -o json FILE.pio generated/NAME.pioasm.json).
+; control.pio is not here: pioasm 2.3.1 rejects it (docs/third_party.md).
+
+(rule
+ (target scanvideo.actual.json)
+ (deps pico-extras/src/common/pico_scanvideo/scanvideo.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} pico-extras/src/common/pico_scanvideo/scanvideo.pio))))
+
+(rule
+ (alias runtest)
+ (deps generated/scanvideo.pioasm.json scanvideo.actual.json)
+ (action
+  (diff generated/scanvideo.pioasm.json scanvideo.actual.json)))
+
+(rule
+ (target audio_i2s.actual.json)
+ (deps pico-extras/src/rp2_common/pico_audio_i2s/audio_i2s.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} pico-extras/src/rp2_common/pico_audio_i2s/audio_i2s.pio))))
+
+(rule
+ (alias runtest)
+ (deps generated/audio_i2s.pioasm.json audio_i2s.actual.json)
+ (action
+  (diff generated/audio_i2s.pioasm.json audio_i2s.actual.json)))
+
+(rule
+ (target audio_pwm.actual.json)
+ (deps pico-extras/src/rp2_common/pico_audio_pwm/audio_pwm.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} pico-extras/src/rp2_common/pico_audio_pwm/audio_pwm.pio))))
+
+(rule
+ (alias runtest)
+ (deps generated/audio_pwm.pioasm.json audio_pwm.actual.json)
+ (action
+  (diff generated/audio_pwm.pioasm.json audio_pwm.actual.json)))
+
+(rule
+ (target audio_spdif.actual.json)
+ (deps pico-extras/src/rp2_common/pico_audio_spdif/audio_spdif.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} pico-extras/src/rp2_common/pico_audio_spdif/audio_spdif.pio))))
+
+(rule
+ (alias runtest)
+ (deps generated/audio_spdif.pioasm.json audio_spdif.actual.json)
+ (action
+  (diff generated/audio_spdif.pioasm.json audio_spdif.actual.json)))
+
+(rule
+ (target timing.actual.json)
+ (deps pico-extras/src/rp2_common/pico_scanvideo_dpi/timing.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} pico-extras/src/rp2_common/pico_scanvideo_dpi/timing.pio))))
+
+(rule
+ (alias runtest)
+ (deps generated/timing.pioasm.json timing.actual.json)
+ (action
+  (diff generated/timing.pioasm.json timing.actual.json)))
+
+(rule
+ (target sd_card.actual.json)
+ (deps pico-extras/src/rp2_common/pico_sd_card/sd_card.pio)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../../sw/pgasm/bin/pgasm.exe} pico-extras/src/rp2_common/pico_sd_card/sd_card.pio))))
+
+(rule
+ (alias runtest)
+ (deps generated/sd_card.pioasm.json sd_card.actual.json)
+ (action
+  (diff generated/sd_card.pioasm.json sd_card.actual.json)))

@@ -1,0 +1,82 @@
+{
+	"pioASMVersion": "2.3.1",
+	"publicSymbols": {
+	},
+	"programs": [
+		{
+			"name": "audio_i2s",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 7,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+				"entry_point": 7
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": {"size": 2, "optional": false, "pindirs": false},
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "7001", "instruction": "out    pins, 1         side 2"},
+				{"hex": "1840", "instruction": "jmp    x--, 0          side 3"},
+				{"hex": "6001", "instruction": "out    pins, 1         side 0"},
+				{"hex": "E82E", "instruction": "set    x, 14           side 1"},
+				{"hex": "6001", "instruction": "out    pins, 1         side 0"},
+				{"hex": "0844", "instruction": "jmp    x--, 4          side 1"},
+				{"hex": "7001", "instruction": "out    pins, 1         side 2"},
+				{"hex": "F82E", "instruction": "set    x, 14           side 3"}
+			],
+			"codeBlocks": [
+
+			],
+			"langOpts": [
+
+			]
+		},
+		{
+			"name": "audio_i2s_swapped",
+			"pioVersion": 0,
+			"wrapTarget": 0,
+			"wrap": 7,
+			"origin": -1,
+			"usedGPIORanges": 0,
+			"publicSymbols": {
+			},
+			"publicLabels": {
+				"entry_point": 7
+			},
+			"in": null,
+			"out": null,
+			"setCount": null,
+			"sideset": {"size": 2, "optional": false, "pindirs": false},
+			"movStatus": null,
+			"fifoConfig": null,
+			"clockDiv": null,
+			"instructions": [
+				{"hex": "6801", "instruction": "out    pins, 1         side 1"},
+				{"hex": "1840", "instruction": "jmp    x--, 0          side 3"},
+				{"hex": "6001", "instruction": "out    pins, 1         side 0"},
+				{"hex": "F02E", "instruction": "set    x, 14           side 2"},
+				{"hex": "6001", "instruction": "out    pins, 1         side 0"},
+				{"hex": "1044", "instruction": "jmp    x--, 4          side 2"},
+				{"hex": "6801", "instruction": "out    pins, 1         side 1"},
+				{"hex": "F82E", "instruction": "set    x, 14           side 3"}
+			],
+			"codeBlocks": [
+				{
+					"lang": "c-sdk",
+					"contents": "static inline void audio_i2s_program_init(PIO pio, uint sm, uint offset, uint data_pin, uint clock_pin_base) {\n    pio_sm_config sm_config = audio_i2s_program_get_default_config(offset);\n    sm_config_set_out_pins(&sm_config, data_pin, 1);\n    sm_config_set_sideset_pins(&sm_config, clock_pin_base);\n    sm_config_set_out_shift(&sm_config, false, true, 32);\n    sm_config_set_fifo_join(&sm_config, PIO_FIFO_JOIN_TX);\n    pio_sm_init(pio, sm, offset, &sm_config);\n#if PICO_PIO_USE_GPIO_BASE\n    uint64_t pin_mask = (1ull << data_pin) | (3ull << clock_pin_base);\n    pio_sm_set_pindirs_with_mask64(pio, sm, pin_mask, pin_mask);\n#else\n    uint32_t pin_mask = (1u << data_pin) | (3u << clock_pin_base);\n    pio_sm_set_pindirs_with_mask(pio, sm, pin_mask, pin_mask);\n#endif\n    pio_sm_set_pins(pio, sm, 0); // clear pins\n    pio_sm_exec(pio, sm, pio_encode_jmp(offset + audio_i2s_offset_entry_point));\n}\n"
+				}
+			],
+			"langOpts": [
+
+			]
+		}
+	]
+}
