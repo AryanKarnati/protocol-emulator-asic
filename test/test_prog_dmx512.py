@@ -96,9 +96,11 @@ class DmxWatch:
 
 async def dmx_up(dut):
     link = await start(dut)
-    await install(link, 0, "dmx512")
-    watch = DmxWatch(dut)
+    watch = DmxWatch(dut)  # watches from reset release (before the install), for the DE series
+    watch.t_reset = get_sim_time("ps")
     cocotb.start_soon(watch.run())
+    await install(link, 0, "dmx512")
+    watch.t_install = get_sim_time("ps")  # the DI line before this is the reset state, not a packet
     await enable(link, 1)
     await ClockCycles(dut.clk, 200)
     return link, watch
@@ -112,15 +114,16 @@ async def send(dut, link, channels):
 
 def receive(watch, t_end_ps):
     """The packets the receiver model reads from the DI changes up to t_end_ps."""
-    changes = list(watch.di)
+    changes = [c for c in watch.di if c[0] >= getattr(watch, "t_install", 0)]
     return bm.dmx_receive(changes, t_end_ps)
 
 
 def break_starts(watch):
     """Times of the DI falls that start a BREAK: a low of at least 80 us after the fall."""
     out = []
+    t_install = getattr(watch, "t_install", 0)
     for k, (t, v) in enumerate(watch.di[:-1]):
-        if v == 0 and (watch.di[k + 1][0] - t) >= 80 * US:
+        if t >= t_install and v == 0 and (watch.di[k + 1][0] - t) >= 80 * US:
             out.append(t)
     return out
 
@@ -205,7 +208,7 @@ async def test_dmx_break_to_break_minimum_short_packets(dut):
     try:
         await send(dut, link, [0x11, 0x22, 0x33])
         await send(dut, link, [0x44, 0x55, 0x66])
-        await wait_packet(dut, 4, extra_us=600)
+        await ClockCycles(dut.clk, int(2500 * US / CYC_PS))  # both packets and their padded marks
         brk = break_starts(watch)
         assert len(brk) >= 2, brk
         b2b = (brk[1] - brk[0]) / US
@@ -225,14 +228,18 @@ async def test_dmx_de_series_around_packets(dut):
     try:
         await send(dut, link, [0xA5, 0x5A])
         await send(dut, link, [0x3C])
-        await wait_packet(dut, 3, extra_us=400)
+        await ClockCycles(dut.clk, int(2500 * US / CYC_PS))  # the second packet is after the padded mark
         t_end = get_sim_time("ps")
         pk = receive(watch, t_end)
         assert len(pk) == 2, pk
-        first_break = next(t for t, v in watch.di if v == 0)
+        first_break = break_starts(watch)[0]
         rel = lambda t: round((t - first_break) / CYC_PS, 1)  # noqa: E731
         series = [(rel(t), lv) for t, lv in watch.de]
-        dut._log.info(f"DE series (clk cycles from first DI fall, level): {series[:40]}")
+        brk_levels = [(round((t - first_break) / CYC_PS, 1), [lv for tt, lv in watch.de if tt <= t][-1])
+                      for t in break_starts(watch)]
+        dut._log.info(f"DE changes (clk cycles from first DI fall, DE level), reset release at "
+                      f"{round((first_break - watch.t_reset) / CYC_PS, 1)} cycles before the first fall: {series[:40]}")
+        dut._log.info(f"DE level at each break start (cycles from first DI fall, DE): {brk_levels}")
         de_at = lambda t: [lv for tt, lv in watch.de if tt <= t][-1] if any(tt <= t for tt, _ in watch.de) else 0  # noqa: E731
         assert de_at(first_break) == 1, f"DE low at the first break: series {series[:12]}"
     finally:
