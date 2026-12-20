@@ -400,5 +400,117 @@ class Ps2Check(SigrokCase):
                                   {"decoder": "ps2", "options": "clk=probe_clk:data=probe_dat", "annotation": "bit",
                                    "expect": [str(b) for b in want]})
 
+# ---------------------------------------------------------------------------
+# Model rules from the standards (no sigrok): known answers and rule checks. Each value here is
+# from the standard named in the comment; a model that differs fails with the value it gave.
+# ---------------------------------------------------------------------------
+class ModelRules(unittest.TestCase):
+    def test_crc15_can_known_answer(self):
+        # CRC-15/CAN (poly 0x4599, init 0, no reflection, no xor-out): check value for "123456789"
+        # is 0x059E (the standard CRC catalogue's check value for CRC-15/CAN).
+        bits = [(b >> (7 - i)) & 1 for b in b"123456789" for i in range(8)]
+        self.assertEqual(cn.crc15(bits), 0x059E)
+
+    def test_crc15_poly_is_the_can_polynomial(self):
+        # x^15 + x^14 + x^10 + x^8 + x^7 + x^4 + x^3 + 1 (ISO 11898-1 CRC sequence)
+        self.assertEqual(cn.CRC_POLY, 0x4599)
+
+    def test_error_flag_delimiter_and_intermission_lengths(self):
+        # ISO 11898-1 error frame: error flag 6 dominant bits, error delimiter 8 recessive bits,
+        # intermission 3 recessive bits, then the bus is idle.
+        node = cn.CanNode("e", ack=False)
+        node._error("test")
+        counts = {}
+        for _ in range(64):
+            p = node.phase
+            if p == cn.IDLE:
+                break
+            d = node.drive()
+            if p == cn.ERR_FLAG:
+                self.assertEqual(d, 0, "error flag bits are dominant")
+            node.sample(d)
+            counts[p] = counts.get(p, 0) + 1
+        self.assertEqual(counts.get(cn.ERR_FLAG), 6, "error flag length")
+        self.assertEqual(counts.get(cn.ERR_DELIM), 8, "error delimiter length")
+        self.assertEqual(counts.get(cn.INTER), 3, "intermission length")
+
+    def _receive_bits(self, wire_bits):
+        rx = cn.CanNode("rx", ack=False)
+        for b in wire_bits:
+            rx.drive()
+            rx.sample(b)
+        return rx
+
+    def test_dlc_9_to_15_means_eight_data_bytes(self):
+        # ISO 11898-1: a DLC of 9 to 15 is treated as 8 data bytes. The frame below has DLC 12
+        # and 8 data bytes; its CRC is computed over those bits.
+        data = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF]
+        head = [0] + cn._msb(0x123, 11) + [0, 0, 0] + cn._msb(12, 4)
+        for b in data:
+            head += cn._msb(b, 8)
+        body = head + cn._msb(cn.crc15(head), 15)
+        kinds = cn.field_kinds(8)
+        wire = [t[0] for t in cn.stuff(body, kinds)] + [t[0] for t in cn.TAIL]
+        rx = self._receive_bits(wire)
+        self.assertEqual(rx.received, [(0x123, data)], f"events {rx.events}")
+
+    def test_bad_crc_is_not_received_and_flagged(self):
+        # the CRC check is the receiver's: a frame with a bad CRC is an error, not a message
+        rx = cn.CanNode("rx", ack=True)
+        body = cn.body_bits(0x321, [0x0F], crc_flip=0b10)
+        wire = [t[0] for t in cn.stuff(body, cn.field_kinds(1))] + [t[0] for t in cn.TAIL]
+        for b in wire:
+            rx.drive()
+            rx.sample(b)
+        self.assertEqual(rx.received, [])
+        self.assertIn("crc-error", [e for _, e in rx.events])
+
+    def test_swd_request_known_answers(self):
+        # ADIv5 request header, LSB first: DPIDR read (APnDP 0, RnW 1, A 0x0) is 0xA5 and CTRL/STAT
+        # read (APnDP 0, RnW 1, A 0x4) is 0x8D.
+        def byte(bits):
+            return sum(b << i for i, b in enumerate(bits))
+        self.assertEqual(byte(bm.swd_request_bits(0, 1, 0x0)), 0xA5)
+        self.assertEqual(byte(bm.swd_request_bits(0, 1, 0x4)), 0x8D)
+
+    def test_swd_request_field_positions_and_parity(self):
+        # ADIv5 header order: start 1, APnDP, RnW, A[2], A[3], parity (even over the four fields),
+        # stop 0, park 1.
+        for apndp, rnw, addr in itertools.product((0, 1), (0, 1), (0x0, 0x4, 0x8, 0xC)):
+            bits = bm.swd_request_bits(apndp, rnw, addr)
+            self.assertEqual(bits[0], 1, "start")
+            self.assertEqual(bits[1], apndp, "APnDP")
+            self.assertEqual(bits[2], rnw, "RnW")
+            self.assertEqual(bits[3], (addr >> 2) & 1, "A[2]")
+            self.assertEqual(bits[4], (addr >> 3) & 1, "A[3]")
+            self.assertEqual(sum(bits[1:6]) % 2, 0, "even parity over the fields and the parity bit")
+            self.assertEqual(bits[6], 0, "stop")
+            self.assertEqual(bits[7], 1, "park")
+
+    def test_jtag_tap_table_matches_ieee_1149_1(self):
+        # IEEE 1149.1 state diagram, the next state for TMS = 0 and TMS = 1 from each of the 16 states
+        table = {
+            "TLR": ("RTI", "TLR"), "RTI": ("RTI", "SDR"), "SDR": ("CDR", "SIR"),
+            "CDR": ("SHDR", "EDR1"), "SHDR": ("SHDR", "EDR1"), "EDR1": ("PDR", "UDR"),
+            "PDR": ("PDR", "EDR2"), "EDR2": ("SHDR", "UDR"), "UDR": ("RTI", "SDR"),
+            "SIR": ("CIR", "TLR"), "CIR": ("SHIR", "EIR1"), "SHIR": ("SHIR", "EIR1"),
+            "EIR1": ("PIR", "UIR"), "PIR": ("PIR", "EIR2"), "EIR2": ("SHIR", "UIR"),
+            "UIR": ("RTI", "SDR"),
+        }
+        self.assertEqual(len(bm.TAP_NEXT), 16)
+        for state, nxt in table.items():
+            self.assertEqual(bm.tap_next(state, 0), nxt[0], f"{state} TMS=0")
+            self.assertEqual(bm.tap_next(state, 1), nxt[1], f"{state} TMS=1")
+
+    def test_ps2_host_inhibit_is_at_least_100_us(self):
+        # Chapweske: the host inhibits by holding CLK low for at least 100 us
+        self.assertGreaterEqual(bm.PS2_INHIBIT, 100 * bm.US)
+        w = bm.Wave({"clk": 1, "dat": 1})
+        bm.ps2_host_command(w, 0, 0xF4)
+        fall = bm.edges(w.changes["clk"], "f")[0]
+        rise = bm.edges(w.changes["clk"], "r")[0]
+        self.assertGreaterEqual(rise - fall, 100 * bm.US)
+
+
 if __name__ == "__main__":
     unittest.main()
