@@ -1,47 +1,44 @@
-; ps2: an IBM PS/2 keyboard device, bit engine and command ACK (own program). 32 words, page 0.
-; CLK = pin 6 (side-set 1 as pindirs: side 1 drives CLK low, side 0 releases it high); DATA = pin 7 (SET base 7 count 1 for
-; the ACK drive, OUT base 7 for transmit data, IN base 7 for receive). Both open drain.
-; Clock: 16 ticks per loop pass at clkdiv 6 (10 MHz ticks), so each half period is 41.6 us (about 12 kHz).
-; Idle: the device waits for the host's request-to-send: CLK low (inhibit), CLK released, then DATA low.
-; Receive: 11 bits (start, 8 data LSB first, parity, stop), sampled on CLK rising edges; then the device
-; drives DATA low for the 12th clock (ACK) and releases it.
-; Transmit: before each frame CLK must have been high for about 100 us (the hold loop, 32 passes of 32 ticks).
-; The frame is 0xFA (word 0x0B, the pindirs of the 11 frame bits). DATA changes while CLK is high. If the host
-; pulls CLK low during a high phase, the device releases DATA and retransmits the frame after the release.
+; ps2: the link layer of an IBM PS/2 keyboard device (own program). 25 words, page 0, one SM.
+; The program does framing, clocking, inhibit and request-to-send. It does not decide anything: the host
+; (the keyboard) pushes ready-made frames and answers the commands the program hands up.
+; Source: Adam Chapweske, "The PS/2 Mouse/Keyboard Protocol" (burtonsys.com/ps2_chapweske.htm).
+; Pins: CLK = pin 6 (side-set, as pindirs: side 1 pulls CLK low, side 0 releases it), DATA = pin 7 (OUT, SET, IN
+; base 7). Both open drain. One tick is 5 us (clkdiv 300 at 60 MHz); a clock phase is 7 ticks = 35 us, so
+; CLK is 30 to 50 us high and low and the period is 70 us (14.3 kHz).
+; TX word (from the host): the 11 frame bits as pindirs, bit i = 1 pulls DATA low, i.e. bit i = NOT frame bit i
+; (frame bit 0 is the start bit 0, then 8 data bits LSB first, odd parity, stop bit 1). It is never 0.
+; RX word (to the host): the 10 bits clocked in after a request to send, data bit 0 first, are in bits [31:22]
+; (data 0 to 7, parity, stop). The host checks the parity.
+; Y holds the frame being sent (0: none). A host inhibit (CLK low) in a high phase aborts the frame; it is sent
+; again, whole, after the host releases CLK. If the host has also pulled DATA low (request to send), the
+; command is received first.
 .program ps2
 .side_set 1 pindirs
 
+have:    jmp x!=y txs side 0        ; a frame is pending (Y != 0; X is 0 here): send it again
+         pull noblock side 0        ; none: take the next one from the host, or X (0) if there is none
+         mov y, osr side 0
+         jmp !y gate side 0         ; nothing to send
+txs:     mov osr, y side 0
+         set x, 10 side 0           ; 11 bits
+b0:      nop side 0 [2]             ; CLK high, 15 us after its rise
+         out pindirs, 1 side 0 [2]  ; DATA changes 15 us after the rise (20 us before CLK falls)
+         jmp pin b4 side 0          ; CLK still high? else the host inhibits: abort
+         jmp gate side 0
+b4:      jmp x-- b0 side 1 [6]      ; CLK low 35 us; the next bit starts with the rise
+public done: mov y, null side 0      ; the frame is sent (the entry: Y = 0)
 .wrap_target
-idle:  wait 0 gpio 6 side 0         ; host pulls CLK low (inhibit or request to send)
-       wait 1 gpio 6 side 0         ; host releases CLK
-       wait 0 gpio 7 side 0         ; DATA low: the host's start bit, clocks follow
-       set x, 10 side 0             ; 11 bits
-rb:    set y, 24 side 1 [15]        ; CLK low, 41.6 us
-rl:    jmp y-- rl side 1 [15]
-       in pins, 1 side 0            ; CLK rising edge: sample DATA
-       set y, 24 side 0 [15]        ; CLK high, 41.6 us
-rh:    jmp y-- rh side 0 [15]
-       jmp x-- rb side 0
-       set pindirs, 1 side 1        ; ACK: DATA low for the 12th clock (CLK low)
-       set y, 24 side 1 [15]
-al:    jmp y-- al side 1 [15]
-       set pindirs, 0 side 0        ; release DATA, CLK high
-       push block side 0            ; the 11 received bits, the first at bit 21
-resp:  set pindirs, 0 side 0        ; DATA released (also after an abort)
-       wait 1 gpio 6 side 0         ; CLK high before a frame
-       set y, 31 side 0 [15]        ; hold: 32 passes of 32 ticks = 102 us with CLK high
-hl:    jmp pin hn side 0 [15]       ; CLK low: start the hold again
-       jmp resp side 0
-hn:    jmp y-- hl side 0 [15]
-       set x, 11 side 0             ; frame 0xFA: word 0x0B in OSR
-       mov osr, x side 0
-       set x, 10 side 0             ; 11 bits
-tb:    out pindirs, 1 side 0        ; DATA set while CLK is high
-       set y, 11 side 0 [15]        ; CLK high, 40 us
-th:    jmp pin thn side 0 [15]      ; CLK pulled low by the host: inhibit
-       jmp resp side 0              ; abort: release, wait for CLK, retransmit
-thn:   jmp y-- th side 0 [15]
-       set y, 24 side 1 [15]        ; CLK low, 41.6 us: the host samples DATA on the falling edge
-tl:    jmp y-- tl side 1 [15]
-       jmp x-- tb side 0            ; CLK high again at the end of each bit
+gate:    set pindirs, 0 side 0      ; release DATA and CLK (also after an abort)
+         wait 1 gpio 6 side 0 [10]  ; CLK high, then 55 us (50 us minimum)
+         jmp pin g2 side 0          ; still high: the bus is idle, else start again
 .wrap
+g2:      mov osr, pins side 0       ; bit 0 = DATA
+         out x, 1 side 0
+         jmp x-- have side 0        ; DATA high (X is 0 now): the bus is free, go on; DATA low: request to send
+r_in:    set x, 9 side 0            ; 8 data bits, parity, stop
+r0:      nop side 1 [6]             ; CLK low 35 us: the host puts its bit on DATA
+r1:      in pins, 1 side 0 [5]      ; CLK rises: DATA sampled at the rising edge; CLK high 35 us
+         jmp x-- r0 side 0
+         set pindirs, 1 side 0      ; ACK: DATA low while CLK is high, 10 us before CLK falls
+         push block side 0          ; the 10 bits to the host (CLK high 45 us in all)
+         jmp gate side 1 [6]        ; the 11th clock, CLK low 35 us; then DATA and CLK are released
