@@ -177,8 +177,11 @@ still in it).
   remote frame), packed MSB first, 32 per word; the last word is partial, right-aligned
   (`Bf mod 32` bits, or none if Bf is a multiple of 32: then an empty word follows, so the word
   count is the same formula);
-- one status word: for a good frame, the 10 tail bits (CRC delimiter, ACK slot, ACK delimiter, EOF 1
-  to 7) in bits 10:1 and ERR in bit 0; for a bad frame, ERR alone (bits 10:1 are 0).
+- one status word. Bit 0 is ERR, the LCU's error flag (pin 26), which a stuff error sets. For a
+  frame whose CRC residue is 0, bits 10:1 hold the 10 tail bits (CRC delimiter, ACK slot, ACK
+  delimiter, EOF 1 to 7). For a frame whose CRC residue is not 0, the word is ERR alone: bits 10:1
+  are 0, so a bad CRC with no stuff error gives a status word of 0. The host finds the CRC error
+  from its own CRC-15 check over the delivered bits (`can.py` sets `ST_CRC`).
 
 The word count is `Bf // 32 + 2` and the first word tells Bf (bits 31:13 hold the header), so the
 host can find the end of each stream. A frame is 3 to 5 words (DLC 0: 3; DLC 8: 5; DLC 15 would be 6). Bad frames are
