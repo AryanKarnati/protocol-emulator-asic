@@ -436,6 +436,7 @@ def _make_cp_class(be):
 
                 def feed(b):
                     while len(mv):
+                        be.check_budget()  # a looped buffer drained as fast as it is refilled would never leave this loop
                         free = be._tx_depth(me.id) - be.chip.fifo_levels(me.id)[0]
                         if free <= 0:
                             return
