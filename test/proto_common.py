@@ -119,14 +119,19 @@ async def wait_cycles(dut, cycles):
     await ClockCycles(dut.clk, cycles)
 
 
-async def push_tx(link, n, word):
+PUSH_TX_POLLS = 200_000  # status polls before a full FIFO is reported as a stall (each poll is one frame)
+
+
+async def push_tx(link, n, word, polls=PUSH_TX_POLLS):
     """Push one word to TX FIFO n, waiting while the FIFO is full. STATUS bit 4 + n is
-    TXNFULL[n] (chip.md 9.3)."""
-    while True:
+    TXNFULL[n] (chip.md 9.3). A FIFO still full after `polls` status reads is a stall: AssertionError,
+    not a wait without end."""
+    for _ in range(polls):
         st = await link.status()
         if st & (1 << (4 + n)):
-            break
-    await link.write(txf(n), word)
+            await link.write(txf(n), word)
+            return
+    raise AssertionError(f"TX FIFO {n} stayed full for {polls} status reads (the program is not draining)")
 
 
 async def pull_rx(link, n):
