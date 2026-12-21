@@ -14,6 +14,8 @@
        Run gen against each faulty pgsim variant and report where it is caught.
    lockstep_cli write-cases DIR [--count N] [--seed S]
        Write the corpus cases and N generated cases as self-contained JSON files.
+   lockstep_cli write-surv DIR
+       Write the block 7 survivor cases (hw/test/surv.ml) as self-contained JSON files.
    lockstep_cli rtl-probe [--sms N]
        Print the RTL outputs after reset and across a mid-run reset.
 
@@ -331,6 +333,13 @@ let cmd_write_cases args dir =
   0
 ;;
 
+(* write-surv DIR: the block 7 survivor cases (Surv.all) as JSON, one file per case. *)
+let cmd_write_surv dir =
+  write_cases dir (Surv.all ());
+  Printf.printf "wrote %d cases to %s\n" (List.length (Surv.all ())) dir;
+  0
+;;
+
 (* Probe the RTL: print the register outputs after reset and over the first idle cycles. *)
 let cmd_rtl_probe args =
   let num_sms = int_flag args "--sms" 4 in
@@ -364,6 +373,7 @@ let () =
     | _ :: "corpus" :: args -> cmd_corpus args
     | _ :: "mutants" :: args -> cmd_mutants args
     | _ :: "write-cases" :: dir :: args -> cmd_write_cases args dir
+    | _ :: "write-surv" :: dir :: _ -> cmd_write_surv dir
     | _ :: "directed" :: args -> cmd_directed args
     | _ :: "rtl-probe" :: args -> cmd_rtl_probe args
     | _ :: "triage" :: args -> cmd_triage args

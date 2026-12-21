@@ -9,6 +9,11 @@
  (modules test_rtl_lcu)
  (libraries polyglot_lockstep polyglot_pgsim polyglot_rtl_dut))
 
+(test
+ (name test_surv)
+ (modules test_surv)
+ (libraries polyglot_lockstep polyglot_pgsim polyglot_rtl_dut))
+
 ; The full sweeps against the RTL (sweep.ml, LOCKSTEP_SWEEP=full): the @coverage alias. dune test
 ; runs the quick sweeps.
 (rule
