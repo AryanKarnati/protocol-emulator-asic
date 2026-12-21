@@ -61,6 +61,7 @@ class SwdBus:
         self.stop = False
         self.trace = []  # (oe, bit) at each SWCLK rising edge: the chip's SWDIO drive and its level
         self.rise_cycle = []  # the clk cycle of each rising edge (index as trace)
+        self.fall_cycle = []  # the clk cycle of each falling edge (for the high time)
         self.oe_samples = []  # (cycle, oe) at each falling clk edge: SWDIO's drive between edges
         self.cycle = 0
 
@@ -77,6 +78,7 @@ class SwdBus:
                 self.trace.append((oe, _bit(d.uio_out, 5)))
                 self.phy.on_rising(oe, _bit(d.uio_out, 5))
             if self.prev_clk and not clk:
+                self.fall_cycle.append(self.cycle)
                 v = self.phy.on_falling(oe)
                 drive = 0 if (oe == 0 and v == 0) else 1
                 pad = ExtBit(d, "ext_uio", 5)
@@ -281,6 +283,38 @@ async def swd_host_up(dut, wait_acks=()):
     return link, phy, bus
 
 
+def host_clkdiv():
+    """The clock divider the host library requests by default (the rate the pins must show)."""
+    import inspect
+    return inspect.signature(_load_swd_host().Swd.__init__).parameters["clkdiv"].default
+
+
+def check_clock(bus, clkdiv):
+    """SWCLK on the pins against the host library's rate: one SWCLK period is 4 ticks of clkdiv cycles
+    (NOTES: low 2 ticks, high 2 ticks), so 4 x clkdiv cycles between rising edges and 2 x clkdiv
+    cycles high. Checked for every rising edge of the whole transfer (reads and writes alike): a period
+    is either exactly that (an in-phase bit, whose high time must be 2 x clkdiv) or a gap between
+    phases, which NOTES puts at 9 ticks or more after the rising edge, so at least twice the period;
+    nothing in between (a bit clocked at 5 ticks is neither), and at least 80 percent of the periods
+    are in-phase. Returns the number of in-phase periods."""
+    per, high = 4 * clkdiv, 2 * clkdiv
+    rise, fall = bus.rise_cycle, bus.fall_cycle
+    inphase = 0
+    for i in range(len(rise) - 1):
+        period = rise[i + 1] - rise[i]
+        if period == per:
+            f = next((c for c in fall if rise[i] < c < rise[i + 1]), None)
+            assert f is not None, f"no falling edge in period {i}"
+            assert f - rise[i] == high, f"SWCLK high {f - rise[i]} cycles, want {high} (edge {i})"
+            inphase += 1
+        else:
+            assert period >= 2 * per, (f"SWCLK period {period} cycles at edge {i}: want {per} (4 ticks, clkdiv "
+                                       f"{clkdiv}) in a phase, or a gap of at least {2 * per}")
+    total = len(rise) - 1
+    assert total > 0 and inphase >= 0.8 * total, f"only {inphase} of {total} SWCLK periods are in-phase"
+    return inphase
+
+
 def check_wire(bus, want_bits, header_ends, data_ends=()):
     """The host's driven bits, from the first SWCLK edge, are exactly want_bits (no data phase after a
     NOK, no extra clock), and after each request header the next SWCLK edge is the turnaround with
@@ -370,6 +404,8 @@ async def test_swd_dp_write_then_read_back(dut):
         wr, rd = _request(0, 0, 4), _request(0, 1, 4)
         want, ends, dends = _expect([LINE_RESET, SWITCH, LINE_RESET, ("hdr", wr), _data(value), ("hdr", rd)])
         check_wire(bus, want, ends, dends)
+        n = check_clock(bus, host_clkdiv())
+        dut._log.info(f"SWCLK checked on {n} in-phase periods (write and read)")
         check_phy(phy)
     finally:
         bus.stop = True

@@ -434,7 +434,7 @@ async def test_ps2_replies_to_reset_echo_and_resend(dut):
     """The keyboard's replies come from programs/ps2/host.py (Ps2Device.replies_for, run through the
     bridge on the real host library). Spec (standard keyboard command set, as in Chapweske's list of
     host commands): 0xFF is answered 0xFA then 0xAA (self test passed); 0xEE is echoed (0xEE); 0xFE is
-    answered by resending the last byte the device sent (0x1C here). The PC sends each command after
+    answered by resending the last byte the device sent (0xEE here, the echo before it). The PC sends each command after
     the previous reply is on the wire; the device's 0x1C is sent first, before any command."""
     link, bus = await ps2_host_up(dut)
     try:
