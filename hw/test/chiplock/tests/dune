@@ -7,3 +7,8 @@
  (name test_chip_lcu)
  (modules test_chip_lcu)
  (libraries polyglot_chiplock))
+
+(test
+ (name test_chip_surv)
+ (modules test_chip_surv)
+ (libraries polyglot_chiplock polyglot_lockstep yojson))
