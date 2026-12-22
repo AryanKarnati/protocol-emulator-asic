@@ -9,6 +9,20 @@
 open Polyglot_lockstep
 
 let () =
+  if Sys.getenv_opt "SURV_LEGAL" <> None then (
+    let ws = List.filter (fun w -> match Polyglot_isa.Isa.decode w with Polyglot_isa.Isa.Illegal _ -> true | _ -> false) (List.init 65536 (fun i -> i)) in
+    Printf.printf "illegal total %d\n" (List.length ws);
+    let ws0 = List.filter (fun w -> w land 0x1F00 = 0) ws in
+    Printf.printf "illegal field0 %d\n" (List.length ws0);
+    (* runs *)
+    let rec runs acc cur = function
+      | [] -> List.rev (match cur with Some c -> c :: acc | None -> acc)
+      | w :: rest -> (match cur with
+          | Some (a, b) when w = b + 1 -> runs acc (Some (a, w)) rest
+          | Some c -> runs (c :: acc) (Some (w, w)) rest
+          | None -> runs acc (Some (w, w)) rest) in
+    List.iter (fun (a, b) -> Printf.printf "  %04x-%04x\n" a b) (runs [] None ws0);
+    exit 0);
   let only = Sys.getenv_opt "SURV_ONLY" in
   let contains s sub =
     let n = String.length s and m = String.length sub in
