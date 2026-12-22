@@ -42,9 +42,10 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install iverilog
+      - name: Install iverilog and sigrok-cli
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y iverilog
+        # sigrok-cli: the CAN sweep decodes each winner's frame with its can decoder
+        run: sudo apt-get update && sudo apt-get install -y iverilog sigrok-cli
 
       - name: Setup python
         uses: actions/setup-python@v6
@@ -62,17 +63,18 @@ jobs:
         run: |
           cd test
           make clean
-          make COCOTB_TEST_MODULES=test_prog_dmx512
+          make COCOTB_TEST_MODULES=test_prog_dmx512 2>&1 | tee sim.log || { python ci_annotate.py results.xml sim.log; exit 1; }
           python -m cocotb_tools.check_results results.xml
 
       - name: Slow CAN arbitration sweep
         shell: bash
         env:
           POLYGLOT_SLOW: "1"
+          REQUIRE_SIGROK: "1"
         run: |
           cd test
           make clean
-          make COCOTB_TEST_MODULES=test_prog_can COCOTB_TEST_FILTER="full_sweep"
+          make COCOTB_TEST_MODULES=test_prog_can COCOTB_TEST_FILTER="full_sweep" 2>&1 | tee sim.log || { python ci_annotate.py results.xml sim.log; exit 1; }
           python -m cocotb_tools.check_results results.xml
 
   # Third-party programs at their real rate (docs/third_party.md, POLYGLOT_SLOW=1): blink 26 M cycles, background_morse
@@ -87,9 +89,21 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install verilator and sigrok-cli
+      # cocotb 2.0 needs Verilator 5.036 or later and Ubuntu 24.04 has 5.020, so Verilator comes from the
+      # OSS CAD Suite build used on the development machine (2026-11-20, Verilator 5.055), checked against
+      # the digest GitHub publishes for the asset. Only verilator goes on PATH: the suite's own python3
+      # would hide the one cocotb is installed in.
+      - name: Install sigrok-cli and Verilator
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y verilator sigrok-cli
+        run: |
+          sudo apt-get update && sudo apt-get install -y sigrok-cli
+          curl -sSL -o "$RUNNER_TEMP/oss.tgz" https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-11-20/oss-cad-suite-linux-x64-20261120.tgz
+          echo "6e200a57cb7cc47a8a1a4772e3feda3777917edcb3fa5e8ee5743d962d265a7e  $RUNNER_TEMP/oss.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/oss.tgz" -C "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/vlt-bin"
+          ln -s "$RUNNER_TEMP/oss-cad-suite/bin/verilator" "$RUNNER_TEMP/vlt-bin/verilator"
+          echo "$RUNNER_TEMP/vlt-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/vlt-bin/verilator" --version
 
       - name: Setup python
         uses: actions/setup-python@v6
@@ -108,7 +122,7 @@ jobs:
         run: |
           cd test
           make clean
-          make SIM=verilator EXTRA_ARGS="--timing -Wno-fatal -Wno-lint -Wno-style -Wno-UNOPTFLAT" COCOTB_TEST_MODULES=test_tp_slow,test_tp_mp,test_tp_cp_hand
+          make SIM=verilator EXTRA_ARGS="--timing -Wno-fatal -Wno-lint -Wno-style -Wno-UNOPTFLAT" COCOTB_TEST_MODULES=test_tp_slow,test_tp_mp,test_tp_cp_hand 2>&1 | tee sim.log || { python ci_annotate.py results.xml sim.log; exit 1; }
           python -m cocotb_tools.check_results results.xml
 
   lockstep:
