@@ -236,6 +236,54 @@ let rx_stream ~p ~bypass : Case.t =
   build ~cfgs:(same_cfgs (cfg ())) ~sync:(if bypass then m32 else 0) b
 ;;
 
+(* LCU TX (lcu.md 4.4, 4.5, 5; requests 189 207 218 242 244 268 284, which name no source line:
+   "LCU CRC, stuffing or TX select"). Coded OUT PINS, 1 over every TX_CODE (NRZ, NRZI, Manchester,
+   and the unused 3), stuffing off, USB rule, CAN rule, CRC_DIR 0 and 1 (TX feed and RX feed),
+   CRC width 8, 16 and 32, NRZI_ONES, MANCH_INV and TX_DIFF in rotation, one SM per configuration
+   ([pass] shifts which). 24 coded OUTs from a word with long runs, then MOV ISR CRC, PUSH, pop, and
+   IN LCU 4 of whatever the RX chain staged. *)
+let lcu_tx ~pass : Case.t =
+  let b = mk () in
+  let i = ref 0 in
+  List.iter
+    (fun tx_code ->
+      List.iter
+        (fun (stuff_n, stuff_same) ->
+          List.iter
+            (fun crc_dir ->
+              List.iter
+                (fun crc_w ->
+                  incr i;
+                  let sm = (!i + pass) mod num_sms in
+                  let nrzi_ones = (!i lsr 0) land 1 and manch_inv = (!i lsr 1) land 1 and tx_diff = (!i lsr 2) land 1 in
+                  let cfgw =
+                    Gen.lcu_cfg_word ~tx_code ~nrzi_ones ~manch_inv ~tx_diff ~stuff_n ~stuff_same ~rx_code:0 ~se0:0
+                      ~crc_dir ~crc_w ~refl:(!i lsr 3 land 1) ~init_ones:(!i lsr 4 land 1) ~resync:0 ~idle_bits:0
+                  in
+                  ev b (Case.Lcu_write (sm, 0, cfgw));
+                  idle b 1;
+                  ev b (Case.Lcu_write (sm, 1, [| 0x07; 0x1021; 0x04C1_1DB7 |].(crc_w / 16 |> min 2) lsl (32 - crc_w)));
+                  idle b 1;
+                  ev b (Case.Lcu_write (sm, 3, 0x5A5A_C3C3));
+                  idle b 1;
+                  ins b sm (set_lcu (16 lor 7));
+                  load_osr b sm (0xFF00_F0F7 lxor (!i * 0x0101));
+                  for _ = 1 to 24 do
+                    ins b sm (out_ Out_pins 1)
+                  done;
+                  ins b sm (mov Mov_isr Ms_crc);
+                  ins b sm push_nb;
+                  ev b (Case.Rx_pop sm);
+                  idle b 1)
+                [ 8; 16; 32 ])
+            [ 0; 1 ])
+        [ 0, 0; 5, 0; 4, 1 ])
+    [ 0; 1; 2; 3 ];
+  build
+    ~cfgs:(Array.init 4 (fun k -> cfg ~pin:(pinctrl ~out_base:(5 * k) ~out_count:2 ()) ()))
+    b
+;;
+
 (* ------------------------------------------------------------------------------------ *)
 (* Group B: the pin read path: IN pins, MOV pins source, JMP PIN, WAIT GPIO and WAIT PIN (R1,
    engine.md 6, isa.md). *)
@@ -934,6 +982,7 @@ let all () : (string * Case.t) list =
   (* 21 63 73 92 101 117 122 125 159 202 302 (RX sample, lcu.md 4.6) and 189 207 218 242 244 268 284 *)
   @ each 32 (fun p -> Printf.sprintf "rx_stream_p%02d_sync" p, rx_stream ~p ~bypass:false)
   @ each 32 (fun p -> Printf.sprintf "rx_stream_p%02d_bypass" p, rx_stream ~p ~bypass:true)
+  @ [ "lcu_tx_0", lcu_tx ~pass:0; "lcu_tx_1", lcu_tx ~pass:1; "lcu_tx_2", lcu_tx ~pass:2 ]
   (* 8 186 127 (pin read, R1) *)
   @ [ "pin_read_sync", pin_read ~bypass:false
     ; "pin_read_bypass", pin_read ~bypass:true
