@@ -41,6 +41,17 @@ jobs:
           # make will return success even if the tests fail, so check results.xml for failed tests
           python -m cocotb_tools.check_results results.xml
 
+      # The bus model self-checks (test/ target bus-models): the CAN, 1-Wire, DMX, JTAG, SWD and PS/2
+      # models against the standards and sigrok-cli's decoders. REQUIRE_SIGROK=1 makes a missing
+      # sigrok-cli a failure, not a skip.
+      - name: Bus model self-checks (sigrok required)
+        shell: bash
+        env:
+          REQUIRE_SIGROK: "1"
+        run: |
+          cd test
+          make bus-models
+
       # The sigrok-checked protocol tests (test/ target proto-sigrok): each runs alone, its VCD is
       # decoded by sigrok-cli (installed above), and REQUIRE_SIGROK=1 makes a missing sigrok-cli a
       # failure. A missing target fails this step; it is not skipped. The results go to their own

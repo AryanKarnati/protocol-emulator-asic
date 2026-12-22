@@ -27,7 +27,8 @@ from cocotb.triggers import ClockCycles, FallingEdge
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT / "programs" / "ps2"))
 sys.path.insert(0, str(_ROOT / "sw" / "host"))
-import host as ps2h  # noqa: E402  (the host API: frame_word, decode_command)
+import host as ps2h  # noqa: E402  (the host API: frame_word, decode_command, Ps2Device)
+from host_bridge import LinkTransport, run_on_host  # noqa: E402  (puts sw/host on sys.path)
 
 from prog_load import install  # noqa: E402
 from proto_common import ExtBit, enable, push_tx, pull_rx, start  # noqa: E402
@@ -117,22 +118,67 @@ async def ps2_up(dut):
     return link, bus
 
 
+RTS_LOW_CYC = 6000  # 100 us at 60 MHz: the PC's inhibit (CLK held low) before a request to send
+HOST_FALLS = 11  # a host-to-device frame after its request: 8 data bits, parity, stop, and the device's ACK clock
+# (the start bit is the request itself, DATA low while CLK is released, and is not clocked; measured on
+# the wire: 11 CLK falls from each request's release to the ACK's rising edge, see round2 logs)
+
+
+class FrameScan:
+    """Device-to-host bits from the samples after t_from, split by direction. The device generates
+    CLK in both directions, so every CLK fall is a bit slot. A host request to send is CLK held low for
+    at least 100 us, then released with DATA low; the 11 falls after that release are the host's frame
+    (8 data bits, parity, stop, and the device's ACK), not device bits. Other falls are the
+    device's bits, grouped into 11-bit frames (start 0, 8 data LSB first, odd parity, stop 1).
+    Incremental: each update reads only the samples it has not seen."""
+
+    def __init__(self, t_from):
+        self.t_from = t_from
+        self.k = 0  # samples consumed
+        self.prev = None
+        self.low_run = 0  # CLK low samples in a row
+        self.host_left = 0  # falls still to be skipped as a host frame
+        self.bits, self.edges = [], []
+        self.i = 0  # first device bit not yet tried as a frame start
+        self.out = []  # (byte, falling-edge index) of each good frame
+        self.host_frames = []  # (release sample, falls skipped) of each host frame seen
+
+    def update(self, samples):
+        for n, clk, data, chip_clk in samples[self.k:]:
+            if n <= self.t_from:
+                self.prev = clk
+                continue
+            if clk == 0:
+                self.low_run += 1  # length of the current CLK-low phase
+            elif self.prev == 0:  # CLK released: the phase just ended
+                if self.low_run >= RTS_LOW_CYC and data == 0:
+                    self.host_left = HOST_FALLS  # a request to send
+                    self.host_frames.append((n, HOST_FALLS))
+                self.low_run = 0
+            if self.prev == 1 and clk == 0:  # a CLK fall: one bit slot
+                if self.host_left > 0:
+                    self.host_left -= 1
+                elif chip_clk:
+                    self.bits.append(data)
+                    self.edges.append(n)
+            self.prev = clk
+        self.k = len(samples)
+        while self.i + 11 <= len(self.bits):
+            byte, par_ok, st_ok, sp_ok = decode_frame(self.bits[self.i:self.i + 11])
+            if par_ok and st_ok and sp_ok:
+                self.out.append((byte, self.edges[self.i]))
+                self.i += 11
+            else:
+                self.i += 1
+        return self.out
+
+
 def device_frames(samples, t_from):
-    """Device-to-host frames from the samples after t_from: the DATA level at each CLK falling edge,
-    grouped in 11 bits (start 0, 8 data LSB first, odd parity, stop 1). Returns (bits, edges): the
-    bit values in order and the (cycle, next-fall) index of each bit."""
-    bits, edges = [], []
-    prev = None
-    for n, clk, data, chip_clk in samples:
-        if n <= t_from:
-            prev = clk
-            continue
-        # only the device's own clock falls count: a fall the PC makes (inhibit) is not a bit
-        if prev == 1 and clk == 0 and chip_clk:
-            bits.append(data)
-            edges.append(n)
-        prev = clk
-    return bits, edges
+    """Device-to-host bits after t_from (direction split, see FrameScan): the bit values in order and the
+    (cycle, next-fall) index of each bit."""
+    scan = FrameScan(t_from)
+    scan.update(samples)
+    return scan.bits, scan.edges
 
 
 def decode_frame(bits):
@@ -145,17 +191,8 @@ def decode_frame(bits):
 def find_frames(samples, t_from):
     """Every 11-bit window of device bits after t_from that decodes as a good frame, with its
     falling-edge index. The device's frames are sent back to back, so the window is scanned."""
-    bits, edges = device_frames(samples, t_from)
-    out = []
-    i = 0
-    while i + 11 <= len(bits):
-        byte, par_ok, st_ok, sp_ok = decode_frame(bits[i:i + 11])
-        if par_ok and st_ok and sp_ok:
-            out.append((byte, edges[i]))
-            i += 11
-        else:
-            i += 1
-    return out
+    scan = FrameScan(t_from)
+    return list(scan.update(samples))
 
 
 def check_windows(samples, t0, t1):
@@ -250,13 +287,17 @@ async def device_send(dut, link, byte):
 
 
 async def wait_device_frames(dut, bus, want, t_from, limit_us=20_000):
-    """Waits until the device has sent `want` good frames after t_from. Returns them."""
+    """Waits until the device has sent `want` good frames after t_from. Returns them. Each poll
+    reads only the new samples (FrameScan), and the wait ends at limit_us of simulated time."""
+    scan = FrameScan(t_from)
     got = []
     waited = 0
     while len(got) < want:
         await ClockCycles(dut.clk, 600)
         waited += 600 * CYC_PS / US
-        got = find_frames(bus.samples, t_from)
+        got = list(scan.update(bus.samples))
+        if len(got) >= want:
+            break
         if waited > limit_us:
             raise AssertionError(f"device sent {len(got)} frames of {want}: {got}")
     return got
@@ -283,22 +324,53 @@ async def test_ps2_device_frames_timing_and_parity(dut):
         bus.stop = True
 
 
+async def wait_device_falls(dut, bus, n, t_from, limit_us=5_000):
+    """Waits until the device has made n clock falls after t_from (its own falls only)."""
+    waited = 0
+    while True:
+        _, edges = device_frames(bus.samples, t_from)
+        if len(edges) >= n:
+            return edges
+        await ClockCycles(dut.clk, 60)
+        waited += 60 * CYC_PS / US
+        if waited > limit_us:
+            raise AssertionError(f"device made {len(edges)} clock falls, want {n}")
+
+
 @ps2_test
 async def test_ps2_inhibit_during_frame_aborts_and_retransmits(dut):
-    """The PC inhibits (CLK low for 120 us) while the device is sending a frame. The device stops,
-    and after the inhibit is released it sends the same byte again as one complete frame."""
+    """The PC inhibits (CLK low for 150 us) after the device has made 3 clock falls of a 0x5A frame,
+    before the 11th clock. Chapweske: the device must not clock while the host holds CLK low, and
+    an interrupted frame is aborted and sent again in full. Asserted from the pads:
+    (a) no device clock fall (chip-driven CLK going low) during the inhibit;
+    (b) the device stops within 100 us of CLK being held low (the inhibit minimum), so no CLK
+        transition from the device after that point;
+    (c) no complete frame between the start and the release, and after the release the byte is sent
+        again from its start bit: the first bit of the frame falls after the release, and the
+        frame is 0x5A with good parity and stop."""
     link, bus = await ps2_up(dut)
     try:
         t0 = bus.n
         await device_send(dut, link, 0x5A)
-        # wait until the frame is part way: a few falling edges after it starts
-        await wait_cycles(dut, 400)
+        before = await wait_device_falls(dut, bus, 3, t0)
+        assert len(before) == 3, before
+        t_inh = bus.n
         await pc_inhibit(dut, bus, 150)
-        t_release = bus.n
-        got = await wait_device_frames(dut, bus, 1, t_release)
-        assert got[0][0] == 0x5A, f"after inhibit: frame {got[0][0]:#x}, want 0x5a"
-        dut._log.info(f"PS/2 inhibit: frame 0x5A complete after release at cycle {got[0][1]}, "
-                      f"release at {t_release}")
+        t_rel = bus.n
+        # (a) and (b): chip-driven CLK transitions in the inhibit
+        rows = [r for r in bus.samples if t_inh <= r[0] <= t_rel]
+        starts_low = [b[0] for a, b in zip(rows, rows[1:]) if (not a[3]) and b[3]]  # chip starts driving CLK low
+        assert starts_low == [], f"device drove CLK low during the inhibit at cycles {starts_low[:6]}"
+        late_tr = [a[0] for a, b in zip(rows, rows[1:]) if a[3] != b[3] and a[0] > t_inh + 100 * US / CYC_PS]
+        assert late_tr == [], f"device still clocking 100 us into the inhibit at cycles {late_tr[:6]}"
+        # (c) the interrupted frame is not completed; the release resends it from its start bit
+        mid = find_frames(bus.samples, t0)
+        assert not any(m[0] == 0x5A and m[1] < t_rel for m in mid), f"frame completed before the release: {mid}"
+        got = await wait_device_frames(dut, bus, 1, t_rel)
+        byte, start_edge = got[0]
+        assert byte == 0x5A, f"after the release: frame {byte:#x}, want 0x5a"
+        assert start_edge > t_rel, f"frame started at {start_edge}, before the release at {t_rel}"
+        dut._log.info(f"PS/2 inhibit: 3 falls, inhibit {t_inh}..{t_rel}, frame 0x5A from start edge {start_edge}")
     finally:
         bus.stop = True
 
@@ -317,55 +389,95 @@ async def test_ps2_host_command_request_to_send_and_ack(dut):
         bus.stop = True
 
 
+def _serve_one(dev, polls=3000):
+    """Answer one PC command with the keyboard's own reply logic (host.py replies_for, then send)."""
+    for _ in range(polls):
+        cmd = dev.poll_command()
+        if cmd is not None:
+            for b in dev.replies_for(cmd):
+                dev.send(b)
+            return cmd
+    raise AssertionError(f"no command from the PC after {polls} polls")
+
+
+def _host_ps2(transport, script):
+    """Runs in the bridge thread on the real host library: programs/ps2/host.py's Ps2Device (the
+    program loaded and configured by it). script: ("send", byte) queues a device byte, ("serve",)
+    answers one PC command. Returns the (byte, parity_ok, stop_ok) of each served command."""
+    import polyglot as pg
+
+    chip = pg.Chip(transport)
+    dev = ps2h.Ps2Device(chip, run_clocks=lambda cycles: None)
+    out = []
+    for step in script:
+        if step[0] == "send":
+            dev.send(step[1])
+        else:
+            out.append(_serve_one(dev))
+    return out
+
+
+async def ps2_host_up(dut):
+    """The link and the PC's lines and sampling, without the test-side program install: the keyboard
+    program is loaded by the host library."""
+    link = await start(dut)
+    bus = Bus(dut)
+    bus.pc_clk(1)
+    bus.pc_data(1)
+    cocotb.start_soon(bus.sample())
+    await ClockCycles(dut.clk, 200)
+    return link, bus
+
+
 @ps2_test
 async def test_ps2_replies_to_reset_echo_and_resend(dut):
-    """Replies to host commands (standard keyboard command set): 0xFF is answered 0xFA then 0xAA (self
-    test passed); 0xEE is answered 0xEE (echo); 0xFE is answered by resending the last byte the
-    device sent (here 0x1C)."""
-    link, bus = await ps2_up(dut)
+    """The keyboard's replies come from programs/ps2/host.py (Ps2Device.replies_for, run through the
+    bridge on the real host library). Spec (standard keyboard command set, as in Chapweske's list of
+    host commands): 0xFF is answered 0xFA then 0xAA (self test passed); 0xEE is echoed (0xEE); 0xFE is
+    answered by resending the last byte the device sent (0xEE here, the echo before it). The PC sends each command after
+    the previous reply is on the wire; the device's 0x1C is sent first, before any command."""
+    link, bus = await ps2_host_up(dut)
     try:
         t0 = bus.n
-        await device_send(dut, link, 0x1C)  # the byte that a later 0xFE must resend
-        await wait_device_frames(dut, bus, 1, t0)
-
-        _, (b, p, s) = await chip_command(dut, link, bus, 0xFF)
-        assert b == 0xFF and p and s, f"0xFF received as {b:#x}"
-        await device_send(dut, link, 0xFA)
-        await device_send(dut, link, 0xAA)
-        t1 = bus.n
-        got = await wait_device_frames(dut, bus, 2, t1)
-        assert [g[0] for g in got[:2]] == [0xFA, 0xAA], f"0xFF replies {[hex(g[0]) for g in got]}"
-
-        t2 = bus.n
-        _, (b, p, s) = await chip_command(dut, link, bus, 0xEE)
-        assert b == 0xEE and p and s, f"0xEE received as {b:#x}"
-        await device_send(dut, link, 0xEE)
-        got = await wait_device_frames(dut, bus, 1, t2)
-        assert got[0][0] == 0xEE, f"0xEE echo {got[0][0]:#x}"
-
-        t3 = bus.n
-        _, (b, p, s) = await chip_command(dut, link, bus, 0xFE)
-        assert b == 0xFE and p and s, f"0xFE received as {b:#x}"
-        await device_send(dut, link, 0x1C)  # the resend of the last byte
-        got = await wait_device_frames(dut, bus, 1, t3)
-        assert got[0][0] == 0x1C, f"0xFE resend {got[0][0]:#x}, want 0x1c"
+        task = cocotb.start_soon(run_on_host(_host_ps2, LinkTransport(link),
+                                             [("send", 0x1C), ("serve",), ("serve",), ("serve",)]))
+        got = await wait_device_frames(dut, bus, 1, t0)  # the queued 0x1C
+        assert got[0][0] == 0x1C, f"first device byte {got[0][0]:#x}"
+        ack = await pc_request_to_send(dut, bus, 0xFF)
+        assert ack == 0, f"0xFF: no device ACK ({ack})"
+        got = await wait_device_frames(dut, bus, 3, t0)
+        assert [g[0] for g in got[1:3]] == [0xFA, 0xAA], f"0xFF replies {[hex(g[0]) for g in got]}"
+        ack = await pc_request_to_send(dut, bus, 0xEE)
+        assert ack == 0, f"0xEE: no device ACK ({ack})"
+        got = await wait_device_frames(dut, bus, 4, t0)
+        assert got[3][0] == 0xEE, f"0xEE echo {got[3][0]:#x}"
+        ack = await pc_request_to_send(dut, bus, 0xFE)
+        assert ack == 0, f"0xFE: no device ACK ({ack})"
+        got = await wait_device_frames(dut, bus, 5, t0)
+        dut._log.info(f"PS/2 device frames: {[hex(g[0]) for g in got]}")
+        assert got[4][0] == 0xEE, f"0xFE resend {got[4][0]:#x}, want 0xee (the last byte the device sent)"
+        served = await task
+        assert served == [(0xFF, True, True), (0xEE, True, True), (0xFE, True, True)], served
     finally:
         bus.stop = True
 
 
 @ps2_test
 async def test_ps2_bad_parity_host_frame_gets_resend(dut):
-    """A host frame with the wrong parity bit: the device answers 0xFE (invalid command, resend;
-    Chapweske: the keyboard checks the parity bit and responds as to an invalid command). The chip's
-    RX word shows the parity as bad."""
-    link, bus = await ps2_up(dut)
+    """A host frame with the wrong parity bit (odd parity of 0xF4 is 0; the frame carries 1). Spec
+    (Chapweske): the keyboard answers an invalid command with 0xFE (resend). The good parity is
+    computed here from the spec (odd parity), not from the host library; the reply is the library's
+    replies_for, run on the bridge, and the chip's RX word shows the parity as bad."""
+    link, bus = await ps2_host_up(dut)
     try:
-        good = ps2h.parity_bit(0xF4)
-        ack, (byte, par_ok, stop_ok) = await chip_command(dut, link, bus, 0xF4, parity=1 - good)
-        assert byte == 0xF4 and not par_ok and stop_ok, f"chip decoded {byte:#x} parity {par_ok}"
-        t1 = bus.n
-        await device_send(dut, link, 0xFE)
-        got = await wait_device_frames(dut, bus, 1, t1)
+        t0 = bus.n
+        task = cocotb.start_soon(run_on_host(_host_ps2, LinkTransport(link), [("serve",)]))
+        good = odd_parity(0xF4)
+        ack = await pc_request_to_send(dut, bus, 0xF4, parity=1 - good)
+        assert ack == 0, f"bad-parity frame: no device ACK ({ack})"
+        got = await wait_device_frames(dut, bus, 1, t0)
         assert got[0][0] == 0xFE, f"bad-parity answer {got[0][0]:#x}, want 0xfe"
+        served = await task
+        assert served == [(0xF4, False, True)], f"served {served}, want (0xf4, parity bad, stop good)"
     finally:
         bus.stop = True

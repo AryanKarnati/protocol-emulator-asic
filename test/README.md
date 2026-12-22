@@ -113,23 +113,43 @@ its pgsim register config at page 0. The host sequences follow the programs' NOT
 does not drive: JTAG pins 1 to 3 are set as outputs with the forced instruction 0xE087 (the host does
 this at init); SWD sets its own directions in each phase.
 
-**Block 7 sources (phase 2 part B).** The modules and what they check:
-- `test_prog_dmx512.py`: DMX512 transmitter (break, MAB, 44 us slots, mark between slots,
-  break-to-break from 1204 us to 1 s, DE level from reset release) and receiver. Slot counts 1, 3,
-  4, 23, 24 and 512 are run. The 1204 us minimum is from secondary sources only (OpenLighting wiki
-  DMX page, Microchip PIC DMX application note; ESTA E1.11 unreachable). Break 92 us, MAB 12 us and
-  slot 44 us are the same secondary sources.
-- `test_prog_can.py` and `can_node.py`: CAN 2.0A node on pin 11 and RX on pin 20, at 125 and 500
-  kbit/s. Frame layout and CRC checks use the ST_* flags of `sw/host/can.py`. Bosch CAN 2.0 and
-  ISO 11898-1 were not opened; topics only.
-- `test_prog_ps2.py`: PS/2 link layer (device frames, inhibit, request-to-send, ACK, replies, bad
-  parity). Timing is from the Chapweske page (fetched via WebFetch, verified). Command replies (0xFF,
-  0xEE, 0xFE) are from the standard keyboard command set, which that page does not cover.
-- `test_prog_swd.py`: FAULT write sends no data phase (host.py); header check flags a data phase.
-  ARM IHI 0031: landing page only.
-- `test_prog_jtag.py`: TCK period 6 x clkdiv, TDO delay 5 to 25 ns plus pad. IEEE 1149.1 not free;
-  topics only.
-- `test_prog_owire.py`: AN126 and DS18B20 timeouts (datasheet topics; not opened as PDFs).
+**Block 7 sources (phase 2 part B, fix round 1).** Every number in the block 7 modules is labelled in
+its header or here as one of:
+- **primary**: fetched from the standard or datasheet, with URL and section. None of the primaries
+  was fetched in this round (see the attempts below), so no number is labelled primary.
+- **secondary**: from a named secondary source (named here, not opened as a primary).
+- **from memory**: unverified; the number is the test's own choice or was recalled.
+
+Fetch attempts this round: DS18B20 datasheet (analog.com PDF) and Maxim/Analog AN126 (analog.com):
+both timed out (WebFetch, 30 s). ESTA E1.11 (tsp.esta.org): HTTP 403 earlier. ARM IHI 0031: landing
+page only. IEEE 1149.1: not free. Bosch CAN 2.0 and ISO 11898-1: not opened.
+
+The modules and their numbers:
+- `test_prog_dmx512.py`: break 92 us (transmitter minimum) and the break-to-break 1204 us minimum:
+  secondary (OpenLighting DMX wiki, Microchip PIC DMX application note; ESTA text not reachable). MAB
+  12 us transmitter minimum: secondary (the same two). Slot 44 us (11 bits at 4 us): from the
+  program's NOTES. The MAB regression value 12.5 us (50 ticks) is the program's measured pin value:
+  regression only, not a spec value. Break 96.5 us: the program's value (386 ticks), regression only.
+  The 1 s break-to-break bound is the test's own choice (from memory).
+- `test_prog_can.py` and `can_node.py`: bit timing from the program's NOTES (125 and 500 kbit/s); the
+  ACK tolerance (0.1 bit, 12 cycles at 500 kbit/s) is derived from the oscillator tolerance
+  (1.58 %) times the longest edge-free run (6 bits), from memory. CAN 2.0A frame layout, CRC-15 polynomial
+  0x4599 and CRC-15 known answer 0x059E for "123456789": from memory (Bosch CAN 2.0 not opened).
+  Frame layout and CRC checks use the ST_* flags of `sw/host/can.py`.
+- `test_prog_ps2.py`: device clock range (10 to 16.7 kHz), frame layout, host inhibit of at least
+  100 us, request-to-send and ACK: secondary, the Chapweske PS/2 page (burtonsys.com), fetched and
+  verified in an earlier round. Command replies (0xFF, 0xEE, 0xFE) and the resend rule (0xFE sends the
+  last byte the device sent): from memory; the page does not cover the command set.
+- `test_prog_swd.py`: request byte values (DPIDR read 0xA5, CTRL/STAT read 0x8D), the ACK encodings and
+  the 0xE79E switch: from memory (ARM IHI 0031 page gave the title only). The host bit sequences come
+  from `programs/swd/host.py` (Swd) run through the bridge; the target model is `bus_models.SwdPhy`.
+- `test_prog_jtag.py`: TCK period 6 x clkdiv and TDO delay 5 to 25 ns plus pad: from the program's NOTES
+  and the task's realism rules (from memory). The TAP table (16 states, both TMS values) and IDCODE
+  0x11234157: from memory (IEEE 1149.1 not opened). Pause-DR and Exit2-DR paths: from the same table.
+- `test_prog_owire.py`: standard-speed 1-Wire slot and presence timings (reset low 480 us, presence
+  sample 60 to 75 us, write-1 low 6 us, write-0 low 60 us, read low 6 us, sample 13 us, slot 60 us): from
+  memory (AN126 and DS18B20 not opened). The presence and read variants (15 us, 60 us, 240 us) are the
+  test's own stimuli.
 
 Unverified items are listed in the sources note above. A failing test stays failing (no expected
 failures) and is reported with stimulus and values.

@@ -50,10 +50,14 @@ class OwBus:
     the wired bus (uio_in) for nothing else. self.kind is the slot the test issued ('reset', 'r' or
     'w'); the slave acts on it at the release of each low."""
 
-    def __init__(self, dut, slave, present=True):
+    def __init__(self, dut, slave, present=True, hold_us=READ_HOLD_US, pres_delay_us=PRESENCE_DELAY_US,
+                 pres_low_us=PRESENCE_LOW_US):
         self.dut = dut
         self.slave = slave
         self.present = present
+        self.hold_us = hold_us  # how long the slave holds a 0 after the master's read slot starts
+        self.pres_delay_us = pres_delay_us  # presence pulse: starts this long after the release
+        self.pres_low_us = pres_low_us  # and lasts this long
         self.kind = None
         self.log = []  # (kind, start cycle, low cycles) for each low the chip drives
         self.n = 0
@@ -83,14 +87,14 @@ class OwBus:
                 if self.kind == "r":
                     self.rbit = self._peek(self.slave)
                     if self.rbit == 0:
-                        self.hold_until = self.n + READ_HOLD_US * CYC
+                        self.hold_until = self.n + int(self.hold_us * CYC)
             if self.prev_chip and not chip_low and self.chip_start is not None:
                 low = self.n - self.chip_start
                 self.log.append((self.kind, self.chip_start, low))
                 if self.kind == "reset":
                     if low >= 400 * CYC and self.present:
-                        self.pres = (self.n + PRESENCE_DELAY_US * CYC,
-                                     self.n + (PRESENCE_DELAY_US + PRESENCE_LOW_US) * CYC)
+                        self.pres = (self.n + int(self.pres_delay_us * CYC),
+                                     self.n + int((self.pres_delay_us + self.pres_low_us) * CYC))
                 elif self.kind == "r":
                     self.slave.read_bit()  # the slot's bit leaves the slave
                     self.rbit = None
@@ -126,10 +130,10 @@ async def op(dut, link, bus, kind, word, wait_us, read=False):
     return rx
 
 
-async def bus_up(dut, slave=None, present=True):
+async def bus_up(dut, slave=None, present=True, **variant):
     link = await start(dut)
     labels = await install(link, 0, "owire")
-    bus = OwBus(dut, slave or bm.OneWireSlave(), present=present)
+    bus = OwBus(dut, slave or bm.OneWireSlave(), present=present, **variant)
     cocotb.start_soon(bus.run())
     await enable(link, 1)
     await ClockCycles(dut.clk, 200)
@@ -238,5 +242,45 @@ async def test_owire_slot_timing(dut):
         reads = [low / CYC for kind, _, low in bus.log if kind == "r"]
         assert len(reads) == 1 and abs(reads[0] - 6) <= 0.5, f"read low {reads}"
         assert rx is not None
+    finally:
+        bus.stop = True
+
+
+@ow_test
+async def test_owire_read_sampled_before_the_slave_releases_a_zero(dut):
+    """A slave that holds a 0 only until 15 us after the master's read slot starts (AN126 and DS18B20:
+    a slave's read answer is valid to 15 us, and the master samples within that window; the 0 is
+    released after it). The slave's byte is 0xA5 (zeros and ones). The master must read 0xA5: a
+    master that samples after 15 us reads the 0 bits as 1."""
+    slave = bm.OneWireSlave()
+    link, labels, bus = await bus_up(dut, slave, hold_us=15)
+    try:
+        assert await reset_slot(dut, link, bus, labels)
+        await write_byte(dut, link, bus, labels, 0xCC)  # skip ROM: the slave is selected
+        got = await read_byte(dut, link, bus, labels)
+        assert got == bm.OneWireSlave.SLAVE_BYTE, f"read {got:#04x}, slave sent {bm.OneWireSlave.SLAVE_BYTE:#04x}"
+    finally:
+        bus.stop = True
+
+
+@ow_test
+async def test_owire_presence_pulse_15us_after_release_lasting_60us(dut):
+    """Datasheet extreme (DS18B20: the presence pulse starts 15 to 60 us after the release and lasts
+    60 to 240 us): a pulse that starts 15 us after the release and lasts 60 us (15 to 75 us). The master
+    samples presence at 60 to 75 us (programs/owire NOTES); the pulse must be seen."""
+    link, labels, bus = await bus_up(dut, pres_delay_us=15, pres_low_us=60)
+    try:
+        assert await reset_slot(dut, link, bus, labels), "presence pulse 15 to 75 us after release not seen"
+    finally:
+        bus.stop = True
+
+
+@ow_test
+async def test_owire_presence_pulse_60us_after_release_lasting_240us(dut):
+    """Datasheet extreme: a pulse that starts 60 us after the release and lasts 240 us (60 to 300 us).
+    The master samples presence at 60 to 75 us, inside the pulse: it must be seen."""
+    link, labels, bus = await bus_up(dut, pres_delay_us=60, pres_low_us=240)
+    try:
+        assert await reset_slot(dut, link, bus, labels), "presence pulse 60 to 300 us after release not seen"
     finally:
         bus.stop = True

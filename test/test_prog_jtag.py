@@ -262,3 +262,50 @@ async def test_jtag_tdo_clock_to_out_delay_at_default_clock(dut):
             assert got == (pat << 1) & 0xFF, f"delay {delay}: BYPASS {got:08b}"
         finally:
             bus.stop = True
+
+
+@jtag_test
+async def test_jtag_dr_pause_and_exit2_keep_the_shift(dut):
+    """Chip-level: the DR shift goes through Exit1-DR, Pause-DR and Exit2-DR and continues. From
+    Run-Test/Idle (IDCODE selected): Select-DR, Capture-DR, Shift-DR (10 shifting clocks, the last with
+    TMS 1 to Exit1-DR), Pause-DR (TMS 0, then 5 clocks of TMS 0 that do not shift), Exit2-DR (TMS 1),
+    back to Shift-DR (TMS 0), 22 shifting clocks (the last with TMS 1), Update-DR (TMS 1), Run-Test/Idle
+    (TMS 0). The 32 TDO bits of the shifting clocks are IDCODE bit 0 to bit 31, with no gap across the
+    pause. The TAP model's state is checked at the end (the model is IEEE 1149.1's table)."""
+    link, bus = await jtag_up(dut)
+    try:
+        await tap_reset(dut, link)
+        tms = [1, 0, 0]                 # RTI -> Select-DR -> Capture-DR -> Shift-DR
+        tms += [0] * 9 + [1]            # 10 shifting clocks; last TMS 1 -> Exit1-DR
+        tms += [0]                      # Exit1-DR -> Pause-DR (no shift)
+        tms += [0] * 5                  # Pause-DR, no shift
+        tms += [1]                      # Pause-DR -> Exit2-DR (no shift)
+        tms += [0]                      # Exit2-DR -> Shift-DR (no shift)
+        tms += [0] * 21 + [1]           # 22 shifting clocks; last TMS 1 -> Exit1-DR
+        tms += [1, 0]                   # Exit1-DR -> Update-DR -> Run-Test/Idle
+        tdi = [0] * len(tms)
+        tdo = await clocks(dut, link, tms, tdi)
+        shift_bits = tdo[3:13] + tdo[21:43]
+        got = sum(b << k for k, b in enumerate(shift_bits))
+        assert got == bm.JtagTap.IDCODE, f"DR across Pause-DR/Exit2-DR {got:08x}, want {bm.JtagTap.IDCODE:08x}"
+        assert bus.tap.state == "RTI", f"TAP model state {bus.tap.state} after the sequence"
+    finally:
+        bus.stop = True
+
+
+@jtag_test
+async def test_jtag_exit2_dr_tms0_returns_to_shift_and_tms1_updates(dut):
+    """Exit2-DR with TMS 1 goes to Update-DR, and the next TMS 0 goes to Run-Test/Idle (the TAP model's state
+    is checked). A fresh DR shift from there captures IDCODE again."""
+    link, bus = await jtag_up(dut)
+    try:
+        await tap_reset(dut, link)
+        tms = [1, 0, 0] + [0] * 3 + [1]   # into Shift-DR, 4 shifting clocks, to Exit1-DR
+        tms += [0, 1]                     # Exit1 -> Pause-DR -> Exit2-DR (Pause-DR, then TMS 1)
+        tms += [1, 0]                     # Exit2-DR -> Update-DR -> Run-Test/Idle
+        await clocks(dut, link, tms, [0] * len(tms))
+        assert bus.tap.state == "RTI", f"TAP model state {bus.tap.state} after Exit2-DR TMS 1 and TMS 0"
+        again = await shift_dr(dut, link, 0, 32)
+        assert again == bm.JtagTap.IDCODE, f"fresh DR shift {again:08x} after Update-DR"
+    finally:
+        bus.stop = True

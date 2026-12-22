@@ -27,13 +27,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Slow block 7 tests (POLYGLOT_SLOW=1): the 512-channel and 511/512 back-to-back DMX packets. Runs
-  # beside the lockstep job (its own 180-minute limit), so it does not use the lockstep budget. The
-  # fast DMX, CAN and PS/2 tests run in the main gate (test.yaml); this job runs the whole DMX module
-  # with the slow tests registered.
+  # Slow block 7 tests (POLYGLOT_SLOW=1): the 512-channel and 511/512 back-to-back DMX packets (about
+  # 80 minutes measured) and the full CAN arbitration delta sweep (about 35 minutes measured, 2063 s
+  # on a loaded machine). Runs beside the lockstep job (its own 180-minute limit), so it does not use
+  # the lockstep budget. The fast DMX, CAN and PS/2 tests, with one arbitration case per kind, run in
+  # the main gate (test.yaml). The limit is 1.5 times the sum of the two measured times (115 minutes
+  # gives 173), rounded up.
   block7-slow:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - name: checkout repo
         uses: actions/checkout@v6
@@ -61,6 +63,16 @@ jobs:
           cd test
           make clean
           make COCOTB_TEST_MODULES=test_prog_dmx512
+          python -m cocotb_tools.check_results results.xml
+
+      - name: Slow CAN arbitration sweep
+        shell: bash
+        env:
+          POLYGLOT_SLOW: "1"
+        run: |
+          cd test
+          make clean
+          make COCOTB_TEST_MODULES=test_prog_can COCOTB_TEST_FILTER="full_sweep"
           python -m cocotb_tools.check_results results.xml
 
   # Third-party programs at their real rate (docs/third_party.md, POLYGLOT_SLOW=1): blink 26 M cycles, background_morse
