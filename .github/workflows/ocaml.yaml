@@ -7,6 +7,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    # About 27 minutes before block 7; the survivor cases (hw/test/surv.ml, chip_surv) add about 11.
+    # The limit leaves more than 2x margin and stops a hang well before the 360-minute default.
+    timeout-minutes: 90
     steps:
       - name: checkout repo
         uses: actions/checkout@v6
